@@ -11219,7 +11219,11 @@ export const STRINGS = {
   "Депозит пациента": {"en":"Patient deposit","ru":"Депозит пациента","uz":"Bemor depoziti"},
   "Неоплаченные счета пациента (без страховой)": {"en":"Patient's unpaid invoices (excluding insurer)","ru":"Неоплаченные счета пациента (без страховой)","uz":"Bemorning to'lanmagan hisoblari (sug'urtasiz)"},
   // V3120_FIX (экраны и навигация) — END
+  "Записал услугу": {"en":"Service added by","ru":"Записал услугу","uz":"Xizmatni yozgan"},   // SERVICE_REGISTRAR_V1 — колонка «Общей выручки»
+  "Несколько ({n})": {"en":"Several ({n})","ru":"Несколько ({n})","uz":"Bir nechta ({n})"},
+  "Остаётся закрытая карточка — заявка в работе ({ids}) вольётся в неё и уйдёт с живых колонок.": {"en":"A closed card is being kept — the lead in progress ({ids}) will merge into it and leave the active columns.","ru":"Остаётся закрытая карточка — заявка в работе ({ids}) вольётся в неё и уйдёт с живых колонок.","uz":"Yopilgan kartochka qoladi — ishdagi ariza ({ids}) unga qo'shiladi va faol ustunlardan chiqadi."},
   // V3120_I18N — сообщения сервера — BEGIN (2026-09-28)
+  "Эту карточку нельзя оставить.": {"en":"This card cannot be the one kept.","ru":"Эту карточку нельзя оставить.","uz":"Bu kartochkani qoldirib bo'lmaydi."},
   "Бота убрали из группы. Добавьте его обратно.": {"en":"The bot was removed from the group. Add it back.","ru":"Бота убрали из группы. Добавьте его обратно.","uz":"Bot guruhdan olib tashlangan. Uni qayta qo‘shing."},   // DAILY_REPORT_BOT_V1
   "У бота нет права писать в группу. Разрешите ему отправлять сообщения.": {"en":"The bot is not allowed to post in the group. Allow it to send messages.","ru":"У бота нет права писать в группу. Разрешите ему отправлять сообщения.","uz":"Botda guruhga yozish huquqi yo‘q. Unga xabar yuborishga ruxsat bering."},   // DAILY_REPORT_BOT_V1
   "Telegram не принял токен: бот удалён или токен заменён в @BotFather.": {"en":"Telegram rejected the token: the bot was deleted or the token was replaced in @BotFather.","ru":"Telegram не принял токен: бот удалён или токен заменён в @BotFather.","uz":"Telegram tokenni qabul qilmadi: bot o‘chirilgan yoki token @BotFather’da almashtirilgan."},   // DAILY_REPORT_BOT_V1
