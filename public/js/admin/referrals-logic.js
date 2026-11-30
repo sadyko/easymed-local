@@ -120,7 +120,9 @@ export function serviceDetailColumns(money, { sumText, tr, tx = null }) {
         // колонки «Цена», «Скидка», «НДС» убраны; сервер по-прежнему отдаёт l.price/
         // l.discount/l.tax, вернуть их — одна строка здесь.
         ...(money ? [
-            { label: 'После скидки и НДС', value: (l) => sumText(l.base), num: true, print: (l) => Math.round(l.base || 0) },
+            // REFERRAL_BASE_LABEL_V1 (ревью 3.29.1) — у счёта до обновления база — по прежнему
+            // правилу (цена до скидки), поэтому подпись — что это за сумма, а не «после скидки и НДС».
+            { label: 'Сумма для процента', value: (l) => sumText(l.base), num: true, print: (l) => Math.round(l.base || 0) },
             { label: 'Ставка', value: (l) => rateText(l.rate, sumText, tr), num: true },
             { label: 'Вознаграждение', value: (l) => sumText(l.reward), num: true, print: (l) => Math.round(l.reward) },
         ] : []),

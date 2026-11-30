@@ -488,7 +488,7 @@ export function referralsSourceDetail(db, args, user) {
   const out = { source, from, to, money, visits: rows, patients: new Set(visits.map((v) => v.patient_id)).size };
   if (money) { out.received = round2(cash ? cash.received : 0); out.reward = round2(cash ? cash.reward : 0); }
   out.lines = sourceDetailLines(db, sourceId, w, money, cash);
-  // REFERRAL_NET_BASE_V1 — итог колонки «После скидки и НДС» для шапки окна.
+  // REFERRAL_NET_BASE_V1 — итог колонки «Сумма для процента» для шапки окна (REFERRAL_BASE_LABEL_V1).
   if (money) out.base = round2(out.lines.reduce((a, l) => a + num(l.base), 0));
   return out;
 }

@@ -1380,9 +1380,13 @@ function itemRowsQuery(db, args, ctx, extra = { clause: '', params: [] }) {
            -- (стационар: у admission_services автора нет; товар, проданный прямо
            -- в счёт) услугу в счёт добавил автор счёта — его и показываем.
            -- Подзапрос, а не JOIN: строка счёта не должна размножиться.
-           COALESCE((SELECT su.full_name FROM visit_services sv JOIN users su ON su.id = sv.created_by
-                      WHERE sv.invoice_item_id = ii.id ORDER BY sv.id LIMIT 1),
-                    reg.full_name)            AS service_registrar,
+           -- SERVICE_REGISTRAR_NULL_V1 (ревью 3.29.1) — автор счёта подставляется ТОЛЬКО строке без
+           -- визита. Строка визита без автора (до того, как сервер его ставил; запись CRM без автора;
+           -- строка из другого здания) — «не известно», а не кассир, будто это он записал услугу.
+           CASE WHEN EXISTS (SELECT 1 FROM visit_services sx WHERE sx.invoice_item_id = ii.id)
+                THEN (SELECT su.full_name FROM visit_services sv JOIN users su ON su.id = sv.created_by
+                       WHERE sv.invoice_item_id = ii.id ORDER BY sv.id LIMIT 1)
+                ELSE reg.full_name END        AS service_registrar,
            rs.name                            AS referral,
            -- REFERRAL_CATEGORY_RATES_V1 — id источника и ГРУППА услуги: ставка
            -- теперь своя у каждой группы, поэтому отчёт обязан различать
@@ -3473,6 +3477,10 @@ function referralTaxer(db) {
   return (r) => {
     if (r.where === 'adj') return 0;
     if (r.tax != null && Number.isFinite(Number(r.tax))) return Number(r.tax);
+    // REFERRAL_INPATIENT_VAT_V1 (ревью 3.29.1) — строка стационара приходит со своей ставкой НДС
+    // (tax_rate), но без service_id: колонка «НДС» показывала 0, а вознаграждение уже считалось без
+    // НДС (referralRewardOf) — «Сумма без НДС × ставка» не сходилась с «Вознаграждением».
+    if (r.tax_rate != null && Number.isFinite(Number(r.tax_rate))) return (Number(r.after_discount) || 0) * Number(r.tax_rate) / 100;
     if (rates === null) rates = new Map(db.prepare('SELECT id, tax_rate FROM services').all().map((s) => [s.id, Number(s.tax_rate) || 0]));
     const rate = r.service_id != null ? (rates.get(Number(r.service_id)) || 0) : 0;
     return (Number(r.after_discount) || 0) * rate / 100;
