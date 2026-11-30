@@ -148,6 +148,10 @@ export function categoryFilter({ selected = [], onChange } = {}) {
  */
 export function categorySelect({ selected = [], onChange, style = null } = {}) {
     let current = cleanCategories(selected);
+    // SKLAD_CAT_MULTI_REPICK_V1: «Несколько (N)» выбран снова — вернуть те N
+    // категорий, с которыми список открылся, а не оставить на экране надпись
+    // при фильтре по одной.
+    const initial = current.slice();
     const MULTI = '__multi';
     const value = current.length === 0 ? 'all' : current.length === 1 ? current[0] : MULTI;
     const opts = [['all', 'Все категории'], ...CATEGORY_KEYS.map((k) => [k, CATEGORY_LABEL[k]])];
@@ -155,8 +159,8 @@ export function categorySelect({ selected = [], onChange, style = null } = {}) {
     const sel = h('select', { class: 'cat-select', 'aria-label': 'Категория', style },
         ...opts.map(([v, label]) => h('option', { value: v, selected: v === value }, label)));
     sel.addEventListener('change', () => {
-        if (sel.value === MULTI) return;
-        current = sel.value === 'all' ? [] : cleanCategories([sel.value]);
+        current = sel.value === MULTI ? initial.slice()
+            : sel.value === 'all' ? [] : cleanCategories([sel.value]);
         saveCategories(current);
         if (typeof onChange === 'function') onChange(current.slice());
     });

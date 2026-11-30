@@ -235,6 +235,18 @@ test('«Склад»: несколько категорий, отмеченны�
     assert.deepEqual(firstCells(root), ['Перчатки', 'Шприц', 'Пломба']);
 });
 
+test('SKLAD_CAT_MULTI_REPICK_V1: «Несколько (2)» выбран снова — снова две категории, и в таблице, и в памяти', async () => {
+    STORE.clear(); asUser(42);
+    cf.saveCategories(['consumables', 'dental']);
+    const root = await openSklad(42);
+    chooseCat(root, 'dental');
+    assert.deepEqual(firstCells(root), ['Пломба']);
+    chooseCat(root, '__multi');
+    assert.equal(catSelect(root).value, '__multi');
+    assert.deepEqual(firstCells(root), ['Перчатки', 'Шприц', 'Пломба'], 'список говорит «Несколько (2)», а таблица — одна категория');
+    assert.deepEqual(cf.loadCategories().sort(), ['consumables', 'dental'], 'пара категорий для других экранов закупок потеряна');
+});
+
 test('«Склад»: итоги — позиций, сумма и «пора заказать» — считаются по ОТОБРАННЫМ строкам', async () => {
     STORE.clear();
     const root = await openSklad();
