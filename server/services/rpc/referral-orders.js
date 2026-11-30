@@ -188,6 +188,7 @@ export function patientReferralOrders(db, args, user) {
       LEFT JOIN users u ON u.id = r.recommended_by
       LEFT JOIN referral_sources rs ON rs.id = (SELECT x.id FROM referral_sources x WHERE x.doctor_id = r.recommended_by AND x.active = 1 ORDER BY x.id LIMIT 1)
      WHERE r.patient_id = ? AND r.closed_at IS NULL AND COALESCE(r.status, '') NOT IN ('done', 'cancelled')
+       AND r.visit_service_id IS NULL   -- REC_CLOSE_ON_BILL_V1: рекомендация, уже закрывшая строку, — не в смету снова, даже «открытая» правкой статуса
      ORDER BY r.created_at DESC, r.id DESC`).all(patientId)
     .map((r) => {
       const baseSrc = base ? { id: base.id, doctor_id: base.doctor_id } : null;

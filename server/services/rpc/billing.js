@@ -48,7 +48,8 @@ import { IN_BED_STATUSES } from '../../../public/js/shared/admission-status.js';
 // CARD_BALANCE_V1 — подарочная карта / сертификат платит своим остатком.
 import { spendCard, returnToCard, CardError, cardClosedByRefund } from '../domain/cards.js';
 import { markRefundRelease, refundedLineIds, clearRefundRelease } from '../domain/pay-releases.js';   // PAY_REFUND_V1, FINAL_MONEY_FIX_V1
-import { refundedOpenLineIds } from '../domain/pay-releases.js';   // REFUND_ANY_V1 — «услуга возвращена»
+import { refundedOpenLineIds } from '../domain/pay-releases.js';
+import { closeRecommendationsForLines } from '../domain/recommendation-close.js';   // REC_CLOSE_ON_BILL_V1   // REFUND_ANY_V1 — «услуга возвращена»
 import { PERFORMED_LINE_STATUSES, lineHasWork } from '../domain/line-work.js';   // REFUND_ANY_V1 (ревью B4) — правило «есть работа», отдаётся дальше ниже
 // INPATIENT_MONEY_FIX_V1 — строку проживания счёт узнаёт по той же метке, что
 // акт и проживание (одна копия на сервер и браузер).
@@ -781,6 +782,7 @@ function issueVisitInvoice(db, args, user, { doctorOnly = false, append = true }
       // Keep the visit line consistent with what was actually billed.
       syncVisitService.run(unit, line, row.price_tier ?? null, row.id);
     }
+    closeRecommendationsForLines(db, priced.map((p) => p.row.id));   // REC_CLOSE_ON_BILL_V1 — оформленная рекомендация не идёт во второй счёт
 
     // FREE_SERVICE_V1 — счёт на ноль (бесплатная услуга или скидка 100%) выше
     // уже помечен 'paid': платить нечего. Но строки визита оставались в 'added'
@@ -938,6 +940,7 @@ function appendToVisitInvoice(db, target, { visitId, priced, subtotal, restSubto
     clearRefundRelease(db, 'out', [row.id]);   // FINAL_MONEY_FIX_V1 (M1) — как при новом счёте
     syncVisitService.run(unit, line, row.price_tier ?? null, row.id);
   }
+  closeRecommendationsForLines(db, priced.map((p) => p.row.id));   // REC_CLOSE_ON_BILL_V1
   const sum = round2(db.prepare('SELECT COALESCE(SUM(total), 0) s FROM invoice_items WHERE invoice_id = ?').get(target.id).s);
   const off = Math.min(round2((Number(target.discount_amount) || 0) + discount), sum);
   db.prepare('UPDATE invoices SET subtotal = ?, discount_amount = ?, total_amount = ?, manual_discount = ?, manual_base = ? WHERE id = ?')
@@ -2171,6 +2174,7 @@ export function addServiceToVisitInvoice(db, args, user, { rpc = 'cashier_line_a
       const itemId = db.prepare(`INSERT INTO invoice_items (invoice_id, service_id, description, quantity, unit_price, total, discount_amount)
                                  VALUES (?, ?, ?, 1, ?, ?, 0)`).run(target.id, serviceId, svc.name || '', unit, unit).lastInsertRowid;
       db.prepare('UPDATE visit_services SET invoice_item_id = ? WHERE id = ?').run(itemId, vsId);
+      closeRecommendationsForLines(db, [vsId]);   // REC_CLOSE_ON_BILL_V1
       // DISCOUNT_RATES_V1 — у группы пациента ставки по услугам: новая строка — своей ставкой.
       rateInvoiceItems(db, invoiceRateSource(db, target, patientGroupDiscount(db, target.patient_id)), [Number(itemId)]);
       invoice = repriceUnpaidInvoice(db, target, oldOwn, { oldBase, absolute: true });

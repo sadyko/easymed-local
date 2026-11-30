@@ -456,7 +456,7 @@ function recommendationRows(db, from, to, day0, wants, only) {
   const pargs = only != null ? [only] : [];
   if (wants.has('waiting') && from <= day0 && day0 <= to) {
     for (const x of db.prepare(`SELECT r.* FROM recommended_services r
-        WHERE r.status = 'pending' AND r.patient_id IS NOT NULL AND ${localDate('r.created_at')} <= date(?)${pid}
+        WHERE r.status = 'pending' AND r.patient_id IS NOT NULL AND r.visit_service_id IS NULL AND ${localDate('r.created_at')} <= date(?)${pid}
         ORDER BY r.id`).all(day0, ...pargs)) out.push({ x, day: day0, status: 'waiting' });
   }
   const closed = [['done', 'registered'], ['cancelled', 'cancelled']].filter(([, st]) => wants.has(st));
@@ -784,6 +784,7 @@ export function registrarWaiting(db, args, user) {
     const r = rowOf(x.patient_id, day, status);
     const referrer = nameOfUser(users.get(Number(x.recommended_by))) || String(x.recommended_by_name || '').trim();
     addSource(r, 'doctor', referrer);
+    addDoctor(r, x.recommended_by);   // REC_DOCTOR_FILTER_V1 (ревью 3.29.1) — фильтр «Врач» находит рекомендации этого врача
     const name = String(x.service_name || '').trim() || (x.service_id != null ? (services.get(Number(x.service_id)) || '') : '');
     addUnique(r.services, name);
     addUnique(r.booked_by, referrer);

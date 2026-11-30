@@ -73,3 +73,23 @@ test('DOCTOR_RECOMMEND_V1: завтра и вкладка по умолчани�
     assert.equal((await waiting(t, { sources: ['crm'], count_only: true })).count, 0, 'счётчик вкладки не изменился');
   } finally { t.close(); }
 });
+
+test('REC_DOCTOR_FILTER_V1: фильтр «Врач» находит рекомендации этого врача, другого врача — нет', async () => {
+  const t = await startCrmApp(seed);
+  try {
+    const mine = byPatient(await waiting(t, { sources: ['doctor'], doctor_id: 10 }));
+    assert.deepEqual([...mine.keys()].sort(), [91, 92], 'фильтр по рекомендовавшему врачу опустошал список');
+    assert.equal((await waiting(t, { sources: ['doctor'], doctor_id: 1 })).rows.length, 0);
+  } finally { t.close(); }
+});
+
+test('REC_CLOSE_ON_BILL_V1: рекомендация, уже закрывшая строку, в «Ждёт» не возвращается даже со статусом «pending»', async () => {
+  const t = await startCrmApp(seed);
+  try {
+    const vid = Number(t.db.prepare("INSERT INTO visits (patient_id, doctor_id, visit_date, status) VALUES (92, 10, ?, 'arrived')").run(TODAY + ' 10:00:00').lastInsertRowid);
+    const vs = Number(t.db.prepare("INSERT INTO visit_services (visit_id, service_id, quantity, unit_price, total, status) VALUES (?, 40, 1, 40000, 40000, 'added')").run(vid).lastInsertRowid);
+    t.db.prepare("UPDATE recommended_services SET visit_service_id = ? WHERE patient_id = 92").run(vs);   // «открыта» правкой статуса после оформления
+    const m = byPatient(await waiting(t, { sources: ['doctor'] }));
+    assert.deepEqual([...m.keys()], [91]);
+  } finally { t.close(); }
+});
