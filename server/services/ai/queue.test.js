@@ -16,7 +16,7 @@ test('ставится только при включённом ИИ, тольк
   assert.equal(enqueueChatJob(db, job()), 'dup');
   assert.equal(enqueueChatJob(db, job({ sourceId: 's0', createdAt: iso(T0 - 1000) })), 'old', 'до включения — не наше');
   assert.equal(enqueueChatJob(db, job({ sourceId: 's2', createdAt: iso(T0 + 1000), now: T0 + 31 * 60_000 })), 'old', 'старше 30 минут');
-  setAiBlocked(db, 'limit');
+  setAiBlocked(db, 'limit', iso(T0 + 3000));   // AI_TEST_CLOCK_V1 — тот же месяц, что и now задач (иначе с декабря лимит «прошлого месяца» снимается)
   assert.equal(enqueueChatJob(db, job({ sourceId: 's3' })), 'off');
   setAiBlocked(db, '');
   setAiEnabled(db, false, 1, iso(T0 + 5000));

@@ -20,7 +20,8 @@ test('включение ставит enabled_at, выключение его н
 test('blocked: лимит и модуль; пустая строка снимает', () => {
   const db = fresh();
   setAiBlocked(db, 'limit', '2026-11-08T10:00:00Z');
-  assert.equal(readAiSettings(db).blocked, 'limit');
+  // AI_TEST_CLOCK_V1 — читаем в том же месяце: лимит прошлого месяца снимается сам (тест не должен зависеть от сегодняшней даты).
+  assert.equal(readAiSettings(db, Date.parse('2026-11-08T10:01:00Z')).blocked, 'limit');
   setAiBlocked(db, '', '2026-11-08T10:05:00Z');
   assert.equal(readAiSettings(db).blocked, '');
   assert.throws(() => setAiBlocked(db, 'whatever'), /blocked/);
