@@ -126,16 +126,26 @@ test('сервер: отказ «Пт: …» с шаблоном перевод�
 // сотрудника и шапка колонки календаря записи. Здесь каждый русский литерал модулей «Рабочих
 // часов» — статья словаря ru / uz / en без кириллицы в uz и en; подписи пункта меню
 // заведующего (#my-staff-hours) — на трёх языках.
+// Ревью 3: прежний разбор /'((?:[^'\\n]|\.)*)'/ внутри литерала регулярки исключал БУКВУ n
+// (а не перевод строки) — литерал с '{n}', '{name}', '{kind}' не проверялся вовсе. LITERAL —
+// одинарные и двойные кавычки и шаблоны без ${…}; «\'» внутри — кавычка; хвост « // …» строки
+// (комментарий) отрезается.
+const LITERAL = /'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g;
+const literalsOf = (src) => [...src.split(/\r?\n/).filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).map((l) => l.replace(/\s\/\/\s.*$/, '')).join('\n')
+  .matchAll(LITERAL)].map((m) => (m[1] ?? m[2] ?? m[3]).replace(/\\'/g, "'").replace(/\\"/g, '"')).filter((s) => !s.includes('${'));
+
+test('разбор литералов видит строки с буквой n и с дырками', () => {
+  const got = literalsOf("trf('Выбрано: {n}', { n }); tr(\"Сотрудник\"); x = `Неделя: {n}`; y = 'it\\'s'; // 'в комментарии'");
+  assert.deepEqual(got, ['Выбрано: {n}', 'Сотрудник', 'Неделя: {n}', "it's"]);
+});
+
 test('каждый русский литерал модулей «Рабочих часов» — статья словаря; подпись пункта меню — на трёх языках', async () => {
   const fs = await import('node:fs');
   const files = ['../../shared/staff-hours-format.js', '../views/staff-hours.js', '../views/staff-hours-day.js', '../views/staff-hours-logic.js'];
   const bad = [];
   let seen = 0;
   for (const f of files) {
-    const src = fs.readFileSync(new URL(f, import.meta.url), 'utf8')
-      .split(/\r?\n/).filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
-    for (const m of src.matchAll(/'((?:[^'\\n]|\.)*)'|"((?:[^"\\n]|\.)*)"/g)) {
-      const s = (m[1] ?? m[2]).replace(/\'/g, "'").replace(/\\"/g, '"');
+    for (const s of literalsOf(fs.readFileSync(new URL(f, import.meta.url), 'utf8'))) {
       if (!CYR.test(s)) continue;
       seen++;
       const e = STRINGS[s] || STRINGS[s.trim()];
