@@ -16,7 +16,7 @@
 //   openDayEditor(anchor, { title, value, weekdaysOption }) → Promise<{ entry, allWeekdays } | null>
 //     то же окно поверх экрана; фокус возвращается туда, откуда его открыли.
 //   openShModal({ title, icon, width }) — оболочка окна (подложка, шапка, тело, подвал, Esc),
-//     общая для окон экрана «Рабочие часы».
+//     общая для окон экрана «Рабочие часы»; фокус в окне, Tab по кругу, возврат фокуса (ревью 3).
 //
 // Цвета — переменные палитры (.sh-* в admin-views.css), значки — Icon(), слова — словарь.
 import { h, Icon, clear } from '../ui.js';
@@ -217,8 +217,41 @@ export function weekEditor({ week = {}, onChange = null, disabled = false, unset
   };
 }
 
+// Ревью 3 — что в окне берёт фокус с клавиатуры: поля и кнопки, не выключенные и не в
+// спрятанном (hidden) блоке, ссылки, tabindex ≥ 0. Обход по children — одинаков в браузере
+// и в поддельном DOM проверок.
+const FIELD_TAGS = ['INPUT', 'SELECT', 'TEXTAREA'];
+function focusables(root) {
+  const out = [];
+  const visit = (el) => {
+    if (!el || typeof el !== 'object' || el.hidden) return;
+    const tag = el.tagName;
+    const attr = (k) => (typeof el.getAttribute === 'function' ? el.getAttribute(k) : null);
+    const ti = attr('tabindex');
+    const type = String(el.type || attr('type') || '');
+    if (((tag === 'BUTTON' || FIELD_TAGS.includes(tag)) && !el.disabled && type !== 'hidden')
+      || (tag === 'A' && attr('href') != null)
+      || (ti != null && Number(ti) >= 0 && !el.disabled && tag !== 'BUTTON' && !FIELD_TAGS.includes(tag))) out.push(el);
+    for (const c of el.children || []) visit(c);
+  };
+  visit(root);
+  return out;
+}
+function holds(root, el) {
+  if (!root || !el) return false;
+  if (typeof root.contains === 'function') return root.contains(el);
+  if (root === el) return true;
+  for (const c of root.children || []) if (holds(c, el)) return true;
+  return false;
+}
+
 /**
  * Окно поверх экрана: подложка, шапка с заголовком, тело, подвал; Esc и подложка закрывают.
+ * Ревью 3 — клавиатура: открылось — фокус в первом поле тела, без полей — на главной кнопке
+ * подвала (.btn-primary, затем .btn-danger), если окно не поставило его само (окно дня);
+ * Tab и Shift+Tab ходят по кругу внутри окна, фокус за окном Tab возвращает в окно; Esc
+ * закрывает; закрылось — фокус туда, откуда открыли (returnFocus или фокус на момент
+ * открытия). Клавиши — только верхнему окну (coveredByHigherModal).
  * @returns {{ overlay, body, foot, close: () => void }}
  */
 export function openShModal({ title, icon = 'Clock', width = 460, z = 150, returnFocus = null, onClose = null } = {}) {
@@ -228,9 +261,32 @@ export function openShModal({ title, icon = 'Clock', width = 460, z = 150, retur
   const foot = h('footer', { class: 'modal-foot' });
   let closed = false;
   const doc = typeof document !== 'undefined' ? document : null;
+  const opener = returnFocus || (doc && doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : null);
   function onKey(e) {
-    if (!e || e.key !== 'Escape' || coveredByHigherModal(overlay)) return;
-    close();
+    if (!e || coveredByHigherModal(overlay)) return;
+    if (e.key === 'Escape') { close(); return; }
+    if (e.key === 'Tab') trapTab(e);
+  }
+  function trapTab(e) {
+    const ring = focusables(card);
+    if (!ring.length) return;
+    const at = ring.indexOf(doc && doc.activeElement);
+    let next = null;
+    if (at === -1) next = e.shiftKey ? ring[ring.length - 1] : ring[0];
+    else if (e.shiftKey && at === 0) next = ring[ring.length - 1];
+    else if (!e.shiftKey && at === ring.length - 1) next = ring[0];
+    if (!next) return;   // внутри окна — Tab идёт своим чередом
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+    if (typeof next.focus === 'function') next.focus();
+  }
+  function focusFirst() {
+    if (closed || !doc) return;
+    if (holds(card, doc.activeElement)) return;   // окно поставило фокус само (окно дня — «С»)
+    const isMain = (cls) => (el) => String(el.className || '').split(/\s+/).includes(cls);
+    const inFoot = focusables(foot);
+    const el = focusables(body).find((x) => FIELD_TAGS.includes(x.tagName))
+      || inFoot.find(isMain('btn-primary')) || inFoot.find(isMain('btn-danger')) || inFoot[0] || focusables(card)[0];
+    if (el && typeof el.focus === 'function') el.focus();
   }
   function close() {
     if (closed) return;
@@ -238,17 +294,20 @@ export function openShModal({ title, icon = 'Clock', width = 460, z = 150, retur
     try { if (doc && typeof doc.removeEventListener === 'function') doc.removeEventListener('keydown', onKey); } catch { /* без клавиатуры */ }
     overlay.remove();
     if (typeof onClose === 'function') onClose();
-    if (returnFocus && typeof returnFocus.focus === 'function') returnFocus.focus();
+    if (opener && typeof opener.focus === 'function') opener.focus();
   }
   overlay.appendChild(h('div', { class: 'modal-backdrop', onclick: close }));
-  overlay.appendChild(h('div', {
+  const card = h('div', {
     class: 'modal-card modal-compact', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId,
     style: { width: width + 'px', maxWidth: 'calc(100vw - 32px)' },
   },
-    h('header', { class: 'modal-head' }, h('h2', { id: titleId }, Icon(icon, { size: 16 }), ' ', title), h('button', { class: 'modal-close', type: 'button', onclick: close }, '×')),
-    body, foot));
+    h('header', { class: 'modal-head' }, h('h2', { id: titleId }, Icon(icon, { size: 16 }), ' ', title), h('button', { class: 'modal-close', type: 'button', 'aria-label': 'Закрыть', onclick: close }, '×')),
+    body, foot);
+  overlay.appendChild(card);
   document.body.appendChild(overlay);
   try { if (doc && typeof doc.addEventListener === 'function') doc.addEventListener('keydown', onKey); } catch { /* без клавиатуры */ }
+  // Тело и подвал окна заполняет вызывающий ПОСЛЕ возврата — фокус ставится следующим шагом.
+  Promise.resolve().then(focusFirst);
   return { overlay, body, foot, close };
 }
 

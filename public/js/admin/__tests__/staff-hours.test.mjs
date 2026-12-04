@@ -655,3 +655,29 @@ test('записи вне новых часов у нескольких люде
     btnText(lastModal(), 'Отмена').click(); await settle();
   } finally { SERVER.impact = () => ({ count: 0, items: [] }); }
 });
+
+test('клавиатура: окно записей вне часов забирает фокус на «Сохранить всё равно»; «Задать часы выбранным» — на первое поле', async () => {
+  SERVER.impact = () => ({ count: 1, items: [{ visit_id: 5, user_id: 12, person: 'Пробов Олег', date: '2026-12-07', time: '15:00', service: 'Консультация' }] });
+  try {
+    const root = await mount();
+    const cell = cellOf(root, 12, 'mon');
+    cell.focus();
+    cell.click(); await settle();
+    change(by(lastModal(), 'to'), '14:00');
+    by(lastModal(), 'modalSave').click(); await settle();
+    const impact = lastModal();
+    assert.equal(document.activeElement, by(impact, 'impactGo'), 'фокус остался на клетке за окном');
+    document.activeElement.click(); await settle();   // Enter на кнопке
+    assert.equal(callsOf('staff_hours_save').length, 1, '«Сохранить всё равно» с клавиатуры не сохранило');
+    assert.equal(modals().length, 0);
+  } finally { SERVER.impact = () => ({ count: 0, items: [] }); }
+
+  const root = await mount();
+  change(by(rowOf(root, 11), 'sel'), true);
+  const b = by(root, 'bulkHours');
+  b.focus();
+  b.click(); await settle();
+  assert.equal(document.activeElement, by(lastModal(), 'bulkDay-mon'), 'окно «Задать часы выбранным» не взяло фокус');
+  btnText(lastModal(), 'Отмена').click();
+  assert.equal(document.activeElement, b, 'фокус не вернулся на кнопку');
+});

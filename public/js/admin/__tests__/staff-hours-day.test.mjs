@@ -81,7 +81,7 @@ const change = (el, v) => { if (typeof v === 'boolean') el.checked = v; else el.
 
 const { setLang } = await import('../i18n.js');
 const { STRINGS } = await import('../i18n-strings.js');
-const { dayEditor, weekEditor, openDayEditor } = await import('../views/staff-hours-day.js');
+const { dayEditor, weekEditor, openDayEditor, openShModal } = await import('../views/staff-hours-day.js');
 
 const DAY = { enabled: true, from: '09:00', to: '18:00', lunchEnabled: false, lunchFrom: '13:00', lunchTo: '14:00', overnight: false };
 const REVERSED = 'Конец смены раньше начала — отметьте «Ночная смена», если смена кончается на следующий день.';
@@ -284,4 +284,83 @@ test('строки окна дня — статьи словаря ru / uz / en 
     if (/[Ѐ-ӿ]/.test(e.uz + e.en)) bad.push(k + ' — кириллица');
   }
   assert.deepEqual(bad, []);
+});
+
+// ─── Ревью 3: ФОКУС ОКОН «РАБОЧИХ ЧАСОВ» ────────────────────────────────────
+// openShModal — оболочка всех окон экрана (окно дня, записи вне часов, «Задать часы
+// выбранным», «Скопировать график от…», «Исключение», вопрос). Открылось — фокус в первом
+// поле, а без полей — на главной кнопке; Tab и Shift+Tab ходят по кругу внутри окна; Esc
+// закрывает; закрылось — фокус там, откуда открыли.
+const keydown = (key, extra = {}) => {
+  const e = { key, shiftKey: false, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...extra };
+  for (const fn of [...(docListeners.keydown || [])]) fn(e);
+  return e;
+};
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const btn = (cls, text) => { const b = mkEl('button'); b.className = cls; b.textContent = text; return b; };
+const field = (type = 'text') => { const i = mkEl('input'); i.setAttribute('type', type); i.type = type; return i; };
+
+test('openShModal: фокус — в первое поле; Tab и Shift+Tab — по кругу внутри окна; Esc закрывает, фокус — туда, откуда открыли', async () => {
+  const opener = btn('btn', 'Открыть'); BODY.appendChild(opener); opener.focus();
+  const m = openShModal({ title: 'Окно' });
+  const hiddenBox = mkEl('div'); hiddenBox.hidden = true; hiddenBox.appendChild(field());
+  const off = field(); off.disabled = true;
+  const a = field(); const b = field('time');
+  m.body.appendChild(hiddenBox); m.body.appendChild(off); m.body.appendChild(a); m.body.appendChild(b);
+  const cancel = btn('btn', 'Отмена'); const ok = btn('btn btn-primary', 'Сохранить');
+  m.foot.appendChild(cancel); m.foot.appendChild(ok);
+  await tick();
+  assert.equal(document.activeElement, a, 'фокус не в первом доступном поле окна');
+  const closeX = walk(m.overlay).find((e) => String(e.className) === 'modal-close');
+  ok.focus();
+  let e = keydown('Tab');
+  assert.equal(e.defaultPrevented, true);
+  assert.equal(document.activeElement, closeX, 'Tab с последней кнопки ушёл из окна');
+  e = keydown('Tab', { shiftKey: true });
+  assert.equal(document.activeElement, ok, 'Shift+Tab с первой — на последнюю');
+  b.focus();
+  e = keydown('Tab');
+  assert.equal(e.defaultPrevented, false, 'внутри окна Tab идёт своим чередом');
+  opener.focus();
+  keydown('Tab');
+  assert.equal(document.activeElement, closeX, 'фокус за окном — Tab возвращает его в окно');
+  keydown('Escape');
+  assert.equal(BODY.children.includes(m.overlay), false, 'Esc не закрыл окно');
+  assert.equal(document.activeElement, opener, 'фокус не вернулся туда, откуда открыли');
+  assert.equal((docListeners.keydown || []).length, 0, 'обработчик клавиш остался после закрытия');
+  opener.remove();
+});
+
+test('openShModal: без полей — фокус на главной кнопке; окно уже поставило фокус само — не перехватывает', async () => {
+  const m = openShModal({ title: 'Записи вне новых часов', z: 170 });
+  m.body.appendChild(btn('btn btn-ghost', 'Подробнее'));
+  const go = btn('btn btn-primary', 'Сохранить всё равно');
+  m.foot.appendChild(btn('btn', 'Отмена')); m.foot.appendChild(go);
+  await tick();
+  assert.equal(document.activeElement, go, 'без полей фокус не на «Сохранить всё равно»');
+  m.close();
+
+  const m2 = openShModal({ title: 'День' });
+  const first = field(); const own = field('time');
+  m2.body.appendChild(first); m2.body.appendChild(own);
+  own.focus();
+  await tick();
+  assert.equal(document.activeElement, own, 'фокус, поставленный окном, перехвачен');
+  m2.close();
+});
+
+test('openShModal: два окна — Tab и Esc принадлежат верхнему', async () => {
+  const low = openShModal({ title: 'Нижнее', z: 150 });
+  const lowBtn = btn('btn btn-primary', 'Нижняя'); low.foot.appendChild(lowBtn);
+  const top = openShModal({ title: 'Верхнее', z: 170 });
+  const topBtn = btn('btn btn-primary', 'Верхняя'); top.foot.appendChild(topBtn);
+  await tick();
+  assert.equal(document.activeElement, topBtn);
+  keydown('Tab');
+  const topClose = walk(top.overlay).find((e) => String(e.className) === 'modal-close');
+  assert.equal(document.activeElement, topClose, 'Tab увёл фокус в нижнее окно');
+  keydown('Escape');
+  assert.equal(BODY.children.includes(top.overlay), false);
+  assert.equal(BODY.children.includes(low.overlay), true, 'Esc закрыл и нижнее окно');
+  low.close();
 });
