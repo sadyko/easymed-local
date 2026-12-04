@@ -364,3 +364,30 @@ test('openShModal: два окна — Tab и Esc принадлежат вер�
   assert.equal(BODY.children.includes(low.overlay), true, 'Esc закрыл и нижнее окно');
   low.close();
 });
+
+// Ревью 3 — пустое «С» / «До» (стёрли или недонабрали: <input type=time> отдаёт '') читалось
+// умолчанием и молча сохранялось 09:00 / 18:00. Теперь — отказ «Укажите время…»; у обеда — то же.
+test('dayEditor: пустое «С», «До» или время обеда — отказ «Укажите время…», а не молчаливое 09:00 / 18:00', () => {
+  const BAD_TIME = 'Укажите время в виде ЧЧ:ММ, например 09:00.';
+  for (const [k, lunch] of [['to', false], ['from', false], ['lunchFrom', true], ['lunchTo', true]]) {
+    const saved = [];
+    const ed = dayEditor({ value: DAY, onSave: (e) => saved.push(e) });
+    if (lunch) change(by(ed.node, 'lunch'), true);
+    change(by(ed.node, k), '');
+    by(ed.node, 'save').click();
+    assert.equal(saved.length, 0, k + ': пустое время сохранилось');
+    assert.equal(by(ed.node, 'alert').textContent, BAD_TIME, k);
+    assert.equal(ed.read().problem, BAD_TIME, k + ': read() не видит пустого времени');
+  }
+  const saved = [];
+  const off = dayEditor({ value: DAY, onSave: (e) => saved.push(e) });
+  change(by(off.node, 'to'), '');
+  change(by(off.node, 'enabled'), false);
+  by(off.node, 'save').click();
+  assert.equal(saved.length, 1, 'выходной с пустым временем не сохранился');
+  assert.equal(saved[0].enabled, false);
+  const noLunch = dayEditor({ value: DAY, onSave: (e) => saved.push(e) });
+  change(by(noLunch.node, 'lunchFrom'), '');
+  by(noLunch.node, 'save').click();
+  assert.equal(saved.length, 2, 'обед не отмечен — его пустое время не держит сохранение');
+});

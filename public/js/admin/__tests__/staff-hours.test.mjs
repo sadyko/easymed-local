@@ -681,3 +681,14 @@ test('клавиатура: окно записей вне часов забир
   btnText(lastModal(), 'Отмена').click();
   assert.equal(document.activeElement, b, 'фокус не вернулся на кнопку');
 });
+
+test('окно дня: стёртое «До» — отказ на экране, staff_hours_save не уходит', async () => {
+  const root = await mount();
+  cellOf(root, 12, 'mon').click(); await settle();
+  change(by(lastModal(), 'to'), '');
+  by(lastModal(), 'modalSave').click(); await settle();
+  assert.equal(callsOf('staff_hours_save').length, 0, 'пустое «До» молча сохранено как 18:00');
+  assert.equal(callsOf('staff_hours_impact').length, 0);
+  assert.equal(textOf(by(lastModal(), 'alert')), 'Укажите время в виде ЧЧ:ММ, например 09:00.');
+  btnText(lastModal(), 'Отмена').click();
+});

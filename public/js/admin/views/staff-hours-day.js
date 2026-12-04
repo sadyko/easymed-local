@@ -21,7 +21,7 @@
 // Цвета — переменные палитры (.sh-* в admin-views.css), значки — Icon(), слова — словарь.
 import { h, Icon, clear } from '../ui.js';
 import { tr, trf } from '../i18n.js';
-import { normalizeDay, normalizeWeek, dayEntryProblem, problemText, WEEK_KEYS, WEEK_LABELS } from '../../shared/staff-hours-format.js';
+import { normalizeDay, normalizeWeek, dayEntryProblem, problemText, WEEK_KEYS, WEEK_LABELS, STAFF_HOURS_PROBLEMS } from '../../shared/staff-hours-format.js';
 import { cellModel } from './staff-hours-logic.js';
 import { coveredByHigherModal } from './modal-stack.js?v=ms1';
 
@@ -72,7 +72,16 @@ export function dayEditor({ value = null, onSave = null, onCancel = null, weekda
       enabled: !!enabled.checked, from: from.value, to: to.value, overnight: !!night.checked,
       lunchEnabled: !!lunch.checked, lunchFrom: lunchFrom.value, lunchTo: lunchTo.value,
     };
-    return { entry: normalizeDay(entry), problem: dayEntryProblem(entry), allWeekdays: !!(weekdays && weekdays.checked) };
+    return { entry: normalizeDay(entry), problem: emptyTime(entry) || dayEntryProblem(entry), allWeekdays: !!(weekdays && weekdays.checked) };
+  }
+  // Ревью 3 — пустое поле времени (стёрли или недонабрали: <input type=time> отдаёт '') —
+  // отказ «Укажите время…». dayEntryProblem (её же зовёт сервер) читает пустое умолчанием
+  // 09:00 / 18:00, и окно молча сохраняло не то, что видно на экране.
+  function emptyTime(e) {
+    if (!e.enabled) return null;
+    const blank = (v) => String(v == null ? '' : v).trim() === '';
+    if (blank(e.from) || blank(e.to) || (e.lunchEnabled && (blank(e.lunchFrom) || blank(e.lunchTo)))) return STAFF_HOURS_PROBLEMS.badTime;
+    return null;
   }
   function showProblem(problem) {
     alert.textContent = problem ? problemText(problem, tr) : '';
