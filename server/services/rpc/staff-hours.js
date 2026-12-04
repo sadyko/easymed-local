@@ -20,8 +20,7 @@ import { grantAllowsAdminOr } from '../grants.js';
 import { rpcT } from '../server-message.js';
 import { readIdentity } from '../branch-sync/identity.js';
 import { bookableRole } from './branch-hours.js';
-import { normalizeDay, weekProblem, exceptionProblem, WEEK_KEYS } from '../../../public/js/shared/staff-hours-format.js';
-import { parseWorkingHours, parseHhmm, formatHhmm, DEFAULT_FROM_MIN, DEFAULT_TO_MIN } from './slot-engine.js';
+import { normalizeDay, normalizeWeek, weekIsSet, weekProblem, exceptionProblem } from '../../../public/js/shared/staff-hours-format.js';
 import { windowSegments, BUSY_STATUSES, DEFAULT_DURATION_MIN } from './slot-engine.js';
 import { resourceDay, localMidnight, localDayIso } from './calendar.js';   // шаг 8 — окно по дате: то же, что у календаря, без копии
 import { patientDataRefusal } from '../../db/patient-data-gate.js';
@@ -120,52 +119,24 @@ function periodArg(a) {
 
 // ─── НЕДЕЛЯ ГЛАЗАМИ ДВИЖКА ──────────────────────────────────────────────────
 //
-// Экран показывает и сохраняет неделю в одной форме (staff-hours-format.js), но
-// ЧИТАТЬ хранимое надо так, как читает движок записи (slot-engine.js), — иначе
-// экран показал бы «Выходной» там, где календарь записывает:
-//   • недели без единого дня ('', '{}', мусор) у движка — 09:00–18:00 КАЖДЫЙ день
+// Экран показывает и сохраняет неделю в одной форме, и ЧИТАТЬ хранимое надо так, как
+// читает движок записи (slot-engine.js), — иначе экран показал бы «Выходной» там, где
+// календарь записывает. Это правило живёт в одном месте — staff-hours-format.js
+// (normalizeDay / normalizeWeek / weekIsSet, ревью шагов 1–10: копия здесь убрана):
+//   • недели без единого дня ('', '{}', мусор) — 09:00–18:00 КАЖДЫЙ день
 //     (EMPTY_HOURS_DEFAULT_V1), а не «все выходные»; hours_set = false;
-//   • день {} или день с мусором во времени — рабочий 09:00/18:00 (dayIsOn: ни
-//     одного флага — включён; parseHhmm: мусор — умолчание);
+//   • день {} или день с мусором во времени — рабочий 09:00/18:00;
 //   • «18:00–09:00» без отметки ночи — опечатка, выходной; ночь длиннее суток —
-//     дневная смена (shiftBounds); обед — только целый и не задом наперёд.
+//     дневная смена; обед — только целый и не задом наперёд.
 // Перевод хранимого в одну форму смысла не меняет: тест сверяет dateWindow по
 // хранимому и по переведённому день в день.
-const DEFAULT_DAY = Object.freeze({
-  enabled: true, from: formatHhmm(DEFAULT_FROM_MIN), to: formatHhmm(DEFAULT_TO_MIN),
-  lunchEnabled: false, lunchFrom: '13:00', lunchTo: '14:00', overnight: false,
-});
-// dayIsOn движка (slot-engine.js, не экспортируется): enabled сильнее on; без флагов — включён.
-const engineOn = (e) => ('enabled' in e ? !!e.enabled : 'on' in e ? !!e.on : true);
-
-/** Один день хранимого графика → каноническая форма с тем же смыслом для движка. */
-export function engineDay(entry) {
-  if (!entry || typeof entry !== 'object') return { ...DEFAULT_DAY, enabled: false };   // дня нет — выходной
-  const f0 = parseHhmm(entry.from); const t0 = parseHhmm(entry.to);
-  const f = f0 == null ? DEFAULT_FROM_MIN : f0;
-  const t = t0 == null ? DEFAULT_TO_MIN : t0;
-  const overnight = !!entry.overnight && t <= f;
-  const enabled = engineOn(entry) && (overnight || t > f);
-  const lf = parseHhmm(entry.lunchFrom); const lt = parseHhmm(entry.lunchTo);
-  return {
-    enabled, from: formatHhmm(f), to: formatHhmm(t),
-    lunchEnabled: !!entry.lunchEnabled && lf != null && lt != null && lt > lf,
-    lunchFrom: lf == null ? DEFAULT_DAY.lunchFrom : formatHhmm(lf),
-    lunchTo: lt == null ? DEFAULT_DAY.lunchTo : formatHhmm(lt),
-    overnight: enabled && overnight,
-  };
-}
 
 /**
  * Колонка users.working_hours → { set, week }: week — все семь дней в одной форме,
  * так, как их читает движок; set = false — график не задан (движок: 09:00–18:00 ежедневно).
  */
 export function engineWeek(raw) {
-  const w = parseWorkingHours(raw);
-  if (!w || !WEEK_KEYS.some((k) => k in w)) {
-    return { set: false, week: Object.fromEntries(WEEK_KEYS.map((k) => [k, { ...DEFAULT_DAY }])) };
-  }
-  return { set: true, week: Object.fromEntries(WEEK_KEYS.map((k) => [k, engineDay(w[k])])) };
+  return { set: weekIsSet(raw), week: normalizeWeek(raw) };
 }
 
 // Заведующий первым в своём отделе, дальше по имени; люди без отдела — в конце.
@@ -224,7 +195,7 @@ function safeJson(s) { try { return JSON.parse(s); } catch { return null; } }
 // ─── ЗАПИСЬ ─────────────────────────────────────────────────────────────────
 
 /** Один день, присланный экраном (уже проверенный), → каноническая форма с ведущими нулями. */
-const canonDay = (d) => engineDay(normalizeDay(d));
+const canonDay = (d) => normalizeDay(d);
 
 function logRow(db, { userId, actorId, action, before, after, impact = 0 }) {
   db.prepare('INSERT INTO staff_hours_log (user_id, actor_id, action, before, after, impact) VALUES (?,?,?,?,?,?)')
@@ -318,12 +289,6 @@ export function staffHoursSave(db, args, user) {
 // бы два чипа и не знала, какой в силе. Отмена — cancelled_at, а не DELETE: удаления
 // между зданиями не ездят, правка ездит (шаг 10).
 
-/** 'YYYY-MM-DD' — настоящая дата календаря (2026-02-30 — нет). */
-function realDate(ymd) {
-  const y = Number(ymd.slice(0, 4)); const m = Number(ymd.slice(5, 7)); const d = Number(ymd.slice(8, 10));
-  const t = new Date(Date.UTC(y, m - 1, d));
-  return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === ymd;
-}
 const ddmmyyyy = (ymd) => String(ymd).slice(0, 10).split('-').reverse().join('.');
 const datesLabel = (from, to) => (from === to ? ddmmyyyy(from) : `${ddmmyyyy(from)}–${ddmmyyyy(to)}`);
 
@@ -343,9 +308,8 @@ function overlapRefusal(clash) {
 /** Исключение из аргументов: проверенное, «Другие часы» — день в одной форме с enabled. */
 function exceptionArg(a) {
   const x = { kind: a.kind, date_from: String(a.date_from || ''), date_to: String(a.date_to || ''), hours: a.hours };
-  const bad = exceptionProblem(x);
+  const bad = exceptionProblem(x);   // и «такой даты нет» (2026-02-30) — проверка одна с экраном
   if (bad) throw new RpcError(bad, 400);
-  if (!realDate(x.date_from) || !realDate(x.date_to)) throw new RpcError(STAFF_HOURS_MESSAGES.noDate, 400);
   const hours = x.kind === 'hours'
     ? canonDay({ ...(typeof x.hours === 'string' ? safeJson(x.hours) : x.hours), enabled: true })
     : null;

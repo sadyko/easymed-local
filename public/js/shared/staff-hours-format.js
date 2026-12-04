@@ -23,21 +23,48 @@ export function minutesOf(v) {
   const h = Number(m[1]); const mi = Number(m[2]);
   return h > 23 || mi > 59 ? null : h * 60 + mi;
 }
-// Включён ли день: enabled сильнее on (как dayIsOn в slot-engine.js); без флага, но с часами — включён.
-const isOn = (e) => !!e && typeof e === 'object' && ('enabled' in e ? !!e.enabled : 'on' in e ? !!e.on : ('from' in e || 'to' in e));
-const str = (v, dflt) => (typeof v === 'string' && v ? v : dflt);
+/** 570 → '09:30'. */
+const hhmm = (min) => String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0');
+// Умолчания движка (slot-engine.js DEFAULT_FROM_MIN / DEFAULT_TO_MIN): не заданное или мусорное
+// время дня читается 09:00 / 18:00. Обед по умолчанию — только подсказка формы (lunchEnabled false).
+const DEFAULT_FROM = 9 * 60;
+const DEFAULT_TO = 18 * 60;
+const DEFAULT_LUNCH_FROM = '13:00';
+const DEFAULT_LUNCH_TO = '14:00';
 
-/** Любая из форм дня → каноническая. Пусто/мусор → выходной. */
+// Включён ли день — dayIsOn движка: enabled сильнее on; ни одного флага — включён (запись дня,
+// у которой указаны часы или не указано ничего, ничего другого означать не может).
+const isOn = (e) => ('enabled' in e ? !!e.enabled : 'on' in e ? !!e.on : true);
+
+/**
+ * Любая из форм дня → каноническая, С ТЕМ ЖЕ СМЫСЛОМ, ЧТО У ДВИЖКА ЗАПИСИ (slot-engine.js
+ * entryWindow / shiftBounds / shiftSegments) — экран обязан показать то, по чему календарь
+ * записывает (ревью шагов 1–10):
+ *   • не объект (null, нет дня, число) — выходной;
+ *   • день без флагов ({}) — рабочий; время пустое или мусорное — 09:00 / 18:00;
+ *   • «18:00–09:00» без отметки ночи — опечатка, выходной; «ночь» длиннее суток — дневная смена;
+ *   • обед — только целый и не задом наперёд (иначе lunchEnabled = false: обеда, которого
+ *     движок не видит, экран не рисует).
+ * Время — с ведущим нулём. Проверка того, что ПРИСЛАНО на сохранение, — dayEntryProblem
+ * (она строже: мусор во времени отказывает, а не читается умолчанием).
+ */
 export function normalizeDay(e) {
-  const src = e && typeof e === 'object' ? e : {};
+  if (!e || typeof e !== 'object') {
+    return { enabled: false, from: hhmm(DEFAULT_FROM), to: hhmm(DEFAULT_TO), lunchEnabled: false,
+      lunchFrom: DEFAULT_LUNCH_FROM, lunchTo: DEFAULT_LUNCH_TO, overnight: false };
+  }
+  const f0 = minutesOf(e.from); const t0 = minutesOf(e.to);
+  const f = f0 == null ? DEFAULT_FROM : f0;
+  const t = t0 == null ? DEFAULT_TO : t0;
+  const night = !!e.overnight && t <= f;
+  const enabled = isOn(e) && (night || t > f);
+  const lf = minutesOf(e.lunchFrom); const lt = minutesOf(e.lunchTo);
   return {
-    enabled: isOn(src),
-    from: str(src.from, '09:00'),
-    to: str(src.to, '18:00'),
-    lunchEnabled: !!src.lunchEnabled,
-    lunchFrom: str(src.lunchFrom, '13:00'),
-    lunchTo: str(src.lunchTo, '14:00'),
-    overnight: !!src.overnight,
+    enabled, from: hhmm(f), to: hhmm(t),
+    lunchEnabled: !!e.lunchEnabled && lf != null && lt != null && lt > lf,
+    lunchFrom: lf == null ? DEFAULT_LUNCH_FROM : hhmm(lf),
+    lunchTo: lt == null ? DEFAULT_LUNCH_TO : hhmm(lt),
+    overnight: enabled && night,
   };
 }
 
@@ -48,11 +75,26 @@ export function parseWeek(raw) {
   try { const p = JSON.parse(String(raw)); return p && typeof p === 'object' && !Array.isArray(p) ? p : null; } catch { return null; }
 }
 
-/** Неделя → все семь ключей в канонической форме (мусор читается как «все дни выходные»). */
+/**
+ * Задан ли график: есть хоть один ключ дня недели. Не задан ('', '{}', мусор, массив, объект без
+ * дней) — движок записывает 09:00–18:00 каждый день (EMPTY_HOURS_DEFAULT_V1), и экран пишет
+ * «не задано — 09:00–18:00 по умолчанию». Правило движка: ключ есть — график задан, даже если
+ * сам день пуст (выходной).
+ */
+export function weekIsSet(raw) {
+  const w = parseWeek(raw);
+  return !!w && WEEK_KEYS.some((k) => k in w);
+}
+
+/**
+ * Неделя → все семь ключей в канонической форме, глазами движка: график не задан — семь
+ * рабочих дней 09:00–18:00 (узнать, что он не задан, — weekIsSet); задан — каждый день
+ * normalizeDay, дня нет — выходной.
+ */
 export function normalizeWeek(raw) {
-  const w = parseWeek(raw) || {};
+  const w = weekIsSet(raw) ? parseWeek(raw) : null;
   const out = {};
-  for (const k of WEEK_KEYS) out[k] = normalizeDay(w[k]);
+  for (const k of WEEK_KEYS) out[k] = normalizeDay(w ? w[k] : {});
   return out;
 }
 
@@ -72,23 +114,32 @@ export function shiftMinutes(e) {
   return Math.max(0, len);
 }
 
-/** Текст ошибки или null. Сообщения — для заведующей, называют поле. */
+// Время дня на проверку: не прислано или пусто — умолчание движка; прислано, но не ЧЧ:ММ — null.
+const sentTime = (v, dflt) => (v == null || v === '' ? dflt : minutesOf(v));
+
+/**
+ * Текст ошибки или null — проверка того, что ПРИСЛАНО на сохранение (не то, как его прочтёт
+ * движок: normalizeDay читает мусор умолчанием, а здесь мусор — отказ). Сообщения — для
+ * заведующей, называют поле.
+ */
 export function dayEntryProblem(e) {
   if (!e || typeof e !== 'object' || Array.isArray(e)) return 'День графика указан неверно.';
-  const d = normalizeDay(e);
-  if (!d.enabled) return null;
-  const f = minutesOf(d.from); const t = minutesOf(d.to);
+  if (!isOn(e)) return null;
+  const f = sentTime(e.from, DEFAULT_FROM); const t = sentTime(e.to, DEFAULT_TO);
   if (f == null || t == null) return 'Укажите время в виде ЧЧ:ММ, например 09:00.';
-  if (!d.overnight && t <= f) return 'Конец смены раньше начала — отметьте «Ночная смена», если смена кончается на следующий день.';
+  const overnight = !!e.overnight;
+  if (!overnight && t <= f) return 'Конец смены раньше начала — отметьте «Ночная смена», если смена кончается на следующий день.';
   // Спецификация §1: ночная смена не длиннее суток. «09:00 → 18:00 следующего дня» — 33 часа:
   // это не смена, а забытая отметка «Ночная смена».
-  if (d.overnight && t > f) return 'Ночная смена длиннее суток: конец на следующий день должен быть не позже начала. Снимите «Ночная смена», если смена кончается в тот же день.';
-  if (d.lunchEnabled) {
-    const lf = minutesOf(d.lunchFrom); const lt = minutesOf(d.lunchTo);
+  if (overnight && t > f) return 'Ночная смена длиннее суток: конец на следующий день должен быть не позже начала. Снимите «Ночная смена», если смена кончается в тот же день.';
+  if (e.lunchEnabled) {
+    // Обед отмечен — нужны оба времени (пустые больше не подменяются 13:00–14:00: движок такого
+    // обеда не видит, и врача записывали бы на «обед» с экрана).
+    const lf = minutesOf(e.lunchFrom); const lt = minutesOf(e.lunchTo);
     if (lf == null || lt == null || lt <= lf) return 'Обед: конец раньше начала или время указано неверно (обед не переходит через полночь).';
     // Ночью смена — два куска: вечер [from, 24:00) и утро следующего дня [00:00, to)
     // (у «Суток» утро кончается в начале смены). Обед целиком в одном из них.
-    const inside = d.overnight
+    const inside = overnight
       ? (lf >= f && lt <= DAY_MIN) || lt <= t
       : lf >= f && lt <= t;
     if (!inside) return 'Обед должен быть внутри смены.';
@@ -110,6 +161,8 @@ export function weekProblem(raw) {
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 const utcOf = (ymd) => Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10));
+/** 'YYYY-MM-DD' — настоящая дата календаря: 2026-02-30 и 2026-13-45 — нет (Date.UTC их молча переносит). */
+const realYmd = (ymd) => YMD.test(ymd) && !Number.isNaN(utcOf(ymd)) && new Date(utcOf(ymd)).toISOString().slice(0, 10) === ymd;
 /** Дней от a до b ('YYYY-MM-DD'), без часового пояса. */
 export function daysBetweenYmd(a, b) {
   return Math.round((utcOf(b) - utcOf(a)) / 86400000);
@@ -120,7 +173,7 @@ export function exceptionProblem(x) {
   if (!x || typeof x !== 'object') return 'Исключение указано неверно.';
   if (!EXCEPTION_KINDS.includes(x.kind)) return 'Вид исключения: отпуск, больничный, выходной или другие часы.';
   if (!YMD.test(String(x.date_from || '')) || !YMD.test(String(x.date_to || ''))) return 'Укажите даты «с» и «по».';
-  if (Number.isNaN(utcOf(x.date_from)) || Number.isNaN(utcOf(x.date_to))) return 'Укажите даты «с» и «по».';
+  if (!realYmd(x.date_from) || !realYmd(x.date_to)) return 'Такой даты нет — проверьте день и месяц.';
   if (x.date_to < x.date_from) return 'Дата «по» раньше даты «с».';
   if (daysBetweenYmd(x.date_from, x.date_to) + 1 > MAX_EXCEPTION_DAYS) return `Исключение не длиннее ${MAX_EXCEPTION_DAYS} дней.`;
   if (x.kind === 'hours') {
