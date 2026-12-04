@@ -709,3 +709,24 @@ test('быстрые ‹ ‹: опоздавший ответ на первый 
     assert.match(textOf(cellOf(root, 12, 'tue')), /Отпуск/, 'показан опоздавший ответ: отпуска этой недели в нём нет');
   } finally { SERVER.list = () => listData(); SERVER.listDelay = null; weekMode(root).click(); }
 });
+
+test('год: заголовок недели через Новый год и дата записи в следующем году — с годом', async () => {
+  SERVER.impact = () => ({ count: 2, items: [
+    { visit_id: 5, user_id: 12, person: 'Пробов Олег', date: '2026-12-30', time: '17:00', service: 'Консультация' },
+    { visit_id: 6, user_id: 12, person: 'Пробов Олег', date: '2027-01-04', time: '17:30', service: 'Консультация' }] });
+  const root = await mount();
+  try {
+    datesMode(root).click(); await settle();
+    const next = () => walk(root).find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Следующая неделя');
+    for (let i = 0; i < 4; i++) { next().click(); await settle(); }
+    assert.equal(textOf(by(root, 'weekTitle')), '28 декабря 2026 г. – 3 января 2027 г.');
+    weekMode(root).click(); await settle();
+    cellOf(root, 12, 'mon').click(); await settle();
+    change(by(lastModal(), 'to'), '16:00');
+    by(lastModal(), 'modalSave').click(); await settle();
+    const rows = walk(by(lastModal(), 'impactTable')).filter((e) => e.tagName === 'TR').slice(1).map(textOf);
+    assert.match(rows[0], /^30 декабря 17:00/, 'дата этого года — без года');
+    assert.match(rows[1], /^4 января 2027 г\. 17:30/, 'у даты следующего года нет года');
+    btnText(lastModal(), 'Отмена').click(); await settle();
+  } finally { SERVER.impact = () => ({ count: 0, items: [] }); }
+});

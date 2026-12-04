@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import {
   KIND_LABELS, KIND_KEYS, KIND_ONE, filterPeople, groupByDepartment, weekDates, addDays, todayYmd,
   weekTitle, cellModel, hoursText, impactTitle, exceptionOn, upcomingExceptions, exceptionDatesText,
-  daysOf, NO_DEPARTMENT, personWeekMinutes, personDatesMinutes,
+  daysOf, NO_DEPARTMENT, personWeekMinutes, personDatesMinutes, dayText,
 } from '../views/staff-hours-logic.js';
 
 const DAY = { enabled: true, from: '09:00', to: '18:00', lunchEnabled: false, lunchFrom: '13:00', lunchTo: '14:00', overnight: false };
@@ -192,4 +192,25 @@ test('personDatesMinutes: отпуск — 0, «Другие часы» — св
     { id: 6, user_id: 12, kind: 'day_off', date_from: '2026-12-03', date_to: '2026-12-03', cancelled_at: '2026-12-01' },  // отменено
   ];
   assert.equal(personDatesMinutes(p, dates, x), (4 + 3 * 9 + 12) * 60, 'Пн 0 + Вт 4 + Ср–Пт 27 + Вс 12');
+});
+
+// Ревью 3 — год в заголовке недели и в датах окна записей: неделя через Новый год или не
+// в этом году — с годом; в этом году — как было.
+test('weekTitle с «сегодня»: через Новый год — год у обеих дат; не этот год — год в конце; этот — без года', () => {
+  const today = '2026-12-03';
+  assert.equal(weekTitle(weekDates('2026-12-03'), 'ru', today), '30 ноября – 6 декабря');
+  assert.equal(weekTitle(weekDates('2026-12-30'), 'ru', today), '28 декабря 2026 г. – 3 января 2027 г.');
+  assert.equal(weekTitle(weekDates('2026-12-30'), 'en', today), '28 December 2026 – 3 January 2027');
+  assert.equal(weekTitle(weekDates('2027-03-03'), 'ru', today), '1 марта – 7 марта 2027 г.');
+  assert.equal(weekTitle(weekDates('2027-03-03'), 'uz', today), '1-mart – 7-mart, 2027');
+  assert.equal(weekTitle(weekDates('2027-03-03'), 'en', today), '1 March – 7 March 2027');
+  assert.equal(weekTitle(weekDates('2025-11-05'), 'ru', today), '3 ноября – 9 ноября 2025 г.');
+  assert.equal(weekTitle(weekDates('2027-03-03'), 'ru'), '1 марта – 7 марта', 'без «сегодня» — как раньше');
+});
+
+test('dayText: дата этого года — без года, другого — с годом', () => {
+  assert.equal(dayText('2026-12-07', 'ru', '2026-12-03'), '7 декабря');
+  assert.equal(dayText('2027-01-02', 'ru', '2026-12-03'), '2 января 2027 г.');
+  assert.equal(dayText('2027-01-02', 'uz', '2026-12-03'), '2-yanvar, 2027');
+  assert.equal(dayText('2027-01-02', 'en', '2026-12-03'), '2 January 2027');
 });

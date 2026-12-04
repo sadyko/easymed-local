@@ -29,7 +29,7 @@ import { tr, trf, getLang } from '../i18n.js';
 import { WEEK_KEYS, WEEK_LABELS, EXCEPTION_KINDS, EXCEPTION_LABELS, exceptionProblem, problemText, dayLabel, normalizeDay } from '../../shared/staff-hours-format.js';
 import {
   KIND_KEYS, KIND_LABELS, KIND_ONE, NO_DEPARTMENT, filterPeople, groupByDepartment, weekDates, addDays, todayYmd,
-  weekTitle, dayMonth, cellModel, hoursText, impactTitle, personWeekMinutes, personDatesMinutes, upcomingExceptions, exceptionDatesText, daysOf,
+  weekTitle, dayText, cellModel, hoursText, impactTitle, personWeekMinutes, personDatesMinutes, upcomingExceptions, exceptionDatesText, daysOf,
 } from './staff-hours-logic.js';
 import { dayEditor, openDayEditor, openShModal } from './staff-hours-day.js';
 import { isRouteAllowed } from '../permissions.js';
@@ -199,7 +199,7 @@ function paintToolbar() {
     const dates = weekDates(state.weekStart);
     bar.appendChild(h('div', { class: 'sh-week', role: 'group', 'aria-label': 'Неделя' },
       h('button', { class: 'btn btn-outline btn-sm', type: 'button', 'aria-label': 'Предыдущая неделя', title: 'Предыдущая неделя', onclick: () => shiftWeek(-7) }, Icon('ChevronLeft', { size: 14 })),
-      h('span', { class: 'sh-week-title', 'data-sh': 'weekTitle', 'aria-live': 'polite' }, weekTitle(dates, getLang())),
+      h('span', { class: 'sh-week-title', 'data-sh': 'weekTitle', 'aria-live': 'polite' }, weekTitle(dates, getLang(), refs.today)),
       h('button', { class: 'btn btn-outline btn-sm', type: 'button', 'aria-label': 'Следующая неделя', title: 'Следующая неделя', onclick: () => shiftWeek(7) }, Icon('ChevronRight', { size: 14 })),
       h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { refs.today = todayNow(); state.weekStart = weekDates(refs.today)[0]; afterWeekChange(); } }, 'Сегодня')));
   }
@@ -496,7 +496,7 @@ function confirmImpact(impact, { many = false } = {}) {
       m.body.appendChild(h('div', { class: 'sh-scroll sh-impact' }, h('table', { class: 'list', 'data-sh': 'impactTable' },
         h('thead', null, h('tr', null, h('th', null, 'Дата'), h('th', null, 'Время'), many ? h('th', null, 'Сотрудник') : null, h('th', null, 'Услуга'), withPatient ? h('th', null, 'Пациент') : null)),
         h('tbody', null, ...items.map((i) => h('tr', null,
-          h('td', null, dayMonth(i.date, getLang())), h('td', { class: 'num' }, i.time),
+          h('td', null, dayText(i.date, getLang(), refs.today)), h('td', { class: 'num' }, i.time),
           many ? h('td', null, document.createTextNode(i.person || '')) : null,
           h('td', null, document.createTextNode(i.service || '—')),
           withPatient ? h('td', null, document.createTextNode(i.patient || '—')) : null))))));

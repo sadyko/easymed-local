@@ -97,9 +97,23 @@ export function dayMonth(ymd, lang = 'ru') {
   return l === 'uz' ? `${d}-${m}` : `${d} ${m}`;
 }
 
-/** Заголовок недели: «30 ноября – 6 декабря». */
-export function weekTitle(dates, lang = 'ru') {
-  return `${dayMonth(dates[0], lang)} – ${dayMonth(dates[dates.length - 1], lang)}`;
+/**
+ * Заголовок недели: «30 ноября – 6 декабря». Ревью 3 — с today ('YYYY-MM-DD'): неделя через
+ * Новый год — год у обеих дат («28 декабря 2026 г. – 3 января 2027 г.»), неделя не этого года —
+ * год в конце («1 марта – 7 марта 2027 г.»).
+ */
+export function weekTitle(dates, lang = 'ru', today = null) {
+  const a = dates[0]; const b = dates[dates.length - 1];
+  const l = normalizeLang(lang);
+  if (a.slice(0, 4) !== b.slice(0, 4)) return `${dateWords(a, { lang: l })} – ${dateWords(b, { lang: l })}`;
+  if (today && a.slice(0, 4) !== String(today).slice(0, 4)) return `${dayMonth(a, lang)} – ${dateWords(b, { lang: l })}`;
+  return `${dayMonth(a, lang)} – ${dayMonth(b, lang)}`;
+}
+
+/** Ревью 3 — дата словами: этого года (по today) — «7 декабря», другого — «2 января 2027 г.». */
+export function dayText(ymd, lang = 'ru', today = null) {
+  if (today && String(ymd).slice(0, 4) !== String(today).slice(0, 4)) return dateWords(ymd, { lang: normalizeLang(lang) });
+  return dayMonth(ymd, lang);
 }
 
 /** Даты исключения словами: один день, отрезок; через год — с годом. */
