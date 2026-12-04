@@ -465,8 +465,12 @@ async function checkImpact(args) {
   try { return await rpc('staff_hours_impact', args); } catch { return { failed: true, count: 0, items: [] }; }
 }
 
-/** Окно о записях вне новых часов. true — сохранять. */
-function confirmImpact(impact) {
+/**
+ * Окно о записях вне новых часов. true — сохранять.
+ * many — меняют нескольких людей: колонка «Сотрудник» (ревью 3 — даже если все записи у
+ * одного из них: иначе не видно, чьи записи переносить).
+ */
+function confirmImpact(impact, { many = false } = {}) {
   if (!impact.failed && !(impact.count > 0)) return Promise.resolve(true);
   return new Promise((resolve) => {
     let answer = false;
@@ -477,7 +481,6 @@ function confirmImpact(impact) {
     } else {
       m.body.appendChild(h('p', { class: 'sh-hint' }, 'Записи останутся на месте — их перенесёт регистратура. Сохранить новые часы?'));
       const items = impact.items || [];
-      const many = new Set(items.map((i) => i.user_id)).size > 1;
       const withPatient = items.some((i) => 'patient' in i);
       m.body.appendChild(h('div', { class: 'sh-scroll sh-impact' }, h('table', { class: 'list', 'data-sh': 'impactTable' },
         h('thead', null, h('tr', null, h('th', null, 'Дата'), h('th', null, 'Время'), many ? h('th', null, 'Сотрудник') : null, h('th', null, 'Услуга'), withPatient ? h('th', null, 'Пациент') : null)),
@@ -497,7 +500,7 @@ function confirmImpact(impact) {
 
 async function saveWeek(ids, days, anchor = null) {
   const impact = await checkImpact({ user_ids: ids, days });
-  if (!(await confirmImpact(impact))) return false;
+  if (!(await confirmImpact(impact, { many: ids.length > 1 }))) return false;
   try {
     await rpc('staff_hours_save', { user_ids: ids, days, impact_count: impact.failed ? 0 : (impact.count || 0) });
   } catch (e) {
@@ -635,7 +638,7 @@ function openExceptionDialog(list, { anchor = null, date = null, kind = 'vacatio
       if (problem) return;
       saveBtn.disabled = true;
       const impact = await checkImpact({ user_ids: persons.map((p) => Number(p.id)), exception: x });
-      if (!(await confirmImpact(impact))) { saveBtn.disabled = false; return; }
+      if (!(await confirmImpact(impact, { many: persons.length > 1 }))) { saveBtn.disabled = false; return; }
       // Ревью 3 — каждому выбранному своя попытка: отказ одному не останавливает остальных
       // (прежде прерывал цикл, а тост отказа затирался тостом успеха). Итог — ОДИН тост;
       // не добавленные остаются выбранными, добавленные из выбора уходят.

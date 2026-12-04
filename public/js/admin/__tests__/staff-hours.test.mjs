@@ -631,3 +631,27 @@ test('«По датам»: «Часов в неделю» — по датам н
     assert.equal(total(11), '30 ч', 'Анна: Пн ночь 12 + Вт 9 + Пт 9, Ср–Чт отпуск');
   } finally { SERVER.list = () => listData(); weekMode(root).click(); }
 });
+
+test('записи вне новых часов у нескольких людей: колонка «Сотрудник», даже когда все записи у одного', async () => {
+  SERVER.impact = () => ({ count: 2, items: [
+    { visit_id: 5, user_id: 12, person: 'Пробов Олег', date: '2026-12-07', time: '17:00', service: 'Консультация' },
+    { visit_id: 6, user_id: 12, person: 'Пробов Олег', date: '2026-12-08', time: '17:30', service: 'Консультация' }] });
+  try {
+    const root = await mount();
+    for (const id of [11, 12, 14]) change(by(rowOf(root, id), 'sel'), true);
+    by(root, 'bulkHours').click(); await settle();
+    change(by(lastModal(), 'to'), '16:00');
+    by(lastModal(), 'bulkSave').click(); await settle();
+    const warn = lastModal();
+    const heads = walk(by(warn, 'impactTable')).filter((e) => e.tagName === 'TH').map(textOf);
+    assert.deepEqual(heads, ['Дата', 'Время', 'Сотрудник', 'Услуга'], 'не видно, чьи записи переносить');
+    assert.match(textOf(by(warn, 'impactTable')), /Пробов Олег/);
+    btnText(warn, 'Отмена').click(); await settle();
+    // Один человек — колонки нет: и так ясно, чьи записи.
+    cellOf(root, 12, 'mon').click(); await settle();
+    change(by(lastModal(), 'to'), '16:00');
+    by(lastModal(), 'modalSave').click(); await settle();
+    assert.deepEqual(walk(by(lastModal(), 'impactTable')).filter((e) => e.tagName === 'TH').map(textOf), ['Дата', 'Время', 'Услуга']);
+    btnText(lastModal(), 'Отмена').click(); await settle();
+  } finally { SERVER.impact = () => ({ count: 0, items: [] }); }
+});
