@@ -184,3 +184,18 @@ test('отказ переведён на ru / uz / en', () => {
   const e = STRINGS[IMPACT_DENIED];
   assert.ok(e && e.ru && e.uz && e.en);
 });
+
+test('STAFF_HOURS_V1 (ревью): ночная смена — потеря и вечера своего дня, и утра следующего (конец суток — 24:00)', () => {
+  const K = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  const nightAll = JSON.stringify(Object.fromEntries(K.map((k) => [k, { enabled: true, from: '20:00', to: '08:00', overnight: true }])));
+  const dayHours = writeBranchHours({ mode: 'week', days: Object.fromEntries(K.map((k) => [k, { on: true, from: '08:00', to: '20:00' }])) });
+  const lost = lostHours(nightAll, { working_hours: '{}', is_24_7: 1 }, dayHours);
+  assert.deepEqual(lost.filter((l) => l.day === 'wed'), [{ day: 'wed', from: '00:00', to: '08:00' }, { day: 'wed', from: '20:00', to: '24:00' }]);
+  assert.equal(lost.length, 14, 'каждый день — утро и вечер');
+  // одна ночь в понедельник: вечер понедельника и утро вторника
+  const monNight = JSON.stringify({ mon: { enabled: true, from: '20:00', to: '08:00', overnight: true } });
+  assert.deepEqual(lostHours(monNight, { working_hours: '{}', is_24_7: 1 }, dayHours),
+    [{ day: 'mon', from: '20:00', to: '24:00' }, { day: 'tue', from: '00:00', to: '08:00' }]);
+  // часы здания шире ночи — ничего не теряет
+  assert.deepEqual(lostHours(monNight, { working_hours: '{}', is_24_7: 0 }, { working_hours: '{}', is_24_7: 1 }), []);
+});

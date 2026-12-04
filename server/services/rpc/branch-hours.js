@@ -2,7 +2,7 @@
 // здания (спецификация, «Часы работы филиала»).
 //
 // Считает ТОТ ЖЕ движок, что слоты записи (slot-engine.js): окно врача на день
-// (dayWindow — график из «Сотрудников», обед, умолчание 09:00–18:00), суженное
+// (dateWindow без исключений — график, обед, ночные смены, умолчание 09:00–18:00), суженное
 // часами здания (clinicWindow → clampWindow), минус обед (windowSegments).
 // Было окно с прежними часами, стало с новыми — разница и есть потерянное время.
 //
@@ -28,7 +28,7 @@
 // Ничего не пишет. Ворота — право записи в branches (реестр + плитка «Филиалы»,
 // db/write-grant.js tableWriteAllowed): кто не может сохранить часы, тому и
 // считать незачем. В филиале — 409: часы правит главное здание.
-import { WEEKDAY_KEYS, dayWindow, clinicWindow, clampWindow, windowSegments, formatHhmm } from './slot-engine.js';
+import { WEEKDAY_KEYS, dateWindow, clinicWindow, clampWindow, windowSegments, formatHhmm } from './slot-engine.js';
 import { tableWriteAllowed } from '../../db/write-grant.js';
 import { readIdentity } from '../branch-sync/identity.js';
 import { WEEK, storedHoursProblem } from '../../../public/js/shared/branch-hours.js';
@@ -79,15 +79,29 @@ function minus(a, b) {
   return out;
 }
 
+// STAFF_HOURS_V1 (ревью шагов 1–10) — ОКНО ДНЯ НЕДЕЛИ С НОЧНЫМИ СМЕНАМИ. dayWindow читает
+// «20:00–08:00 (ночь)» как опечатку — выходной, и врач ночной смены не терял ничего, когда
+// круглосуточное здание становилось 08:00–20:00. Окно дня — то, что считает календарь
+// (dateWindow): своя смена дня и утро смены накануне. Дата — любая неделя (здесь — неделя с
+// понедельника 2024-01-01): без исключений dateWindow зависит только от дня недели, а у
+// дневного графика окно — ровно dayWindow (тест движка «= dayWindow, день в день»).
+const REF_MONDAY = Date.UTC(2024, 0, 1);
+const refDate = (day) => new Date(REF_MONDAY + WEEK.indexOf(day) * 86400000).toISOString().slice(0, 10);
+function weekdayWindow(doctorHours, day) {
+  const d = dateWindow({ hours: doctorHours, exceptions: [], dayIso: refDate(day) });
+  return d && d.to > d.from ? { from: d.from, to: d.to, breaks: d.breaks } : null;
+}
+const hhmmEnd = (min) => (min >= 24 * 60 ? '24:00' : formatHhmm(min));   // конец суток — '24:00', как у календаря
+
 /** Потерянное время врача по дням недели (пн → вс): [{ day, from, to }]. */
 export function lostHours(doctorHours, before, after) {
   const lost = [];
   for (const day of WEEK) {
     const wd = WEEKDAY_KEYS.indexOf(day);
-    const own = dayWindow(doctorHours, wd);
+    const own = weekdayWindow(doctorHours, day);
     const was = windowSegments(clampWindow(own, clinicWindow(before, wd)));
     const now = windowSegments(clampWindow(own, clinicWindow(after, wd)));
-    for (const p of minus(was, now)) lost.push({ day, from: formatHhmm(p.from), to: formatHhmm(p.to) });
+    for (const p of minus(was, now)) lost.push({ day, from: formatHhmm(p.from), to: hhmmEnd(p.to) });
   }
   return lost;
 }
