@@ -112,16 +112,25 @@ function wantedPeriod() {
   return { from, to: end > year ? end : year };
 }
 
+// Ревью 3 — номер последнего запроса списка: быстрые ‹ › шлют несколько запросов, и ответ,
+// опоздавший на щелчок, затёр бы ответ на следующий (не та неделя исключений). Ответ не на
+// последний запрос отбрасывается; load() отвечает false — рисует тот, кто спросил последним.
+let loadSeq = 0;
 async function load() {
   refs.today = todayNow();   // ревью 3: экран, открытый вчера, не держит вчерашнее «сегодня»
   const period = wantedPeriod();
+  const seq = ++loadSeq;
   try {
-    state.data = await rpc('staff_hours_list', period);
+    const data = await rpc('staff_hours_list', period);
+    if (seq !== loadSeq) return false;
+    state.data = data;
     state.loaded = period;
     state.error = '';
   } catch (e) {
+    if (seq !== loadSeq) return false;
     state.data = null; state.error = errText(e);
   }
+  return true;
 }
 
 const people = () => (state.data && state.data.people) || [];
@@ -215,7 +224,9 @@ async function shiftWeek(days) {
 }
 async function afterWeekChange() {
   const need = wantedPeriod();
-  if (!state.loaded || need.from < state.loaded.from || need.to > state.loaded.to) await load();
+  if (!state.loaded || need.from < state.loaded.from || need.to > state.loaded.to) {
+    if (!(await load())) return;   // спросили ещё раз — рисует последний
+  }
   if (!state.data) { paint(); return; }
   paintToolbar();
   paintTable();
@@ -514,7 +525,7 @@ async function saveWeek(ids, days, anchor = null) {
 }
 
 async function reload(anchor = null) {
-  await load();
+  if (!(await load())) return;   // спросили ещё раз — рисует последний
   state.log = null;
   if (!state.data) { paint(); return; }
   paintToolbar();

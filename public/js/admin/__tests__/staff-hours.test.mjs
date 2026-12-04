@@ -692,3 +692,20 @@ test('окно дня: стёртое «До» — отказ на экране,
   assert.equal(textOf(by(lastModal(), 'alert')), 'Укажите время в виде ЧЧ:ММ, например 09:00.');
   btnText(lastModal(), 'Отмена').click();
 });
+
+test('быстрые ‹ ‹: опоздавший ответ на первый щелчок не затирает ответ на второй', async () => {
+  // Сервер отдаёт исключения, задевающие запрошенный отрезок (как staff_hours_list).
+  const VAC = { id: 61, user_id: 12, kind: 'vacation', date_from: '2026-11-17', date_to: '2026-11-18', hours: null, note: null };
+  SERVER.list = (body) => ({ ...listData(), exceptions: [...listData().exceptions, VAC].filter((x) => !body.from || (x.date_from <= body.to && x.date_to >= body.from)) });
+  SERVER.listDelay = (body) => (body.from === '2026-11-23' ? 80 : 0);   // ответ на первый щелчок опаздывает
+  const root = await mount();
+  try {
+    datesMode(root).click(); await settle();
+    const prev = walk(root).find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Предыдущая неделя');
+    prev.click();
+    prev.click();
+    await settle(160);
+    assert.equal(textOf(by(root, 'weekTitle')), '16 ноября – 22 ноября');
+    assert.match(textOf(cellOf(root, 12, 'tue')), /Отпуск/, 'показан опоздавший ответ: отпуска этой недели в нём нет');
+  } finally { SERVER.list = () => listData(); SERVER.listDelay = null; weekMode(root).click(); }
+});
