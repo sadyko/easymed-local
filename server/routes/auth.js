@@ -4,6 +4,7 @@ import { SESSION_COOKIE } from '../middleware/auth.js';
 import { startActAs, stopActAs, actAsLog, positiveId, requestActAsId } from '../services/act-as.js';   // ADMIN_ACT_AS_V1
 import { actAsLogRefusal } from '../services/act-as-rules.js';   // ADMIN_ACT_AS_V1 (ревью, MEDIUM 4)
 import { ACT_AS_MESSAGES } from '../../public/js/shared/act-as.js';   // ADMIN_ACT_AS_V1
+import { staffHoursAccess } from '../services/rpc/staff-hours.js';   // STAFF_HOURS_V1 — доступ к «Рабочим часам» в /me
 
 const unauthorized = (res) => res.status(401).json({ error: { code: 'unauthorized', message: 'Нужно войти в систему.' } });   // ADMIN_ACT_AS_V1
 
@@ -126,7 +127,17 @@ export function authRoutes(db) {
     // собирается вкладка (0 — без него); она шлёт его в X-Em-Act-As.
     const ended = req.actAs && req.actAs.ended;
     const actAsId = requestActAsId(req);
-    res.json(ended ? { user: req.user, act_as_id: actAsId, act_as_ended: { reason: ended } } : { user: req.user, act_as_id: actAsId });
+    // STAFF_HOURS_V1 — «Рабочие часы»: view — открыть экран (право или заведование отделом),
+    // edit — менять хоть кого-то. Заведующему без «Настроек» оболочка показывает по нему
+    // пункт меню. Сбой чтения прав — «нет», а не падение /me.
+    let staffHours = { view: false, edit: false };
+    try {
+      const acc = staffHoursAccess(db, req.user);
+      staffHours = { view: acc.view, edit: acc.editAll || acc.headOf.size > 0 };
+    } catch { /* права не прочитались — пункта нет */ }
+    res.json(ended
+      ? { user: req.user, act_as_id: actAsId, act_as_ended: { reason: ended }, staff_hours: staffHours }
+      : { user: req.user, act_as_id: actAsId, staff_hours: staffHours });
   });
 
   // ADMIN_ACT_AS_V1 — АДМИНИСТРАТОР РАБОТАЕТ ОТ ИМЕНИ СОТРУДНИКА

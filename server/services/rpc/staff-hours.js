@@ -507,3 +507,39 @@ export function staffHoursImpact(db, args, user) {
   items.sort((x, y) => x.date.localeCompare(y.date) || x.time.localeCompare(y.time) || x.visit_id - y.visit_id);
   return { count: items.length, items: items.slice(0, IMPACT_LIMIT) };
 }
+
+// ─── «КТО МЕНЯЛ» ────────────────────────────────────────────────────────────
+
+/**
+ * staff_hours_log({ user_id?, limit? }) → { rows }: новые сверху, с именами человека и
+ * того, кто менял; было и стало — объектами. Заведующий — только люди своих отделов
+ * (по нынешнему отделу человека), отбор в запросе, а не после: иначе сотни чужих строк
+ * вытеснили бы его собственные.
+ */
+export function staffHoursLog(db, args, user) {
+  const access = requireView(db, user);
+  const a = args && typeof args === 'object' ? args : {};
+  const limit = Math.min(Math.max(Math.floor(Number(a.limit)) || 50, 1), 500);
+  const where = [];
+  const params = [];
+  if (a.user_id != null && a.user_id !== '') { where.push('l.user_id = ?'); params.push(Number(a.user_id)); }
+  if (!access.viewAll) {
+    const depts = [...access.headOf];
+    where.push(`p.department_id IN (${depts.map(() => '?').join(',')})`);
+    params.push(...depts);
+  }
+  const rows = db.prepare(`SELECT l.id, l.user_id, l.action, l.before, l.after, l.impact, l.created_at,
+                                  p.full_name AS person, ac.full_name AS actor
+                             FROM staff_hours_log l
+                             JOIN users p ON p.id = l.user_id
+                             LEFT JOIN users ac ON ac.id = l.actor_id
+                            ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+                            ORDER BY l.id DESC LIMIT ?`).all(...params, limit);
+  return {
+    rows: rows.map((r) => ({
+      id: r.id, user_id: r.user_id, person: r.person || '', actor: r.actor || '', action: r.action,
+      before: r.before ? safeJson(r.before) : null, after: r.after ? safeJson(r.after) : null,
+      impact: r.impact, created_at: r.created_at,
+    })),
+  };
+}

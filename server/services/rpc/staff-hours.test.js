@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { openDb } from '../../db/connection.js';
 import { migrate } from '../../db/migrate.js';
 import { becomeSecondary } from '../branch-sync/identity.js';
-import { staffHoursAccess, staffHoursList, engineWeek, staffHoursSave, staffHoursExceptionAdd, staffHoursExceptionCancel } from './staff-hours.js';
+import { staffHoursAccess, staffHoursList, engineWeek, staffHoursSave, staffHoursExceptionAdd, staffHoursExceptionCancel, staffHoursLog } from './staff-hours.js';
+import { catalogByKey } from '../../../public/js/shared/permission-catalog.js';
 import { dateWindow } from './slot-engine.js';
 import { RPC } from './index.js';
 import { isReadOnlyRpc } from '../control/gate.js';
@@ -386,4 +387,43 @@ test('RPC: исключения зарегистрированы и это за�
     assert.equal(typeof RPC[n], 'function', n);
     assert.equal(isReadOnlyRpc(n), false, n);
   }
+});
+
+// ─── Шаг 9: «Кто менял», строка в «Ролях» ───────────────────────────────────
+test('log: новые сверху, имена; заведующий видит только свой отдел', () => {
+  const db = clinic();
+  staffHoursSave(db, { user_ids: [3], days: { mon: { enabled: false } } }, as(1, 'admin'));
+  staffHoursSave(db, { user_ids: [4], days: { mon: { enabled: false } } }, as(1, 'admin'));
+  staffHoursExceptionAdd(db, { user_id: 3, kind: 'sick', date_from: '2026-12-01', date_to: '2026-12-02' }, as(2, 'doctor'));
+  const all = staffHoursLog(db, {}, as(1, 'admin')).rows;
+  assert.deepEqual(all.map((r) => [r.person, r.action]), [['Медсестра Вторая', 'exception_add'], ['Лаборант Третий', 'week'], ['Медсестра Вторая', 'week']]);
+  assert.equal(all[1].actor, 'Админ Тестов');
+  assert.equal(all[0].actor, 'Врач Первый');
+  assert.equal(all[1].after.mon.enabled, false, 'было и стало — объектами');
+  assert.equal(all[1].before.mon.enabled, true);
+  assert.deepEqual(staffHoursLog(db, {}, as(2, 'doctor')).rows.map((r) => r.person), ['Медсестра Вторая', 'Медсестра Вторая']);
+  assert.deepEqual(staffHoursLog(db, { user_id: 4 }, as(2, 'doctor')).rows, [], 'чужой отдел и по номеру не виден');
+  assert.deepEqual(staffHoursLog(db, { user_id: 4 }, as(1, 'admin')).rows.map((r) => r.user_id), [4]);
+  assert.equal(staffHoursLog(db, { limit: 1 }, as(1, 'admin')).rows.length, 1);
+  assert.throws(() => staffHoursLog(db, {}, as(5, 'registrar')), (e) => e.status === 403);
+});
+
+test('log: заведующий видит свои строки, даже если чужих сотни', () => {
+  const db = clinic();
+  staffHoursSave(db, { user_ids: [3], days: { mon: { enabled: false } } }, as(1, 'admin'));
+  for (let i = 0; i < 300; i++) staffHoursSave(db, { user_ids: [4], days: { mon: { enabled: i % 2 === 0 } } }, as(1, 'admin'));
+  assert.deepEqual(staffHoursLog(db, { limit: 50 }, as(2, 'doctor')).rows.map((r) => r.user_id), [3]);
+});
+
+test('справочник прав: «Рабочие часы» — Нет / Просмотр / Изменение, проверка — staff_hours_save', () => {
+  const row = catalogByKey().get('settings.staff_hours');
+  assert.ok(row, 'строка есть');
+  assert.deepEqual(row.levels, ['none', 'view', 'edit']);
+  assert.equal(row.group, 'Управление пользователями и сотрудниками');
+  assert.equal(row.parent, 'settings');
+  assert.equal(row.adminDefault, true, 'пока роль строку не настраивала — только администратор');
+  assert.equal(row.enforced, 'rpc:staff_hours_save');
+  assert.equal(typeof RPC.staff_hours_save, 'function', 'проверка, которую называет строка, существует');
+  assert.equal(typeof RPC.staff_hours_log, 'function');
+  assert.equal(isReadOnlyRpc('staff_hours_log'), true);
 });

@@ -73,7 +73,7 @@ import { myReferrals } from './my-referrals.js';   // MY_REFERRALS_V1 — «Мо
 import { calendarSlots, calendarWindows, calendarBook } from './calendar.js';   // CALENDAR_BOOKING_V1
 import { doctorUpcomingVisits } from './doctor-upcoming.js';   // REPEAT_VISIT_V1 — «Записи вперёд» кабинета врача
 import { branchHoursImpact } from './branch-hours.js';   // BRANCH_PROFILE_V1
-import { staffHoursList, staffHoursSave, staffHoursExceptionAdd, staffHoursExceptionCancel, staffHoursImpact } from './staff-hours.js';   // STAFF_HOURS_V1 — «Рабочие часы»
+import { staffHoursList, staffHoursSave, staffHoursExceptionAdd, staffHoursExceptionCancel, staffHoursImpact, staffHoursLog } from './staff-hours.js';   // STAFF_HOURS_V1 — «Рабочие часы»
 import { doctorPublicPreview } from './doctor-public.js';   // DOCTOR_PROFILE_V1
 import { servicesPublicOverview, servicesSetOnline } from './services-public.js';   // SERVICES_PACKAGES_V1
 import { issueQueueNumbers, queueBoard } from './queue.js';
@@ -461,6 +461,8 @@ export const RPC = {
   // STAFF_HOURS_V1 — какие будущие записи окажутся вне новых часов (тот же движок,
   // что календарь). Только считает (READ_ONLY_RPCS); права — как у правки.
   staff_hours_impact:        (db, args, user) => staffHoursImpact(db, args, user),
+  // STAFF_HOURS_V1 — «Кто менял»: журнал рабочих часов, новые сверху. Чтение.
+  staff_hours_log:           (db, args, user) => staffHoursLog(db, args, user),
   // DOCTOR_PROFILE_V1 — «Что увидят партнёры» карточки врача (views/doctor-public-pane.js):
   // окна по 15 минут тем же движком, что запись, часы приёма, очередь, цены
   // консультаций и услуги-консультации. Только чтение (READ_ONLY_RPCS);
