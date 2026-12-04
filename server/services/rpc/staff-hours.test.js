@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { openDb } from '../../db/connection.js';
 import { migrate } from '../../db/migrate.js';
 import { becomeSecondary } from '../branch-sync/identity.js';
-import { staffHoursAccess, staffHoursList, engineWeek, staffHoursSave, staffHoursExceptionAdd, staffHoursExceptionCancel, staffHoursLog } from './staff-hours.js';
+import { staffHoursAccess, staffHoursList, engineWeek, staffHoursSave, staffHoursExceptionAdd, staffHoursExceptionCancel, staffHoursLog, staffHoursImpact } from './staff-hours.js';
 import { catalogByKey } from '../../../public/js/shared/permission-catalog.js';
 import { dateWindow } from './slot-engine.js';
 import { RPC } from './index.js';
@@ -386,6 +386,35 @@ test('исключение: без права — 403 на добавление 
     (e) => e.status === 403 && /главной клинике/.test(e.message));
   assert.throws(() => staffHoursExceptionCancel(db, { id: x.id }, as(1, 'admin')), (e) => e.status === 403);
   assert.equal(excRow(db, x.id).cancelled_at, null);
+});
+
+// Ревью безопасности 4 — отключённый сотрудник для правки — как несуществующий: экран
+// его не показывает, а запрос по номеру правил ему часы и заводил исключения. Ответ —
+// тот же 404, что у несуществующего: по номеру не отличить отключённого от пустого.
+// Отмену уже заведённого исключения оставляем (уборка): она только снимает отсутствие.
+test('ревью 4: отключённый — 404 «Сотрудник не найден.» на неделю, исключение и проверку записей; отмена его исключения — можно', () => {
+  const db = clinic();
+  db.prepare("INSERT INTO users (id, username, password_hash, role, full_name, department_id, working_hours, is_active) VALUES (6, 'old', 'x', 'nurse', 'Уволенная Пятая', 11, '', 1)").run();
+  const x = staffHoursExceptionAdd(db, { user_id: 6, kind: 'vacation', date_from: '2027-01-01', date_to: '2027-01-05' }, as(1, 'admin'));   // пока работала
+  db.prepare('UPDATE users SET is_active = 0 WHERE id = 6').run();
+  const WD = { mon: { enabled: true, from: '10:00', to: '12:00' } };
+  const notFound = (e) => e.status === 404 && e.message === 'Сотрудник не найден.';
+  for (const who of [as(1, 'admin'), as(2, 'doctor')]) {   // администратор и заведующий её отдела
+    assert.throws(() => staffHoursSave(db, { user_ids: [6], days: WD }, who), notFound);
+    assert.throws(() => staffHoursSave(db, { user_ids: [3, 6], days: WD }, who), notFound, 'и вся пачка с ней');
+    assert.throws(() => staffHoursExceptionAdd(db, { user_id: 6, kind: 'sick', date_from: '2027-02-01', date_to: '2027-02-02' }, who), notFound);
+    assert.throws(() => staffHoursImpact(db, { user_ids: [6] }, who), notFound);
+  }
+  const refusal = (ids) => { try { staffHoursSave(db, { user_ids: ids, days: WD }, as(1, 'admin')); } catch (e) { return [e.status, e.message, e.code]; } return null; };
+  assert.deepEqual(refusal([6]), refusal([999]), 'отключённый и несуществующий неотличимы');
+  assert.equal(db.prepare('SELECT working_hours FROM users WHERE id = 6').get().working_hours, '');
+  assert.equal(db.prepare('SELECT working_hours FROM users WHERE id = 3').get().working_hours, '');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM staff_hours_exceptions WHERE user_id = 6').get().n, 1);
+  // Отмена: без права — нет; заведующий её отдела — да.
+  assert.throws(() => staffHoursExceptionCancel(db, { id: x.id }, as(5, 'registrar')), (e) => e.status === 403);
+  assert.deepEqual(staffHoursExceptionCancel(db, { id: x.id }, as(2, 'doctor')), { cancelled: true });
+  assert.ok(excRow(db, x.id).cancelled_at);
+  assert.deepEqual(db.prepare('SELECT action FROM staff_hours_log WHERE user_id = 6 ORDER BY id').all().map((r) => r.action), ['exception_add', 'exception_cancel']);
 });
 
 test('RPC: исключения зарегистрированы и это записи', () => {

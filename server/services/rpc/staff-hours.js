@@ -209,9 +209,16 @@ function idsArg(v) {
   return ids;
 }
 
-function personRows(db, ids) {
+/**
+ * Строки людей по номерам; кого нет — 404 «Сотрудник не найден.» на всю пачку.
+ * Ревью безопасности 4 — отключённого (is_active = 0) для правки НЕТ: неделя, новое
+ * исключение и проверка записей отвечают ему тем же 404, что несуществующему (экран
+ * его не показывает; по номеру отключённого от пустого не отличить). activeOnly = false
+ * — только отмена уже заведённого исключения: уборка, она лишь снимает отсутствие.
+ */
+function personRows(db, ids, { activeOnly = true } = {}) {
   const rows = db.prepare(`SELECT id, full_name, department_id, is_local, working_hours, branch_id FROM users
-                            WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids);
+                            WHERE id IN (${ids.map(() => '?').join(',')})${activeOnly ? ' AND is_active = 1' : ''}`).all(...ids);
   if (rows.length !== ids.length) throw new RpcError(STAFF_HOURS_MESSAGES.notFound, 404);
   const byId = new Map(rows.map((r) => [Number(r.id), r]));
   return ids.map((id) => byId.get(id));
@@ -355,7 +362,7 @@ export function staffHoursExceptionCancel(db, args, user) {
   const run = db.transaction(() => {
     const x = db.prepare('SELECT * FROM staff_hours_exceptions WHERE id = ?').get(id);
     if (!x) throw new RpcError(STAFF_HOURS_MESSAGES.noException, 404);
-    const [person] = personRows(db, [Number(x.user_id)]);
+    const [person] = personRows(db, [Number(x.user_id)], { activeOnly: false });   // ревью 4 — отмену у отключённого оставляем
     requireEditAll(db, access, [person]);
     if (x.cancelled_at) return { cancelled: false };
     db.prepare("UPDATE staff_hours_exceptions SET cancelled_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?").run(id);
