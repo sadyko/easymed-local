@@ -184,10 +184,12 @@ const EXTRA_DOCTORS = [
   [75, 'jurayev', 'Жураев Бекзод', 'офтальмолог'],
 ];
 
-function seed({ doctorOff = false, cross = false, stale = false, nodoc = false, cancelled = false, liveQueue = false, manyDoctors = false, crm = false, lines = false, docref = false, diag = 0, hours = ['09:00', '18:00'], lunch = null } = {}) {
+function seed({ doctorOff = false, cross = false, stale = false, nodoc = false, cancelled = false, liveQueue = false, manyDoctors = false, crm = false, lines = false, docref = false, diag = 0, hours = ['09:00', '18:00'], lunch = null, absent = null } = {}) {
   const db = openDb(':memory:');
   migrate(db);
   const day = nextWeekday();
+  // STAFF_HOURS_V1 (шаг 15) — absent: 'vacation' | 'sick' | 'day_off' — исключение «Рабочих
+  // часов» у врача Петрова (id 7) на посеянный день (вставляется ниже, после врача).
   const wh = {};
   // OFFHOURS_LABEL_EVERY_STEP_V1 — lunch: обед врача ['13:00','14:00'] (закрытый промежуток внутри дня).
   for (const k of WD) wh[k] = { enabled: true, from: hours[0], to: hours[1], ...(lunch ? { lunchEnabled: true, lunchFrom: lunch[0], lunchTo: lunch[1] } : {}) };   // hours — RCAL_TRIM_V1
@@ -207,6 +209,10 @@ function seed({ doctorOff = false, cross = false, stale = false, nodoc = false, 
   // режим из НАСТОЯЩЕЙ колонки scheduling_mode, той же, что читает мастер
   // визита. Врач живой очереди заводится тем же полем, а не флагом в экране.
   if (liveQueue) db.prepare("UPDATE users SET scheduling_mode = 'live_queue' WHERE id = 7").run();
+  if (absent) {
+    db.prepare("INSERT INTO staff_hours_exceptions (uid, user_id, kind, date_from, date_to) VALUES ('exc-rcal-1', 7, ?, ?, ?)")
+      .run(absent, isoOf(day), isoOf(day));
+  }
   if (manyDoctors) {
     for (const [id, login, name, spec] of EXTRA_DOCTORS) {
       db.prepare("INSERT INTO users (id, username, password_hash, full_name, role, is_doctor, specialty, working_hours) VALUES (?,?,'x',?,'doctor',1,?,?)")
@@ -349,8 +355,8 @@ const WORKING_SET_KEY = 'rcal.workingset.v1';
 function putWorkingSet(ws) { LS.set(WORKING_SET_KEY, JSON.stringify(ws)); }
 
 /** Отрисовать экран на нужный день. */
-async function render({ doctorOff = false, failTable = null, cross = false, stale = false, nodoc = false, cancelled = false, liveQueue = false, manyDoctors = false, workingSet = null, crm = false, lines = false, docref = false, diag = 0, hours, lunch = null } = {}) {
-  const s = seed({ doctorOff, cross, stale, nodoc, cancelled, liveQueue, manyDoctors, crm, lines, docref, diag, hours, lunch });
+async function render({ doctorOff = false, failTable = null, cross = false, stale = false, nodoc = false, cancelled = false, liveQueue = false, manyDoctors = false, workingSet = null, crm = false, lines = false, docref = false, diag = 0, hours, lunch = null, absent = null } = {}) {
+  const s = seed({ doctorOff, cross, stale, nodoc, cancelled, liveQueue, manyDoctors, crm, lines, docref, diag, hours, lunch, absent });
   if (DB) DB.close();
   DB = s.db;
   FAIL_TABLE = failTable;
@@ -982,6 +988,34 @@ test('«Работают сегодня» повторяет ОТВЕТ СЕРВ
   await flip(chk2, true);
   assert.equal(byClass(on.box, 'rcal-pick').length, before);
   assert.ok(byClass(on.box, 'rcal-colhead').some((c) => /Петров Пётр/.test(textOf(c))));
+});
+
+// STAFF_HOURS_V1 (шаг 15) — ОТПУСК, БОЛЬНИЧНЫЙ, ВЫХОДНОЙ ВРАЧА ВИДНЫ В ШАПКЕ КОЛОНКИ.
+// Исключение «Рабочих часов» приезжает из calendar_windows днём { closed: true, absence }:
+// колонка затенена целиком, шапка называет причину словом (регистратура говорит человеку у
+// стойки «врач в отпуске», а не «не работает»), и «Работают сегодня» его убирает — прежде
+// объект закрытого дня читался как рабочее окно, и врач в отпуске оставался в рейке.
+test('ОТПУСК ВРАЧА: шапка колонки называет причину, колонка затенена, «Работают сегодня» его убирает', async () => {
+  for (const [kind, label] of [['vacation', 'Отпуск'], ['sick', 'Больничный'], ['day_off', 'Выходной']]) {
+    const { box } = await render({ absent: kind });
+    const head = byClass(box, 'rcal-colhead').find((c) => /Петров Пётр/.test(textOf(c)));
+    assert.ok(head, 'без фильтра колонка врача в отпуске остаётся — его расписание всё равно смотрят');
+    const chip = byClass(head, 'rcal-colabs')[0];
+    assert.ok(chip, kind + ': шапка не называет причину: ' + textOf(head));
+    assert.equal(textOf(chip).trim(), label);
+    assert.ok(String(chip.className).split(/\s+/).includes('sh-chip-' + kind), 'цвет причины — тот же, что на экране «Рабочие часы»');
+    const slots = byClass(box, 'rcal-slot');
+    assert.ok(slots.length > 0, 'сетка не нарисовалась');
+    assert.ok(slots.every((s) => String(s.className).includes('off')), kind + ': в день отсутствия осталась рабочая клетка');
+    if (kind !== 'vacation') continue;
+    const chk = toggleByLabel(box, 'Работают сегодня');
+    await flip(chk, true);
+    assert.ok(!byClass(box, 'rcal-pick').some((p) => /Петров Пётр/.test(textOf(p))), 'врач в отпуске остался в рейке «Работают сегодня»');
+    assert.ok(!byClass(box, 'rcal-colhead').some((c) => /Петров Пётр/.test(textOf(c))), 'и его колонка — в сетке');
+  }
+  // Рабочий день — причины в шапке нет.
+  const { box } = await render();
+  assert.equal(byClass(box, 'rcal-colabs').length, 0);
 });
 
 test('ПОДПИСЬ СЛОТА называет здание и режим приёма — «по записи» или «живая очередь»', async () => {

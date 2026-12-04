@@ -137,7 +137,9 @@ globalThis.fetch = async (url, opts) => {
     if (!handler) return { ok: false, status: 501, json: async () => ({ error: { message: 'no rpc ' + name } }) };
     if (name === 'ensure_visit' && ENSURE_OVERRIDE) return ok(ENSURE_OVERRIDE);
     try { return ok(await handler(DB, body, USER)); }
-    catch (e) { return { ok: false, status: e.status || 500, json: async () => ({ error: { code: e.code, message: e.message, params: e.params } }) }; }
+    // STAFF_HOURS_V1 (шаг 15) — и шаблон отказа, как его отдаёт настоящий маршрут (routes/rpc.js
+    // errorBody): по нему слой запросов переводит собранную фразу на язык экрана.
+    catch (e) { return { ok: false, status: e.status || 500, json: async () => ({ error: { code: e.code, message: e.message, params: e.params, ...(e.template ? { template: e.template } : {}) } }) }; }
   }
   if (u === '/api/db') {
     if (body && body.op === 'insert') DB_INSERTS.push(JSON.parse(JSON.stringify(body)));
@@ -245,6 +247,53 @@ test('ЗАНЯТОЕ ВРЕМЯ: запись мастера отклонена 
   assert.ok(shown, 'регистратору не показали ничего — прежний мастер молчал точно так же');
   assert.match(shown, /Петров Пётр/, 'в отказе нет врача: ' + shown);
   assert.match(shown, /11:00–11:30/, 'в отказе нет занятого времени: ' + shown);
+});
+
+// STAFF_HOURS_V1 (шаг 15) — ВРАЧ В ОТПУСКЕ. Сервер отказывает doctor_absent (calendar.js
+// absenceRefusal) одними словами на все двери: calendar_book мастера, ensure_visit мастера
+// визита и карточки CRM. Экран показывает отказ через bookErrorText — с врачом и датами, на
+// языке экрана (шаблон сервера → слой запросов → tr), а экстренной записи поверх отпуска нет.
+test('ОТПУСК ВРАЧА: запись отклонена словами сервера — врач и даты, на языке экрана; не создано ничего', async () => {
+  const { day, dayIso } = seed();
+  DB.prepare("INSERT INTO staff_hours_exceptions (uid, user_id, kind, date_from, date_to) VALUES ('exc-wiz-1', 7, 'vacation', ?, ?)").run(dayIso, dayIso);
+  const before = countVisits();
+  const dates = dayIso.split('-').reverse().join('.');
+  const TPL = 'Врач {doctor} в отпуске ({dates}) — выберите другой день или другого врача.';
+  const fill = (s) => s.replace('{doctor}', 'Петров Пётр').replace('{dates}', dates);
+  let asked = false;
+  const book = () => calendarBookOrAsk(
+    { patient_id: 4, doctor_id: 7, service_id: 21, start: at(day, 11, 0), status: 'scheduled' },
+    { askReason: async () => { asked = true; return 'причина'; } },
+  );
+  const refusedWith = async (text) => {
+    await assert.rejects(book(), (e) => {
+      assert.equal(e.code, 'doctor_absent');
+      assert.equal(e.message, text);
+      return true;
+    });
+  };
+  await refusedWith(fill(TPL));
+  assert.equal(asked, false, 'отпуск не обходится экстренной записью — вопроса о причине нет');
+  assert.equal(countVisits(), before, 'отказ оставил строку visits');
+
+  const { STRINGS } = await import('../i18n-strings.js');
+  const { setLang } = await import('../i18n.js');
+  const { supabase } = await import('../../supabase.js');
+  if (typeof window.dispatchEvent !== 'function') window.dispatchEvent = () => true;
+  if (typeof globalThis.CustomEvent !== 'function') globalThis.CustomEvent = class { constructor(t, o) { this.type = t; Object.assign(this, o || {}); } };
+  try {
+    setLang('en');
+    await refusedWith(fill(STRINGS[TPL].en));
+    assert.doesNotMatch(STRINGS[TPL].en, /[Ѐ-ӿ]/);
+    // Мастер визита и карточка CRM показывают отказ ensure_visit тем же bookErrorText.
+    setLang('uz');
+    const { error } = await supabase.rpc('calendar_book', { patient_id: 4, doctor_id: 7, service_id: 21, start: at(day, 12, 0), status: 'scheduled' });
+    assert.equal(error && error.code, 'doctor_absent');
+    assert.equal(SPM.bookErrorText(error), fill(STRINGS[TPL].uz));
+  } finally {
+    setLang('ru');
+  }
+  assert.equal(countVisits(), before);
 });
 
 test('СОСЕДНИЙ СЛОТ записывается — стык не считается пересечением', async () => {

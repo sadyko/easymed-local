@@ -182,6 +182,12 @@ export function groupByBranch(items, { letterOf, selected } = {}) {
  *   false — окно приехало пустым: в этот день ресурс не принимает;
  *   null  — окна не спрашивали (ресурс не попал в запрос).
  *
+ * STAFF_HOURS_V1 (шаг 15) — «пустым» бывает и ОБЪЕКТ: врач в отпуске / на
+ * больничном / в выходной по исключению приезжает днём { closed: true, absence }
+ * (calendar.js windowView), чтобы экран мог назвать причину. Такой день —
+ * не рабочий. Утро вчерашней ночной смены в день отсутствия — обычное окно с
+ * absence, без closed: в эти часы врач работает.
+ *
  * НЕИЗВЕСТНОЕ НЕ ПРЯЧЕТСЯ. Фильтр «Работают сегодня» на null отвечает «пусть
  * остаётся»: спрятать врача, про которого мы просто не спросили, — это тихо
  * соврать, что он не принимает. Та же логика, что у railBranchOk в экране.
@@ -189,7 +195,18 @@ export function groupByBranch(items, { letterOf, selected } = {}) {
 export function worksOn(windows, resType, id, dayIso) {
     const byDay = (windows || {})[resType + ':' + id];
     if (!byDay || !(dayIso in byDay)) return null;
-    return !!byDay[dayIso];
+    const w = byDay[dayIso];
+    return !!w && !w.closed;
+}
+/**
+ * STAFF_HOURS_V1 (шаг 15) — почему ресурса в этот день нет: 'vacation' | 'sick' |
+ * 'day_off' (исключение «Рабочих часов») или null. Подпись шапки колонки берёт
+ * его из ответа сервера; у утра ночной смены причина тоже есть — днём врача нет.
+ */
+export function absenceOn(windows, resType, id, dayIso) {
+    const byDay = (windows || {})[resType + ':' + id];
+    const w = byDay && byDay[dayIso];
+    return (w && typeof w.absence === 'string' && w.absence) || null;
 }
 export function keepsWorkingFilter(windows, resType, id, dayIso, onlyWorking) {
     if (!onlyWorking) return true;

@@ -91,9 +91,11 @@ import {
     MAX_DAYS, MAX_COLUMNS, maxDaysFor, dayStepBlock,
     monthKey, monthGrid, monthRange, countByDay,
     groupByBranch, keepsWorkingFilter, columnLoad, buildColumns,
+    absenceOn,   // STAFF_HOURS_V1 (шаг 15) — отпуск / больничный / выходной врача в шапке колонки
     slotMode, MODE_LIVE_QUEUE,
     readWorkingSet, writeWorkingSet, restoreSelection,
 } from './rcal-layout.js?v=rcal1';
+import { EXCEPTION_LABELS } from '../../shared/staff-hours-format.js';   // STAFF_HOURS_V1 — слова причины, те же, что на экране «Рабочие часы»
 
 const WD_KEY = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const RU_WD_L = ['Воскресенье', 'Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота'];
@@ -592,8 +594,23 @@ export async function renderRoomCalendar(container, { onNavigate, embedded = fal
         if (res.id === UNASSIGNED_ID) return null;
         const byDay = state.windows[state.resType + ':' + res.id];
         const w = byDay && byDay[dayIso];
-        if (!w) return null;
+        // STAFF_HOURS_V1 (шаг 15) — день отсутствия ({ closed: true, absence }) — окна нет вовсе,
+        // как у выходного по графику: ни рабочих клеток, ни «0/0» с выдуманным окном 00:00–00:00.
+        if (!w || w.closed) return null;
         return { from: hhmmToMin(w.from), to: hhmmToMin(w.to), breaks: (w.breaks || []).map(b => ({ from: hhmmToMin(b.from), to: hhmmToMin(b.to) })) };
+    }
+    /**
+     * STAFF_HOURS_V1 (шаг 15) — врач в отпуске, на больничном или в выходной по исключению
+     * «Рабочих часов»: причина словом в шапке колонки, цветом экрана «Рабочие часы»
+     * (.sh-chip-*). Регистратура говорит человеку у стойки «врач в отпуске», а не «не работает».
+     * Причину называет сервер (calendar_windows → absence); у выходного по графику её нет.
+     */
+    function absenceChip(res, dayIso) {
+        if (res.id === UNASSIGNED_ID) return null;
+        const kind = absenceOn(state.windows, state.resType, res.id, dayIso);
+        if (!kind || !EXCEPTION_LABELS[kind] || kind === 'hours') return null;
+        return h('div', { class: 'rcal-colabs-row' },
+            h('span', { class: 'sh-chip sh-chip-' + kind + ' rcal-colabs' }, tr(EXCEPTION_LABELS[kind])));
     }
     function isOffHour(win, min) {
         if (!win) return true;
@@ -1919,7 +1936,8 @@ export async function renderRoomCalendar(container, { onNavigate, embedded = fal
                             // Буква здания у колонки — только когда зданий
                             // несколько: иначе она одинакова у всех.
                             bLetter && buildings().length > 1
-                                ? h('span', { class: 'rcal-colbr', title: buildingName(bLetter) }, bLetter) : null)))));
+                                ? h('span', { class: 'rcal-colbr', title: buildingName(bLetter) }, bLetter) : null),
+                        absenceChip(c.res, c.dayIso)))));
         }
         const bodyRow = h('div', { class: 'rcal-bodyrow', style: { gridTemplateColumns: tmpl } });
         const timeCol = h('div', { class: 'rcal-timecol', style: { height: laneH + 'px' } });

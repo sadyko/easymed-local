@@ -17,7 +17,7 @@ import {
     ROW_PX, STEP_CHOICES, rowPx, pxPerMin, showsSlotLabel, SLOT_LABEL_MIN_PX,
     MAX_DAYS, MAX_COLUMNS, maxDaysFor, dayStepBlock,
     monthKey, monthGrid, monthRange, countByDay,
-    groupByBranch, worksOn, keepsWorkingFilter, workingSlots, columnLoad, buildColumns,
+    groupByBranch, worksOn, keepsWorkingFilter, absenceOn, workingSlots, columnLoad, buildColumns,
     slotMode, MODE_LIVE_QUEUE, MODE_BY_APPOINTMENT,
     normalizeWorkingSet, readWorkingSet, writeWorkingSet, restoreSelection, WORKING_SET_KEY,
     dateToIso, isoToLocalDay,
@@ -165,6 +165,31 @@ test('«Работают сегодня» слушает СЕРВЕР: пуст�
     assert.equal(keepsWorkingFilter(WINDOWS, 'doctor', 9, '2026-09-08', true), true);
     assert.equal(keepsWorkingFilter(WINDOWS, 'doctor', 7, '2026-09-08', false), true,
         'выключенный фильтр никого не прячет');
+});
+
+// STAFF_HOURS_V1 (шаг 15) — врач в отпуске / на больничном / в выходной по исключению: сервер
+// отдаёт день { closed: true, absence, from: '00:00', to: '00:00', breaks: [] } (calendar.js
+// windowView). Это объект, то есть «правда» для !!, — и врач в отпуске оставался в «Работают
+// сегодня». Утро вчерашней ночной смены в такой день — обычное окно с absence: он работает.
+test('«Работают сегодня»: закрытый день отсутствия — не рабочий; утро ночной смены с absence — рабочий', () => {
+    const W = {
+        'doctor:7': {
+            '2026-09-07': { closed: true, absence: 'vacation', from: '00:00', to: '00:00', breaks: [] },
+            '2026-09-08': { from: '00:00', to: '08:00', breaks: [], absence: 'sick' },
+        },
+    };
+    assert.equal(worksOn(W, 'doctor', 7, '2026-09-07'), false, 'врач в отпуске «работает»');
+    assert.equal(keepsWorkingFilter(W, 'doctor', 7, '2026-09-07', true), false);
+    assert.equal(keepsWorkingFilter(W, 'doctor', 7, '2026-09-07', false), true, 'без фильтра колонка остаётся — её смотрят');
+    assert.equal(worksOn(W, 'doctor', 7, '2026-09-08'), true, 'утро ночной смены — рабочее окно');
+    const cols = buildColumns({ days: ['2026-09-07', '2026-09-08'], resources: [{ id: 7 }], resType: 'doctor', windows: W, onlyWorking: true });
+    assert.deepEqual(cols.map((c) => c.dayIso), ['2026-09-08']);
+    // Причина — для подписи шапки колонки; у обычного дня и у неизвестного её нет.
+    assert.equal(absenceOn(W, 'doctor', 7, '2026-09-07'), 'vacation');
+    assert.equal(absenceOn(W, 'doctor', 7, '2026-09-08'), 'sick');
+    assert.equal(absenceOn(WINDOWS, 'doctor', 7, '2026-09-07'), null);
+    assert.equal(absenceOn(WINDOWS, 'doctor', 7, '2026-09-08'), null, 'выходной по графику (null) — без причины');
+    assert.equal(absenceOn(W, 'doctor', 999, '2026-09-07'), null);
 });
 
 test('ПРО КОГО НЕ СПРАШИВАЛИ — ТОГО НЕ ПРЯЧЕМ: неизвестное окно не выходной', () => {
