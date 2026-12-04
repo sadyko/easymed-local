@@ -259,6 +259,10 @@ export const TABLE_PLAN = Object.freeze({
   virtual_doctors: keep('staff'),
   act_as_sessions: keep('staff'),
   act_as_actions: keep('staff'),
+  // STAFF_HOURS_V1 (мигр. 301) — отпуска, больничные и журнал «Кто менял» — это
+  // настройка сотрудников, а не тестовые данные: остаются, как сам график в users.
+  staff_hours_exceptions: keep('staff'),
+  staff_hours_log: keep('staff'),
 
   // ── справочники: услуги, цены, лаборатория, склад ──────────────────────
   services: keep('catalog'),
