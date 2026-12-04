@@ -110,7 +110,7 @@ function listData({ readOnly = false } = {}) {
     access: { editAll: !readOnly, viewAll: true, headOf: [] },
   };
 }
-const SERVER = { list: () => listData(), impact: () => ({ count: 0, items: [] }), impactFails: false };
+const SERVER = { list: () => listData(), impact: () => ({ count: 0, items: [] }), impactFails: false, listDelay: null };
 const calls = [];
 globalThis.fetch = async (url, opts = {}) => {
   const u = String(url);
@@ -118,7 +118,12 @@ globalThis.fetch = async (url, opts = {}) => {
   const name = u.startsWith('/api/rpc/') ? u.slice('/api/rpc/'.length) : u;
   calls.push({ name, body });
   const ok = (data) => ({ ok: true, status: 200, json: async () => ({ data }), headers: { getSetCookie: () => [] } });
-  if (name === 'staff_hours_list') return ok(SERVER.list(body));
+  if (name === 'staff_hours_list') {
+    // Ревью 3 — ответ можно задержать (порядок ответов при быстрых ‹ ›).
+    const wait = SERVER.listDelay ? SERVER.listDelay(body) : 0;
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    return ok(SERVER.list(body));
+  }
   if (name === 'staff_hours_impact') {
     if (SERVER.impactFails) return { ok: false, status: 500, json: async () => ({ error: { message: 'Ошибка сервера.' } }), headers: { getSetCookie: () => [] } };
     return ok(SERVER.impact(body));
@@ -505,4 +510,34 @@ test('вкладки «Список · Рабочие часы» ведут ме
   assert.ok(tile, 'плитка в «Управлении пользователями и сотрудниками»');
   assert.equal(tile.label, 'Рабочие часы');
   assert.equal(tile.icon, 'Clock');
+});
+
+// ─── Ревью 3 ────────────────────────────────────────────────────────────────
+const datesMode = (root) => walk(root).find((e) => e.attrs && e.attrs['data-sh-mode'] === 'dates');
+const weekMode = (root) => walk(root).find((e) => e.attrs && e.attrs['data-sh-mode'] === 'week');
+const todayHead = (root) => walk(root).filter((e) => e.tagName === 'TH' && String(e.className).includes('sh-day-h')).findIndex((t) => t.attrs['aria-current'] === 'date');
+
+test('панель показали снова (ctx.onShow): список перечитан, режим и неделя на месте, «сегодня» — на момент показа', async () => {
+  let shown = null;
+  let today = '2026-12-03';
+  calls.length = 0;
+  for (const m of modals()) m.remove();
+  const root = mkEl('div');
+  await renderStaffHours(root, { today: () => today, onShow: (fn) => { shown = fn; } });
+  await settle();
+  assert.equal(typeof shown, 'function', 'экран не подписался на показ панели');
+  datesMode(root).click(); await settle();
+  assert.equal(todayHead(root), 3, 'четверг 3 декабря — сегодня');
+  // Пока панель лежала в кэше, «Сотрудники» поменяли понедельник, и наступила пятница.
+  SERVER.list = () => ({ ...listData(), people: listData().people.map((p) => (p.id === 12 ? { ...p, week: { ...p.week, mon: D('07:00', '15:00') } } : p)) });
+  today = '2026-12-04';
+  try {
+    const before = callsOf('staff_hours_list').length;
+    shown(); await settle();
+    assert.equal(callsOf('staff_hours_list').length, before + 1, 'список не перечитан');
+    assert.equal(textOf(cellOf(root, 12, 'mon')), '07:00–15:00', 'клетка — по устаревшему списку');
+    assert.equal(datesMode(root).attrs['aria-pressed'], 'true', 'режим «По датам» сброшен');
+    assert.equal(textOf(by(root, 'weekTitle')), '30 ноября – 6 декабря');
+    assert.equal(todayHead(root), 4, '«сегодня» застыло на дне первого показа');
+  } finally { SERVER.list = () => listData(); weekMode(root).click(); }
 });

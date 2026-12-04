@@ -74,21 +74,34 @@ export function staffSectionTabs(active, onNavigate) {
 // ---------------------------------------------------------------------------
 /**
  * @param {object} container
- * @param {{ onNavigate?: Function, today?: string }} [ctx] today — 'YYYY-MM-DD' (для проверок; иначе часы компьютера)
+ * @param {{ onNavigate?: Function, onShow?: Function, today?: string|Function }} [ctx]
+ *   today — 'YYYY-MM-DD' или функция, его отдающая (для проверок; иначе часы компьютера);
+ *   onShow — оболочка зовёт fn, когда панель из кэша показали снова.
  */
-export async function renderStaffHours(container, { onNavigate = null, today = null } = {}) {
+export async function renderStaffHours(container, { onNavigate = null, onShow = null, today = null } = {}) {
   clear(container);
   const root = h('div', { class: 'fade-in sh-page' });
   container.appendChild(root);
-  refs = { root, onNavigate, today: today || todayYmd() };
+  refs = { root, onNavigate, todayArg: today };
+  refs.today = todayNow();
   // Вход на экран — всегда с чистого листа: обычный график, эта неделя, без фильтров и выбора.
   state.mode = 'week';
   state.filters = { department_id: '', kind: '', q: '' };
   state.weekStart = weekDates(refs.today)[0];
   state.selected = new Set();
   state.logOpen = false; state.log = null; state.logError = '';
+  // Ревью 3 — панель лежит в кэше оболочки и показывается снова без перерисовки (admin.js
+  // navigate): часы, изменённые тем временем карточкой сотрудника, и наступивший день не
+  // были бы видны. Показ панели — данные перечитываются; режим, неделя, фильтры остаются.
+  if (typeof onShow === 'function') onShow(() => { if (refs.root === root) reload(); });
   await load();
   paint();
+}
+
+/** Сегодня: из ctx (проверки) или по часам компьютера — заново при каждом чтении (ревью 3). */
+function todayNow() {
+  const t = typeof refs.todayArg === 'function' ? refs.todayArg() : refs.todayArg;
+  return t || todayYmd();
 }
 
 /** Отрезок дат, который нужен экрану: показанная неделя и год вперёд (ближайшие исключения). */
@@ -100,6 +113,7 @@ function wantedPeriod() {
 }
 
 async function load() {
+  refs.today = todayNow();   // ревью 3: экран, открытый вчера, не держит вчерашнее «сегодня»
   const period = wantedPeriod();
   try {
     state.data = await rpc('staff_hours_list', period);
@@ -178,7 +192,7 @@ function paintToolbar() {
       h('button', { class: 'btn btn-outline btn-sm', type: 'button', 'aria-label': 'Предыдущая неделя', title: 'Предыдущая неделя', onclick: () => shiftWeek(-7) }, Icon('ChevronLeft', { size: 14 })),
       h('span', { class: 'sh-week-title', 'data-sh': 'weekTitle', 'aria-live': 'polite' }, weekTitle(dates, getLang())),
       h('button', { class: 'btn btn-outline btn-sm', type: 'button', 'aria-label': 'Следующая неделя', title: 'Следующая неделя', onclick: () => shiftWeek(7) }, Icon('ChevronRight', { size: 14 })),
-      h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { state.weekStart = weekDates(refs.today)[0]; afterWeekChange(); } }, 'Сегодня')));
+      h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { refs.today = todayNow(); state.weekStart = weekDates(refs.today)[0]; afterWeekChange(); } }, 'Сегодня')));
   }
   refs.count = h('span', { class: 'sh-count', 'aria-live': 'polite' });
   bar.appendChild(refs.count);
