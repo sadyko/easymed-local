@@ -349,6 +349,15 @@ test('openShModal: без полей — фокус на главной кноп
   m2.close();
 });
 
+test('SH_SAFE_FOCUS_V1: в окне подтверждения фокус на «Назад», а не на опасной кнопке', async () => {
+  const m = openShModal({ title: 'Отменить исключение?', z: 180 });
+  const back = btn('btn', 'Назад');
+  m.foot.appendChild(back); m.foot.appendChild(btn('btn btn-danger', 'Отменить исключение'));
+  await tick();
+  assert.equal(document.activeElement, back, 'Enter по привычке отменил бы исключение');
+  m.close();
+});
+
 test('openShModal: два окна — Tab и Esc принадлежат верхнему', async () => {
   const low = openShModal({ title: 'Нижнее', z: 150 });
   const lowBtn = btn('btn btn-primary', 'Нижняя'); low.foot.appendChild(lowBtn);

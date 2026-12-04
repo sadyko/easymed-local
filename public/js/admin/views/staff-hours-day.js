@@ -257,7 +257,8 @@ function holds(root, el) {
 /**
  * Окно поверх экрана: подложка, шапка с заголовком, тело, подвал; Esc и подложка закрывают.
  * Ревью 3 — клавиатура: открылось — фокус в первом поле тела, без полей — на главной кнопке
- * подвала (.btn-primary, затем .btn-danger), если окно не поставило его само (окно дня);
+ * подвала (.btn-primary; опасная .btn-danger — никогда: тогда первая кнопка подвала, «Назад»),
+ * если окно не поставило его само (окно дня);
  * Tab и Shift+Tab ходят по кругу внутри окна, фокус за окном Tab возвращает в окно; Esc
  * закрывает; закрылось — фокус туда, откуда открыли (returnFocus или фокус на момент
  * открытия). Клавиши — только верхнему окну (coveredByHigherModal).
@@ -294,7 +295,7 @@ export function openShModal({ title, icon = 'Clock', width = 460, z = 150, retur
     const isMain = (cls) => (el) => String(el.className || '').split(/\s+/).includes(cls);
     const inFoot = focusables(foot);
     const el = focusables(body).find((x) => FIELD_TAGS.includes(x.tagName))
-      || inFoot.find(isMain('btn-primary')) || inFoot.find(isMain('btn-danger')) || inFoot[0] || focusables(card)[0];
+      || inFoot.find(isMain('btn-primary')) || inFoot[0] || focusables(card)[0];   // SH_SAFE_FOCUS_V1 — опасная кнопка фокус не получает: Enter по привычке не отменяет отпуск
     if (el && typeof el.focus === 'function') el.focus();
   }
   function close() {
