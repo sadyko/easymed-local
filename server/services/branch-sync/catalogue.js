@@ -354,6 +354,33 @@ export const TABLES = [
     //                              не сведения о человеке, а ключи от входа.
   },
   {
+    // STAFF_HOURS_V1 (мигр. 301) — ИСКЛЮЧЕНИЯ ГРАФИКА ЕДУТ ЗА СОТРУДНИКОМ. Неделя
+    // (users.working_hours) едет выше вместе с человеком; без его отпусков и
+    // больничных календарь филиала предлагал бы пациенту врача, который в отпуске
+    // (calendar.js читает staff_hours_exceptions той же датой, что и главная).
+    //
+    // Отмена — колонка cancelled_at, а не DELETE: удаления этим каналом не ездят
+    // (applyCatalogue ничего не удаляет), а правка строки ездит. uid — случайный
+    // (randomUUID в rpc/staff-hours.js), UNIQUE в таблице: по нему строку узнают в
+    // филиале, как сотрудника — по логину. user_id — через карту сотрудников: users
+    // стоят в этом списке раньше и к этой таблице уже сопоставлены.
+    //
+    // mainOnly — как сотрудники: исключения людей главной правит только главная (в
+    // филиале их строки только читаются — is_local = 0), а свои исключения своих
+    // людей филиал наверх не отдаёт. Отсюда и запечатанная доставка
+    // (SEALED_ONLY_TABLES ниже): это сведения о сотрудниках.
+    //
+    // Не едут: created_by (id автора в главной — у филиала он указал бы в чужого
+    // человека) и created_at (когда строка появилась ЗДЕСЬ). Журнал «Кто менял»
+    // (staff_hours_log) — своя таблица здания и не едет вовсе.
+    name: 'staff_hours_exceptions',
+    mainOnly: true,
+    columns: ['uid', 'user_id', 'kind', 'date_from', 'date_to', 'hours', 'note', 'cancelled_at'],
+    refs: { user_id: 'users' },
+    natural: ['uid'],
+    uniqueNatural: true,
+  },
+  {
     // Что каждой роли разрешено видеть и менять. Сами роли — код
     // (services/roles.js VALID_ROLES), а вот НАБОР РАЗДЕЛОВ у роли настраивает
     // администратор («Настройки → Роли»), и это политика КЛИНИКИ, а не здания:
@@ -531,6 +558,10 @@ export function exportCatalogue(db, { now = () => new Date() } = {}) {
     // отсутствующий ключ, а не ошибка всей выгрузки; приёмник оставит местное
     // (present). Как у doc_settings и списка сети выше.
     const have = new Set(db.prepare(`PRAGMA table_info("${spec.name}")`).all().map((c) => c.name));
+    // STAFF_HOURS_V1 — ТАБЛИЦЫ, которой у этой базы нет вовсе (база до мигр. 301 —
+    // staff_hours_exceptions), в выгрузке нет: то же «не знаю» отсутствующим
+    // ключом, что у колонки строкой выше, а не падение всей выгрузки.
+    if (!have.size) continue;
     const cols = ['id', ...spec.columns.filter((c) => have.has(c)), ...extra].map((c) => `"${c}"`).join(', ');
     // Имена таблиц и колонок — из константы выше, не из запроса, поэтому
     // интерполяция здесь не строит SQL из пользовательского ввода (тот же
@@ -876,6 +907,9 @@ export function applyCatalogue(db, payload, { dryRun = false, passwordSetFor: pa
     // у doc_settings (`col in local`) и у выгрузки (have) — иначе INSERT/UPDATE
     // упал бы на «no such column» и откатил весь приём.
     const localCols = new Set(db.prepare(`PRAGMA table_info("${spec.name}")`).all().map((c) => c.name));
+    // STAFF_HOURS_V1 — таблицы у этой базы нет вовсе (филиал до мигр. 301): принять
+    // её строки некуда — пропускаем, остальной справочник принимается.
+    if (!localCols.size) continue;
     const firstPass = spec.columns.filter((c) => c !== spec.selfRef && localCols.has(c));
 
     // --- LAB_PANEL_DEDUP_V1: удалённые главным зданием — отвязать ДО приёма --

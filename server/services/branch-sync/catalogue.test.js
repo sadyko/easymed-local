@@ -88,6 +88,9 @@ test('выгрузка отдаёт ровно перечисленные кол
   // seedStaff — чтобы в выгрузке БЫЛИ сотрудники: без единой строки цикл ниже
   // не проверяет по этой таблице ничего (см. пояснение внутри).
   const db = seedStaff(seedMain(fresh()));
+  // STAFF_HOURS_V1 — исключение графика: иначе таблица в выгрузке пуста и проверка холостая.
+  db.prepare(`INSERT INTO staff_hours_exceptions (uid, user_id, kind, date_from, date_to)
+              VALUES ('exc-1', (SELECT id FROM users WHERE username = 'ivanov'), 'vacation', '2026-12-01', '2026-12-10')`).run();
   const cat = exportCatalogue(db);
 
   assert.deepEqual(Object.keys(cat.doc_settings).sort(), [...DOC_SETTINGS_COLUMNS].sort());
