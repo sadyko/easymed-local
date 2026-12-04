@@ -10249,8 +10249,8 @@ select.crm-filter-sel.is-filtered,
 .sh-table thead th { padding: 9px 6px; background: var(--ink-25); font-size: 12.5px; font-weight: 600; color: var(--ink-500); white-space: nowrap; }
 .sh-table thead th.sh-day-h { text-align: center; }
 .sh-day-date { display: block; margin-top: 1px; font-weight: 500; color: var(--ink-400); font-variant-numeric: tabular-nums; }
-.sh-table thead th.sh-total-h { text-align: right; padding-right: 16px; }
-.sh-table .sh-name { position: sticky; left: 0; z-index: 1; width: 260px; min-width: 220px; max-width: 280px; padding: 8px 10px 8px 18px;
+.sh-table thead th.sh-total-h { text-align: right; padding-right: 16px; white-space: normal; width: 76px; min-width: 76px; line-height: 1.25; }   /* «Часов в неделю» в две строки — на 1366 не обрезается */
+.sh-table .sh-name { position: sticky; left: 0; z-index: 1; width: 236px; min-width: 200px; max-width: 260px; padding: 8px 10px 8px 18px;
   background: var(--white); border-right: 1px solid var(--ink-100); }
 .sh-table thead .sh-name { z-index: 2; background: var(--ink-25); }
 .sh-group th { padding: 0; background: var(--ink-25); }
