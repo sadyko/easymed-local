@@ -261,25 +261,29 @@ export function proposedWeek(storedRaw, days) {
 }
 
 /**
- * staff_hours_save({ user_ids, days, impact_count? }) — дни недели выбранным сотрудникам.
+ * staff_hours_save({ user_ids, days }) — дни недели выбранным сотрудникам.
  * days — только меняющиеся дни (остальные как были). Всё или ничего: проверка дней,
  * права на каждого, запись и журнал (по строке на человека) — одной транзакцией.
- * impact_count — сколько записей вне новых часов показал экран (в журнал).
+ * Ревью безопасности 6 — impact в журнале (сколько записей этого человека окажутся вне
+ * новых часов) считает сервер тем же правилом, что staff_hours_impact (impactItemsOf:
+ * только будущие записи); присланное экраном impact_count не читается — иначе в журнал
+ * ложилось любое число.
  */
 export function staffHoursSave(db, args, user) {
   const access = requireView(db, user);
   const a = args && typeof args === 'object' ? args : {};
   const ids = idsArg(a.user_ids);
   const days = daysArg(a.days);
-  const impact = Math.max(0, Math.floor(Number(a.impact_count) || 0));
   const run = db.transaction(() => {
     const rows = personRows(db, ids);
     requireEditAll(db, access, rows);
     const upd = db.prepare("UPDATE users SET working_hours = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?");
+    const nowMs = Date.now();
     const weeks = {};
     for (const r of rows) {
       const before = engineWeek(r.working_hours).week;
       const after = proposedWeek(r.working_hours, days);
+      const impact = impactItemsOf(db, r, { days, nowMs }).length;   // ревью 6 — до записи: та же неделя, что after
       upd.run(JSON.stringify(after), r.id);
       logRow(db, { userId: r.id, actorId: user && user.id, action: 'week', before, after, impact });
       weeks[r.id] = after;
@@ -325,8 +329,9 @@ function exceptionArg(a) {
 }
 
 /**
- * staff_hours_exception_add({ user_id, kind, date_from, date_to, hours?, note?, impact_count? })
+ * staff_hours_exception_add({ user_id, kind, date_from, date_to, hours?, note? })
  * → { id, uid }. Права — как у недели; пересечение с действующим исключением — 409.
+ * impact в журнале — сервер, как у недели (ревью 6): записи вне часов с этим исключением.
  */
 export function staffHoursExceptionAdd(db, args, user) {
   const access = requireView(db, user);
@@ -335,7 +340,6 @@ export function staffHoursExceptionAdd(db, args, user) {
   if (!Number.isInteger(userId) || userId <= 0) throw new RpcError(STAFF_HOURS_MESSAGES.noPerson, 400);
   const x = exceptionArg(a);
   const note = typeof a.note === 'string' ? a.note.trim().slice(0, 300) : '';
-  const impact = Math.max(0, Math.floor(Number(a.impact_count) || 0));
   const run = db.transaction(() => {
     const [person] = personRows(db, [userId]);
     requireEditAll(db, access, [person]);
@@ -343,6 +347,7 @@ export function staffHoursExceptionAdd(db, args, user) {
                                WHERE user_id = ? AND cancelled_at IS NULL AND date_from <= ? AND date_to >= ?
                                ORDER BY date_from, id LIMIT 1`).get(userId, x.date_to, x.date_from);
     if (clash) throw overlapRefusal(clash);
+    const impact = impactItemsOf(db, person, { proposed: x, nowMs: Date.now() }).length;   // ревью 6 — до вставки: исключение «предлагаемое»
     const uid = randomUUID();
     const id = Number(db.prepare(`INSERT INTO staff_hours_exceptions (uid, user_id, kind, date_from, date_to, hours, note, created_by)
                                   VALUES (?,?,?,?,?,?,?,?)`)

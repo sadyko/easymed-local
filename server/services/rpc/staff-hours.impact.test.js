@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../../db/connection.js';
 import { migrate } from '../../db/migrate.js';
-import { staffHoursImpact, personDayWindow } from './staff-hours.js';
+import { staffHoursImpact, personDayWindow, staffHoursSave, staffHoursExceptionAdd } from './staff-hours.js';
 import { calendarWindows } from './calendar.js';
 import { formatHhmm } from './slot-engine.js';
 import { RPC } from './index.js';
@@ -112,6 +112,27 @@ test('ревью 3: строка визита со своим врачом и в
   // Оба врача разом — у каждого своё.
   const both = staffHoursImpact(db, { user_ids: [10, 11], exception: { kind: 'sick', date_from: D, date_to: D } }, ADMIN);
   assert.deepEqual(both.items.map((i) => `${i.user_id} ${i.time}`), ['10 10:00', '11 10:00', '10 11:00', '11 15:00', '10 16:00']);
+});
+
+// Ревью безопасности 6 — «сколько записей вне новых часов» в журнале «Кто менял» считает
+// СЕРВЕР тем же impact в той же транзакции; число, присланное экраном, не пишется.
+test('ревью 6: журнал пишет число записей вне часов, посчитанное сервером, — по каждому человеку; impact_count экрана не читается', () => {
+  const db = clinic();
+  const logOf = () => db.prepare('SELECT user_id, action, impact FROM staff_hours_log ORDER BY id').all().map((r) => [r.user_id, r.action, r.impact]);
+  const wd = weekdayOf(D);
+  // Часы до 14:00: у врача 10 вне их запись 16:00 (1), у врача 11 запись 10:00 в них (0).
+  staffHoursSave(db, { user_ids: [10, 11], days: { [wd]: { enabled: true, from: '09:00', to: '14:00' } }, impact_count: 987654321 }, ADMIN);
+  assert.deepEqual(logOf(), [[10, 'week', 1], [11, 'week', 0]]);
+  // Отпуск на день записей: у врача 10 обе (10:00 и 16:00) — 2, сколько бы ни прислал экран.
+  staffHoursExceptionAdd(db, { user_id: 10, kind: 'vacation', date_from: D, date_to: D, impact_count: 0 }, ADMIN);
+  // Больничный врачу 11 на другой день — его записей не задевает.
+  staffHoursExceptionAdd(db, { user_id: 11, kind: 'sick', date_from: localDay(5), date_to: localDay(5), impact_count: 'много' }, ADMIN);
+  assert.deepEqual(logOf().slice(2), [[10, 'exception_add', 2], [11, 'exception_add', 0]]);
+  // Сервер считает то же, что показал экран (staff_hours_impact) для той же правки.
+  const shown = staffHoursImpact(db, { user_ids: [11], days: { [wd]: { enabled: false } } }, ADMIN).count;
+  staffHoursSave(db, { user_ids: [11], days: { [wd]: { enabled: false } }, impact_count: -7 }, ADMIN);
+  assert.equal(shown, 1);
+  assert.deepEqual(logOf().at(-1), [11, 'week', shown]);
 });
 
 test('impact: ночная смена накануне — утро дня записи рабочее (хвост смены)', () => {

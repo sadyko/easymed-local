@@ -207,7 +207,7 @@ test('save: только переданные дни меняются, журн�
   assert.equal(log.length, 1);
   assert.equal(log[0].action, 'week');
   assert.equal(log[0].actor_id, 1);
-  assert.equal(log[0].impact, 3);
+  assert.equal(log[0].impact, 0, 'ревью 6: число считает сервер (записей у врача нет), impact_count экрана не пишется');
   assert.equal(JSON.parse(log[0].before).tue.enabled, false);
   assert.equal(JSON.parse(log[0].after).tue.from, '10:00');
 });
