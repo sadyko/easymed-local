@@ -15,11 +15,12 @@
 //
 // Сообщения — статические фразы словаря (i18n-strings.js) или шаблоны rpcT: экран
 // переводит их на узбекский и английский.
+import { randomUUID } from 'node:crypto';
 import { grantAllowsAdminOr } from '../grants.js';
 import { rpcT } from '../server-message.js';
 import { readIdentity } from '../branch-sync/identity.js';
 import { bookableRole } from './branch-hours.js';
-import { normalizeDay, weekProblem, WEEK_KEYS } from '../../../public/js/shared/staff-hours-format.js';
+import { normalizeDay, weekProblem, exceptionProblem, WEEK_KEYS } from '../../../public/js/shared/staff-hours-format.js';
 import { parseWorkingHours, parseHhmm, formatHhmm, DEFAULT_FROM_MIN, DEFAULT_TO_MIN } from './slot-engine.js';
 
 export class RpcError extends Error {
@@ -36,6 +37,10 @@ export const STAFF_HOURS_MESSAGES = Object.freeze({
   tooMany: 'Не больше 500 сотрудников за раз.',
   notFound: 'Сотрудник не найден.',
   noDays: 'Не выбраны дни.',
+  noPerson: 'Выберите сотрудника.',
+  noDate: 'Такой даты нет — проверьте день и месяц.',
+  badException: 'Исключение указано неверно.',
+  noException: 'Исключение не найдено.',
 });
 
 /**
@@ -298,6 +303,97 @@ export function staffHoursSave(db, args, user) {
       weeks[r.id] = after;
     }
     return { saved: rows.length, weeks };
+  });
+  return run();
+}
+
+// ─── ИСКЛЮЧЕНИЯ ПО ДАТАМ ────────────────────────────────────────────────────
+//
+// Отпуск, больничный, выходной, «Другие часы» на отрезок дат (включительно, местные
+// даты клиники). Пересечение с действующим исключением того же человека — отказ:
+// два исключения на один день движок решал бы по старшинству, а заведующая видела
+// бы два чипа и не знала, какой в силе. Отмена — cancelled_at, а не DELETE: удаления
+// между зданиями не ездят, правка ездит (шаг 10).
+
+/** 'YYYY-MM-DD' — настоящая дата календаря (2026-02-30 — нет). */
+function realDate(ymd) {
+  const y = Number(ymd.slice(0, 4)); const m = Number(ymd.slice(5, 7)); const d = Number(ymd.slice(8, 10));
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === ymd;
+}
+const ddmmyyyy = (ymd) => String(ymd).slice(0, 10).split('-').reverse().join('.');
+const datesLabel = (from, to) => (from === to ? ddmmyyyy(from) : `${ddmmyyyy(from)}–${ddmmyyyy(to)}`);
+
+function overlapRefusal(clash) {
+  const params = { dates: datesLabel(clash.date_from, clash.date_to) };
+  const err = clash.kind === 'vacation'
+    ? rpcT(RpcError, 'На эти даты уже есть «Отпуск» {dates}.', params, 409)
+    : clash.kind === 'sick'
+      ? rpcT(RpcError, 'На эти даты уже есть «Больничный» {dates}.', params, 409)
+      : clash.kind === 'day_off'
+        ? rpcT(RpcError, 'На эти даты уже есть «Выходной» {dates}.', params, 409)
+        : rpcT(RpcError, 'На эти даты уже есть «Другие часы» {dates}.', params, 409);
+  err.code = 'conflict';
+  return err;
+}
+
+/** Исключение из аргументов: проверенное, «Другие часы» — день в одной форме с enabled. */
+function exceptionArg(a) {
+  const x = { kind: a.kind, date_from: String(a.date_from || ''), date_to: String(a.date_to || ''), hours: a.hours };
+  const bad = exceptionProblem(x);
+  if (bad) throw new RpcError(bad, 400);
+  if (!realDate(x.date_from) || !realDate(x.date_to)) throw new RpcError(STAFF_HOURS_MESSAGES.noDate, 400);
+  const hours = x.kind === 'hours'
+    ? canonDay({ ...(typeof x.hours === 'string' ? safeJson(x.hours) : x.hours), enabled: true })
+    : null;
+  return { kind: x.kind, date_from: x.date_from, date_to: x.date_to, hours };
+}
+
+/**
+ * staff_hours_exception_add({ user_id, kind, date_from, date_to, hours?, note?, impact_count? })
+ * → { id, uid }. Права — как у недели; пересечение с действующим исключением — 409.
+ */
+export function staffHoursExceptionAdd(db, args, user) {
+  const access = requireView(db, user);
+  const a = args && typeof args === 'object' ? args : {};
+  const userId = Number(a.user_id);
+  if (!Number.isInteger(userId) || userId <= 0) throw new RpcError(STAFF_HOURS_MESSAGES.noPerson, 400);
+  const x = exceptionArg(a);
+  const note = typeof a.note === 'string' ? a.note.trim().slice(0, 300) : '';
+  const impact = Math.max(0, Math.floor(Number(a.impact_count) || 0));
+  const run = db.transaction(() => {
+    const [person] = personRows(db, [userId]);
+    requireEditAll(db, access, [person]);
+    const clash = db.prepare(`SELECT kind, date_from, date_to FROM staff_hours_exceptions
+                               WHERE user_id = ? AND cancelled_at IS NULL AND date_from <= ? AND date_to >= ?
+                               ORDER BY date_from, id LIMIT 1`).get(userId, x.date_to, x.date_from);
+    if (clash) throw overlapRefusal(clash);
+    const uid = randomUUID();
+    const id = Number(db.prepare(`INSERT INTO staff_hours_exceptions (uid, user_id, kind, date_from, date_to, hours, note, created_by)
+                                  VALUES (?,?,?,?,?,?,?,?)`)
+      .run(uid, userId, x.kind, x.date_from, x.date_to, x.hours ? JSON.stringify(x.hours) : null, note || null, (user && user.id) || null).lastInsertRowid);
+    logRow(db, { userId, actorId: user && user.id, action: 'exception_add', before: null,
+      after: { id, kind: x.kind, date_from: x.date_from, date_to: x.date_to, hours: x.hours, note: note || null }, impact });
+    return { id, uid };
+  });
+  return run();
+}
+
+/** staff_hours_exception_cancel({ id }) → { cancelled }. Мягкая отмена; повторная — { cancelled: false }. */
+export function staffHoursExceptionCancel(db, args, user) {
+  const access = requireView(db, user);
+  const id = Number(args && args.id);
+  if (!Number.isInteger(id) || id <= 0) throw new RpcError(STAFF_HOURS_MESSAGES.badException, 400);
+  const run = db.transaction(() => {
+    const x = db.prepare('SELECT * FROM staff_hours_exceptions WHERE id = ?').get(id);
+    if (!x) throw new RpcError(STAFF_HOURS_MESSAGES.noException, 404);
+    const [person] = personRows(db, [Number(x.user_id)]);
+    requireEditAll(db, access, [person]);
+    if (x.cancelled_at) return { cancelled: false };
+    db.prepare("UPDATE staff_hours_exceptions SET cancelled_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?").run(id);
+    logRow(db, { userId: x.user_id, actorId: user && user.id, action: 'exception_cancel',
+      before: { id, kind: x.kind, date_from: x.date_from, date_to: x.date_to, hours: x.hours ? safeJson(x.hours) : null, note: x.note }, after: null });
+    return { cancelled: true };
   });
   return run();
 }

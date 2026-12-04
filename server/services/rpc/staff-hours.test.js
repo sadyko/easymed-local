@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { openDb } from '../../db/connection.js';
 import { migrate } from '../../db/migrate.js';
 import { becomeSecondary } from '../branch-sync/identity.js';
-import { staffHoursAccess, staffHoursList, engineWeek, staffHoursSave } from './staff-hours.js';
+import { staffHoursAccess, staffHoursList, engineWeek, staffHoursSave, staffHoursExceptionAdd, staffHoursExceptionCancel } from './staff-hours.js';
 import { dateWindow } from './slot-engine.js';
 import { RPC } from './index.js';
 import { isReadOnlyRpc } from '../control/gate.js';
@@ -292,4 +292,98 @@ test('save: неверный день — 400 с названием дня; пу
   assert.throws(() => staffHoursSave(db, { user_ids: [], days: { mon: { enabled: false } } }, as(1, 'admin')), (e) => e.status === 400);
   assert.throws(() => staffHoursSave(db, { user_ids: [3, 999], days: { mon: { enabled: false } } }, as(1, 'admin')), (e) => e.status === 404);
   assert.equal(db.prepare('SELECT working_hours FROM users WHERE id = 3').get().working_hours, '');
+});
+
+// ─── Шаг 7: исключения по датам ─────────────────────────────────────────────
+const excRow = (db, id) => db.prepare('SELECT * FROM staff_hours_exceptions WHERE id = ?').get(id);
+
+test('исключение: добавить, пересечение отказывает, отмена — мягкая, журнал', () => {
+  const db = clinic();
+  const x = staffHoursExceptionAdd(db, { user_id: 3, kind: 'vacation', date_from: '2026-12-01', date_to: '2026-12-10', note: '  Ежегодный  ' }, as(1, 'admin'));
+  assert.ok(x.id > 0 && x.uid);
+  const row = excRow(db, x.id);
+  assert.deepEqual([row.kind, row.date_from, row.date_to, row.hours, row.note, row.created_by], ['vacation', '2026-12-01', '2026-12-10', null, 'Ежегодный', 1]);
+  assert.throws(() => staffHoursExceptionAdd(db, { user_id: 3, kind: 'sick', date_from: '2026-12-10', date_to: '2026-12-12' }, as(1, 'admin')),
+    (e) => e.status === 409 && /«Отпуск»/.test(e.message) && /01\.12\.2026–10\.12\.2026/.test(e.message) && !!e.template);
+  assert.throws(() => staffHoursExceptionAdd(db, { user_id: 3, kind: 'day_off', date_from: '2026-11-20', date_to: '2026-12-01' }, as(1, 'admin')),
+    (e) => e.status === 409, 'пересечение краем');
+  // У другого сотрудника те же даты — можно.
+  staffHoursExceptionAdd(db, { user_id: 4, kind: 'vacation', date_from: '2026-12-01', date_to: '2026-12-10' }, as(1, 'admin'));
+  assert.deepEqual(staffHoursExceptionCancel(db, { id: x.id }, as(1, 'admin')), { cancelled: true });
+  assert.ok(excRow(db, x.id).cancelled_at, 'строка осталась, отмечена отменённой');
+  assert.deepEqual(staffHoursExceptionCancel(db, { id: x.id }, as(1, 'admin')), { cancelled: false }, 'повторная отмена — без ошибки и без журнала');
+  staffHoursExceptionAdd(db, { user_id: 3, kind: 'sick', date_from: '2026-12-10', date_to: '2026-12-12' }, as(1, 'admin'));   // после отмены — можно
+  assert.deepEqual(db.prepare('SELECT action FROM staff_hours_log WHERE user_id = 3 ORDER BY id').all().map((r) => r.action),
+    ['exception_add', 'exception_cancel', 'exception_add']);
+  const add = db.prepare("SELECT * FROM staff_hours_log WHERE user_id = 3 AND action = 'exception_add' ORDER BY id LIMIT 1").get();
+  assert.equal(add.actor_id, 1);
+  assert.equal(JSON.parse(add.after).kind, 'vacation');
+  assert.equal(JSON.parse(add.after).id, x.id);
+});
+
+test('исключение: календарь видит отпуск — тем же движком', () => {
+  const db = clinic();
+  staffHoursExceptionAdd(db, { user_id: 2, kind: 'vacation', date_from: '2026-12-07', date_to: '2026-12-07' }, as(1, 'admin'));
+  const exceptions = db.prepare('SELECT * FROM staff_hours_exceptions WHERE user_id = 2').all();
+  const hours = db.prepare('SELECT working_hours FROM users WHERE id = 2').get().working_hours;
+  assert.equal(dateWindow({ hours, exceptions, dayIso: '2026-12-07' }).absence, 'vacation');   // понедельник — рабочий по графику
+});
+
+test('исключение: «Другие часы» хранят день в одной форме; заведующий — только свой отдел', () => {
+  const db = clinic();
+  const x = staffHoursExceptionAdd(db, { user_id: 3, kind: 'hours', date_from: '2026-12-03', date_to: '2026-12-03', hours: { enabled: false, from: '10:00', to: '14:00' } }, as(2, 'doctor'));
+  const h = JSON.parse(excRow(db, x.id).hours);
+  assert.deepEqual(h, { enabled: true, from: '10:00', to: '14:00', lunchEnabled: false, lunchFrom: '13:00', lunchTo: '14:00', overnight: false },
+    'enabled принудительно: «Другие часы» — рабочий день');
+  const n = staffHoursExceptionAdd(db, { user_id: 3, kind: 'hours', date_from: '2026-12-05', date_to: '2026-12-05', hours: { from: '20:00', to: '8:00', overnight: true } }, as(1, 'admin'));
+  assert.deepEqual([JSON.parse(excRow(db, n.id).hours).to, JSON.parse(excRow(db, n.id).hours).overnight], ['08:00', true]);
+  assert.throws(() => staffHoursExceptionAdd(db, { user_id: 4, kind: 'day_off', date_from: '2026-12-03', date_to: '2026-12-03' }, as(2, 'doctor')),
+    (e) => e.status === 403 && /Лаборант Третий/.test(e.message));
+  // Отменить исключение чужого отдела заведующий тоже не может.
+  const y = staffHoursExceptionAdd(db, { user_id: 4, kind: 'day_off', date_from: '2026-12-03', date_to: '2026-12-03' }, as(1, 'admin'));
+  assert.throws(() => staffHoursExceptionCancel(db, { id: y.id }, as(2, 'doctor')), (e) => e.status === 403);
+  assert.equal(excRow(db, y.id).cancelled_at, null);
+  // «Выходной» не несёт часов, даже если экран их прислал.
+  assert.equal(excRow(db, y.id).hours, null);
+});
+
+test('исключение: неверные даты, вид и часы — 400; нет человека или исключения — 404', () => {
+  const db = clinic();
+  const add = (x) => () => staffHoursExceptionAdd(db, { user_id: 3, ...x }, as(1, 'admin'));
+  assert.throws(add({ kind: 'vacation', date_from: '2026-02-30', date_to: '2026-03-02' }), (e) => e.status === 400, '30 февраля нет');
+  assert.throws(add({ kind: 'vacation', date_from: '2026-12-01', date_to: '2026-11-31' }), (e) => e.status === 400, '31 ноября нет');
+  assert.throws(add({ kind: 'vacation', date_from: '2026-12-10', date_to: '2026-12-01' }), (e) => e.status === 400);
+  assert.throws(add({ kind: 'vacation', date_from: '2026-01-01', date_to: '2027-01-05' }), (e) => e.status === 400, 'длиннее 366 дней');
+  assert.throws(add({ kind: 'holiday', date_from: '2026-12-01', date_to: '2026-12-01' }), (e) => e.status === 400);
+  assert.throws(add({ kind: 'hours', date_from: '2026-12-01', date_to: '2026-12-01' }), (e) => e.status === 400, '«Другие часы» без часов');
+  assert.throws(add({ kind: 'hours', date_from: '2026-12-01', date_to: '2026-12-01', hours: { from: '18:00', to: '09:00' } }), (e) => e.status === 400);
+  assert.throws(() => staffHoursExceptionAdd(db, { user_id: 999, kind: 'sick', date_from: '2026-12-01', date_to: '2026-12-01' }, as(1, 'admin')), (e) => e.status === 404);
+  assert.throws(() => staffHoursExceptionAdd(db, { kind: 'sick', date_from: '2026-12-01', date_to: '2026-12-01' }, as(1, 'admin')), (e) => e.status === 400);
+  assert.throws(() => staffHoursExceptionCancel(db, { id: 999 }, as(1, 'admin')), (e) => e.status === 404);
+  assert.throws(() => staffHoursExceptionCancel(db, {}, as(1, 'admin')), (e) => e.status === 400);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM staff_hours_exceptions').get().n, 0);
+  // 29 февраля високосного года — настоящая дата.
+  staffHoursExceptionAdd(db, { user_id: 3, kind: 'sick', date_from: '2028-02-29', date_to: '2028-02-29' }, as(1, 'admin'));
+});
+
+test('исключение: без права — 403 на добавление и отмену; филиал — сотрудник главной только читается', () => {
+  const db = clinic();
+  const x = staffHoursExceptionAdd(db, { user_id: 3, kind: 'sick', date_from: '2026-12-01', date_to: '2026-12-02' }, as(1, 'admin'));
+  assert.throws(() => staffHoursExceptionAdd(db, { user_id: 3, kind: 'day_off', date_from: '2026-12-05', date_to: '2026-12-05' }, as(5, 'registrar')), (e) => e.status === 403);
+  assert.throws(() => staffHoursExceptionCancel(db, { id: x.id }, as(5, 'registrar')), (e) => e.status === 403);
+  setGrants(db, 'registrar', { 'settings.staff_hours': 'view' });
+  assert.throws(() => staffHoursExceptionCancel(db, { id: x.id }, as(5, 'registrar')), (e) => e.status === 403, 'просмотр — не отмена');
+  becomeSecondary(db, { letter: 'C', name: 'Чиланзар' });
+  db.prepare('UPDATE users SET is_local = 0 WHERE id = 3').run();
+  assert.throws(() => staffHoursExceptionAdd(db, { user_id: 3, kind: 'day_off', date_from: '2026-12-05', date_to: '2026-12-05' }, as(1, 'admin')),
+    (e) => e.status === 403 && /главной клинике/.test(e.message));
+  assert.throws(() => staffHoursExceptionCancel(db, { id: x.id }, as(1, 'admin')), (e) => e.status === 403);
+  assert.equal(excRow(db, x.id).cancelled_at, null);
+});
+
+test('RPC: исключения зарегистрированы и это записи', () => {
+  for (const n of ['staff_hours_exception_add', 'staff_hours_exception_cancel']) {
+    assert.equal(typeof RPC[n], 'function', n);
+    assert.equal(isReadOnlyRpc(n), false, n);
+  }
 });

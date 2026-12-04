@@ -11910,6 +11910,15 @@ export const STRINGS = {
   "Не выбраны дни.": {"en":"No days are selected.","ru":"Не выбраны дни.","uz":"Kunlar tanlanmagan."},
   "{name}: часы этого сотрудника меняются в главной клинике.": {"en":"{name}: this employee’s hours are changed at the main clinic.","ru":"{name}: часы этого сотрудника меняются в главной клинике.","uz":"{name}: bu xodimning ish soatlari bosh klinikada o‘zgartiriladi."},
   "{name}: менять его часы может администратор, заведующий его отделом или тот, кому выдано «Рабочие часы: Изменение».": {"en":"{name}: this employee’s hours can be changed by an administrator, the head of their department, or someone granted «Working hours: Edit».","ru":"{name}: менять его часы может администратор, заведующий его отделом или тот, кому выдано «Рабочие часы: Изменение».","uz":"{name}: bu xodimning ish soatlarini administrator, uning bo‘limi mudiri yoki «Ish soatlari: O‘zgartirish» huquqi berilgan xodim o‘zgartira oladi."},
+  // STAFF_HOURS_V1 — «Рабочие часы»: исключения по датам (rpc/staff-hours.js staffHoursExceptionAdd/Cancel)
+  "Выберите сотрудника.": {"en":"Select an employee.","ru":"Выберите сотрудника.","uz":"Xodimni tanlang."},
+  "Такой даты нет — проверьте день и месяц.": {"en":"There is no such date — check the day and the month.","ru":"Такой даты нет — проверьте день и месяц.","uz":"Bunday sana yo‘q — kun va oyni tekshiring."},
+  "Исключение указано неверно.": {"en":"The exception is invalid.","ru":"Исключение указано неверно.","uz":"Istisno noto‘g‘ri ko‘rsatilgan."},
+  "Исключение не найдено.": {"en":"The exception was not found.","ru":"Исключение не найдено.","uz":"Istisno topilmadi."},
+  "На эти даты уже есть «Отпуск» {dates}.": {"en":"These dates already have «Vacation» {dates}.","ru":"На эти даты уже есть «Отпуск» {dates}.","uz":"Bu sanalarda allaqachon «Ta’til» bor: {dates}."},
+  "На эти даты уже есть «Больничный» {dates}.": {"en":"These dates already have «Sick leave» {dates}.","ru":"На эти даты уже есть «Больничный» {dates}.","uz":"Bu sanalarda allaqachon «Kasallik varaqasi» bor: {dates}."},
+  "На эти даты уже есть «Выходной» {dates}.": {"en":"These dates already have «Day off» {dates}.","ru":"На эти даты уже есть «Выходной» {dates}.","uz":"Bu sanalarda allaqachon «Dam olish kuni» bor: {dates}."},
+  "На эти даты уже есть «Другие часы» {dates}.": {"en":"These dates already have «Other hours» {dates}.","ru":"На эти даты уже есть «Другие часы» {dates}.","uz":"Bu sanalarda allaqachon «Boshqa soatlar» bor: {dates}."},
   // V3120_I18N — сообщения сервера — END
   // TEST_DATA_WIPE_V1 — сообщения сервера (services/test-data-wipe.js)
   "Удаление тестовых данных нельзя начинать внутри другой транзакции — только отдельно, при запуске.": {"en":"Test data deletion cannot start inside another transaction — only on its own, at startup.","ru":"Удаление тестовых данных нельзя начинать внутри другой транзакции — только отдельно, при запуске.","uz":"Test ma’lumotlarini o‘chirishni boshqa tranzaksiya ichida boshlab bo‘lmaydi — faqat alohida, ishga tushishda."},   // TEST_DATA_WIPE_V1
