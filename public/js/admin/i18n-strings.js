@@ -11891,6 +11891,10 @@ export const STRINGS = {
   // AI_OWN_KEY_V1 / AI_CALLS_V1 (ревью слияния 2026-11-23) — отказы OpenAI по-русски
   "Запрос к OpenAI не выполнен.": {"en":"The OpenAI request failed.","ru":"Запрос к OpenAI не выполнен.","uz":"OpenAI so‘rovi bajarilmadi."},
   "Ключ OpenAI не задан.": {"en":"The OpenAI key is not set.","ru":"Ключ OpenAI не задан.","uz":"OpenAI kaliti kiritilmagan."},
+  // STAFF_HOURS_V1 — отказ записи к отсутствующему врачу (rpc/calendar.js absenceRefusal)
+  "Врач {doctor} в отпуске ({dates}) — выберите другой день или другого врача.": {"en":"Doctor {doctor} is on vacation ({dates}) — choose another day or another doctor.","ru":"Врач {doctor} в отпуске ({dates}) — выберите другой день или другого врача.","uz":"Shifokor {doctor} ta’tilda ({dates}) — boshqa kunni yoki boshqa shifokorni tanlang."},
+  "Врач {doctor} на больничном ({dates}) — выберите другой день или другого врача.": {"en":"Doctor {doctor} is on sick leave ({dates}) — choose another day or another doctor.","ru":"Врач {doctor} на больничном ({dates}) — выберите другой день или другого врача.","uz":"Shifokor {doctor} kasallik ta’tilida ({dates}) — boshqa kunni yoki boshqa shifokorni tanlang."},
+  "У врача {doctor} выходной ({dates}) — выберите другой день или другого врача.": {"en":"Doctor {doctor} has a day off ({dates}) — choose another day or another doctor.","ru":"У врача {doctor} выходной ({dates}) — выберите другой день или другого врача.","uz":"Shifokor {doctor} dam olish kunida ({dates}) — boshqa kunni yoki boshqa shifokorni tanlang."},
   // V3120_I18N — сообщения сервера — END
   // TEST_DATA_WIPE_V1 — сообщения сервера (services/test-data-wipe.js)
   "Удаление тестовых данных нельзя начинать внутри другой транзакции — только отдельно, при запуске.": {"en":"Test data deletion cannot start inside another transaction — only on its own, at startup.","ru":"Удаление тестовых данных нельзя начинать внутри другой транзакции — только отдельно, при запуске.","uz":"Test ma’lumotlarini o‘chirishni boshqa tranzaksiya ichida boshlab bo‘lmaydi — faqat alohida, ishga tushishda."},   // TEST_DATA_WIPE_V1

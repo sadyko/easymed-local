@@ -138,6 +138,7 @@ import {
   clampWindow, clinicWindow, dayWindow, formatHhmm,
   overlapsMs, serviceDurationMinutes, slotStarts, windowSegments,
   packedStarts, packMinStart, parseHhmm,   // SLOT_PACK_V1
+  dateWindow,   // STAFF_HOURS_V1 — окно врача по дате: исключения и ночные смены
 } from './slot-engine.js';
 import { consultMinutes } from '../../../public/js/shared/consultation-price.js';   // DOCTOR_PROFILE_V1 — длительность вида консультации
 import { WEEKDAY_KEYS } from './slot-engine.js';   // DOCTOR_PROFILE_V1
@@ -562,19 +563,118 @@ function resolveDuration(db, { serviceId, consultationTypeId = null, explicit })
   return DEFAULT_DURATION_MIN;
 }
 
-/** Окно ресурса на день, уже суженное часами клиники. */
-function resourceWindow(db, { doctor, room, dayIso }) {
-  const weekday = localMidnight(dayIso).getDay();
+// ─── STAFF_HOURS_V1 (2026-11-30) — ОКНО ВРАЧА ПО ДАТЕ ───────────────────────
+//
+// Врач читается ПО ДАТЕ (slot-engine.js dateWindow): отпуск, больничный,
+// выходной и «Другие часы» из staff_hours_exceptions (мигр. 301) и ночные
+// смены, чьё утро принадлежит следующей дате. Кабинет — по дню недели, как
+// раньше. Всё это — здесь, в одной точке: calendar_slots, calendar_windows,
+// calendar_book, окна партнёров (doctorDayWindows) и онлайн-запись (slotIsFree)
+// получают новое правило разом, своей арифметики ни у кого нет.
+//
+// resourceWindow сохраняет прежний договор (окно или null = не принимает);
+// вид отсутствия отдаёт resourceDay — его читают те, кто называет причину
+// словами (сетка календаря, отказ записи, ответ calendar_slots).
+
+/** Исключения врача, задевающие дату и канун (утро ночной смены накануне). */
+function staffExceptions(db, userId, midnight) {
+  if (!userId) return [];
+  const ymd = localDayIso(midnight.getTime());
+  const prev = localDayIso(new Date(midnight.getFullYear(), midnight.getMonth(), midnight.getDate() - 1).getTime());
+  try {
+    return db.prepare(`SELECT id, kind, date_from, date_to, hours, cancelled_at, created_at
+                         FROM staff_hours_exceptions
+                        WHERE user_id = ? AND cancelled_at IS NULL AND date_from <= ? AND date_to >= ?`).all(userId, ymd, prev);
+  } catch (e) {
+    // База, собранная до мигр. 301 (тесты старых миграций): исключений нет.
+    if (/no such table/i.test(String(e && e.message))) return [];
+    throw e;
+  }
+}
+
+/**
+ * Окно ресурса на день, уже суженное часами клиники, и отсутствие врача.
+ * @returns {{win: {from:number,to:number,breaks:object[]}|null, absence: string|null}}
+ *          absence — 'vacation' | 'sick' | 'day_off', если врач в эту дату отсутствует;
+ *          окно при этом может остаться — утро ночной смены накануне.
+ */
+function resourceDay(db, { doctor, room, dayIso }) {
+  const midnight = localMidnight(dayIso);
+  const weekday = midnight.getDay();
   const res = doctor || room;
-  if (!res) return null;
-  const win = dayWindow(res.working_hours, weekday);
+  if (!res) return { win: null, absence: null };
+  let win;
+  let absence = null;
+  if (doctor) {
+    const d = dateWindow({ hours: doctor.working_hours, exceptions: staffExceptions(db, doctor.id, midnight), dayIso: localDayIso(midnight.getTime()) });
+    absence = (d && d.absence) || null;
+    // Отсутствие без утреннего хвоста — окно нулевой длины: для записи это «не принимает».
+    win = d && d.to > d.from ? { from: d.from, to: d.to, breaks: d.breaks } : null;
+  } else {
+    win = dayWindow(res.working_hours, weekday);
+  }
   // WORKING_HOURS_CLINIC_BOUND_V1 — здание бьёт по графику ресурса: врач,
   // работающий до 20:00 в клинике, закрывающейся в 18:00, принимает до 18:00.
   const branchId = doctor ? doctor.branch_id : null;
   const branch = branchId
     ? db.prepare('SELECT id, working_hours, is_24_7 FROM branches WHERE id = ?').get(branchId)
     : null;
-  return clampWindow(win, clinicWindow(branch, weekday));
+  return { win: clampWindow(win, clinicWindow(branch, weekday)), absence };
+}
+
+/** Окно ресурса на день, уже суженное часами клиники. null — в этот день не принимает. */
+function resourceWindow(db, { doctor, room, dayIso }) {
+  return resourceDay(db, { doctor, room, dayIso }).win;
+}
+
+/** Конец окна: ночная смена кончает день в 24:00 — '24:00', а не '00:00' (экраны читают его минутами). */
+const hhmmEnd = (min) => (min >= 24 * 60 ? '24:00' : formatHhmm(min));
+
+/**
+ * Окно для экрана: { from, to, breaks } ЧЧ:ММ; absence — только когда врач отсутствует
+ * (у сотрудника без исключений ответ прежний, байт в байт). Закрытый день отсутствия —
+ * { closed: true, absence, from: '00:00', to: '00:00', breaks: [] }: сетка затеняет его
+ * целиком и называет причину; закрытый день без причины — null, как раньше.
+ */
+function windowView(win, absence = null) {
+  if (!win) return absence ? { closed: true, absence, from: '00:00', to: '00:00', breaks: [] } : null;
+  const out = {
+    from: formatHhmm(win.from),
+    to: hhmmEnd(win.to),
+    breaks: (win.breaks || []).map((b) => ({ from: formatHhmm(b.from), to: hhmmEnd(b.to) })),
+  };
+  if (absence) out.absence = absence;
+  return out;
+}
+
+const ddmmyyyy = (ymd) => String(ymd).slice(0, 10).split('-').reverse().join('.');
+
+/**
+ * STAFF_HOURS_V1 — отказ записи к отсутствующему врачу (null — можно). Запись
+ * помещается в окно — значит это утро вчерашней ночной смены, и отказа нет.
+ * Отказ называет вид и даты исключения: регистратура говорит человеку у стойки
+ * «врач в отпуске до 10.12», а не «время недоступно».
+ */
+function absenceRefusal(db, { doctorId, dayIso, startMs, durationMin }) {
+  const doctor = db.prepare('SELECT id, full_name, working_hours, branch_id FROM users WHERE id = ?').get(doctorId);
+  if (!doctor) return null;
+  const { win, absence } = resourceDay(db, { doctor, room: null, dayIso });
+  if (!absence) return null;
+  const s = (startMs - localMidnight(dayIso).getTime()) / 60000;
+  const e = s + durationMin;
+  if (windowSegments(win).some((seg) => seg.from <= s && e <= seg.to)) return null;
+  const exc = staffExceptions(db, doctor.id, localMidnight(dayIso))
+    .filter((x) => x.kind === absence && x.date_from <= dayIso && dayIso <= x.date_to)[0];
+  const from = exc ? exc.date_from : dayIso;
+  const to = exc ? exc.date_to : dayIso;
+  const params = { doctor: doctor.full_name || '—', dates: from === to ? ddmmyyyy(from) : `${ddmmyyyy(from)}–${ddmmyyyy(to)}` };
+  const err = absence === 'vacation'
+    ? rpcT(RpcError, 'Врач {doctor} в отпуске ({dates}) — выберите другой день или другого врача.', params, 409)
+    : absence === 'sick'
+      ? rpcT(RpcError, 'Врач {doctor} на больничном ({dates}) — выберите другой день или другого врача.', params, 409)
+      : rpcT(RpcError, 'У врача {doctor} выходной ({dates}) — выберите другой день или другого врача.', params, 409);
+  err.code = 'doctor_absent';
+  return err;
 }
 
 /**
@@ -1032,7 +1132,7 @@ export function calendarSlots(db, args, user, internal = {}) {
   const stepMin = gridStep || durationMin;
   const excludeVisitId = optId(a.exclude_visit_id, 'exclude_visit_id');
 
-  const win = resourceWindow(db, { doctor, room, dayIso });
+  const { win, absence } = resourceDay(db, { doctor, room, dayIso });   // STAFF_HOURS_V1 — и отсутствие врача
   const busy = loadBusy(db, { doctorId, roomId, fromMs: dayStartMs, toMs: dayEndMs, excludeVisitId,
     excludeHoldId: (internal && internal.excludeHoldId) || null });   // PUBLIC_API_V1
 
@@ -1085,7 +1185,12 @@ export function calendarSlots(db, args, user, internal = {}) {
     packed: !gridStep,   // SLOT_PACK_V1 — начала вплотную (false — сетка по явному шагу)
     // SLOT_PACK_V1 — первое допустимое начало сегодня ('24:00' — сегодня уже ничего), null — не сегодня.
     min_start: packMin == null ? null : (packMin >= 24 * 60 ? '24:00' : formatHhmm(packMin)),
-    window: win ? { from: formatHhmm(win.from), to: formatHhmm(win.to), breaks: (win.breaks || []).map((b) => ({ from: formatHhmm(b.from), to: formatHhmm(b.to) })) } : null,
+    // STAFF_HOURS_V1 — та же форма, что у calendar_windows (windowView): затенение календаря и
+    // окно мастера записи обязаны совпадать; закрытый день — null, как раньше.
+    window: win ? windowView(win, absence) : null,
+    // STAFF_HOURS_V1 — врач в отпуске / на больничном / в выходной по исключению: экран называет
+    // причину вместо «нет свободного времени». Ключ есть только у отсутствия.
+    ...(absence ? { absence } : {}),
     slots: starts.map((t) => ({
       start: formatHhmm(t),
       end: formatHhmm(t + durationMin),
@@ -1137,6 +1242,11 @@ export function calendarSlots(db, args, user, internal = {}) {
  * Возвращает { days: ['YYYY-MM-DD', …], windows: { 'doctor:7': { '2026-09-07':
  * {from:'09:00',to:'18:00',breaks:[…]} | null } } }. null = ресурс в этот день
  * не принимает.
+ *
+ * STAFF_HOURS_V1 — врач в отпуске / на больничном / в выходной по исключению:
+ * { closed: true, absence, from: '00:00', to: '00:00', breaks: [] } (весь день
+ * нерабочий, причина названа); утро ночной смены в такой день — обычное окно с
+ * absence. Конец ночной смены в свою дату — '24:00'.
  */
 export function calendarWindows(db, args, user) {
   requireRole(user, BOOK_ROLES);
@@ -1177,10 +1287,10 @@ export function calendarWindows(db, args, user) {
   const put = (key, res, isDoctor) => {
     const byDay = {};
     for (const dayIso of dayIsos) {
-      const win = resourceWindow(db, { doctor: isDoctor ? res : null, room: isDoctor ? null : res, dayIso });
-      byDay[dayIso] = win
-        ? { from: formatHhmm(win.from), to: formatHhmm(win.to), breaks: (win.breaks || []).map((b) => ({ from: formatHhmm(b.from), to: formatHhmm(b.to) })) }
-        : null;
+      // STAFF_HOURS_V1 — у отсутствующего врача день несёт absence (windowView): сетка
+      // подписывает колонку «Отпуск» / «Больничный» / «Выходной».
+      const { win, absence } = resourceDay(db, { doctor: isDoctor ? res : null, room: isDoctor ? null : res, dayIso });
+      byDay[dayIso] = windowView(win, absence);
     }
     out[key] = byDay;
   };
@@ -1583,6 +1693,27 @@ export async function calendarBook(db, args, user, deps = {}) {
         `У пациента на этот день уже есть визит (${params.start}, врач ${params.doctor}), и по нему уже идёт работа. Второй визит на день не заводится — добавьте услугу в этот визит.`,
         409, 'day_visit_busy', params,
       );
+    }
+  }
+
+  // ─── STAFF_HOURS_V1 — ВРАЧ ОТСУТСТВУЕТ ────────────────────────────────────
+  // Отпуск, больничный, выходной по исключению: на это время к врачу не
+  // записывают — ни новой записью, ни переносом, ни возвратом отменённой
+  // (экстренная запись тоже: она спорит с занятым временем, а не с отсутствием).
+  // Правка уже стоящей записи БЕЗ смены врача и времени (отметка «подтвердил»,
+  // «пришёл») не отказывается: записи, оказавшиеся внутри отпуска, остаются
+  // регистратуре переносить (решение владельца №3, 2026-11-30), и отметить
+  // пришедшего пациента она обязана мочь. Общего запрета «вне графика» здесь нет
+  // и не появилось — только отсутствие.
+  if (doctorId && BUSY_STATUSES.includes(status)) {
+    const takesNewTime = !existing
+      || Number(existing.doctor_id) !== Number(doctorId)
+      || Date.parse(existing.visit_date) !== startMs
+      || Math.max(5, Number(existing.duration_minutes) || DEFAULT_DURATION_MIN) !== durationMin
+      || !BUSY_STATUSES.includes(existing.status);
+    if (takesNewTime) {
+      const refusal = absenceRefusal(db, { doctorId, dayIso, startMs, durationMin });
+      if (refusal) throw refusal;
     }
   }
 
