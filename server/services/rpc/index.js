@@ -73,6 +73,7 @@ import { myReferrals } from './my-referrals.js';   // MY_REFERRALS_V1 — «Мо
 import { calendarSlots, calendarWindows, calendarBook } from './calendar.js';   // CALENDAR_BOOKING_V1
 import { doctorUpcomingVisits } from './doctor-upcoming.js';   // REPEAT_VISIT_V1 — «Записи вперёд» кабинета врача
 import { branchHoursImpact } from './branch-hours.js';   // BRANCH_PROFILE_V1
+import { staffHoursList } from './staff-hours.js';   // STAFF_HOURS_V1 — «Рабочие часы»
 import { doctorPublicPreview } from './doctor-public.js';   // DOCTOR_PROFILE_V1
 import { servicesPublicOverview, servicesSetOnline } from './services-public.js';   // SERVICES_PACKAGES_V1
 import { issueQueueNumbers, queueBoard } from './queue.js';
@@ -446,6 +447,10 @@ export const RPC = {
   // ворота — право записи в branches (реестр). В READ_ONLY_RPCS не входит:
   // при просроченной лицензии сохранить часы всё равно нельзя.
   branch_hours_impact:       (db, args, user) => branchHoursImpact(db, args, user),
+  // STAFF_HOURS_V1 — «Рабочие часы»: люди по отделам с неделей в одной форме и
+  // исключения периода. Только чтение (READ_ONLY_RPCS); ворота — право
+  // «Рабочие часы» или заведование отделом (rpc/staff-hours.js staffHoursAccess).
+  staff_hours_list:          (db, args, user) => staffHoursList(db, args, user),
   // DOCTOR_PROFILE_V1 — «Что увидят партнёры» карточки врача (views/doctor-public-pane.js):
   // окна по 15 минут тем же движком, что запись, часы приёма, очередь, цены
   // консультаций и услуги-консультации. Только чтение (READ_ONLY_RPCS);

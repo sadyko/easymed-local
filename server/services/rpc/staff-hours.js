@@ -1,0 +1,209 @@
+// STAFF_HOURS_V1 (2026-11-30) — «РАБОЧИЕ ЧАСЫ»: кто видит и меняет график сотрудников,
+// исключения по датам (отпуск, больничный, выходной, другие часы), какие записи окажутся
+// вне новых часов и журнал «Кто менял». Спецификация: docs/specs/2026-11-30-staff-hours-design.md §3.
+//
+// ДОСТУП — одна функция staffHoursAccess:
+//   • «Рабочие часы: Изменение» (ключ settings.staff_hours) — меняет всех. Пока роль ключ
+//     не настраивала — только администратор (adminDefault, grantAllowsAdminOr): так же,
+//     как «Сотрудники». Своя роль клиники на основе администратора с «Нет» — «нет».
+//   • «Рабочие часы: Просмотр» — видит всех, не меняет никого.
+//   • Заведующий работающим отделом (departments.head_user_id) без всякого права видит и
+//     меняет СВОЙ отдел (решение владельца №2).
+//   • В филиале сотрудник из главной клиники (users.is_local = 0) — только чтение: его
+//     график приезжает каналом справочника и следующая синхронизация перезаписала бы
+//     правку молча (то же правило, что карточка сотрудника, routes/users.js mainClinicRow).
+//
+// Сообщения — статические фразы словаря (i18n-strings.js) или шаблоны rpcT: экран
+// переводит их на узбекский и английский.
+import { grantAllowsAdminOr } from '../grants.js';
+import { readIdentity } from '../branch-sync/identity.js';
+import { bookableRole } from './branch-hours.js';
+import { normalizeDay, WEEK_KEYS } from '../../../public/js/shared/staff-hours-format.js';
+import { parseWorkingHours, parseHhmm, formatHhmm, DEFAULT_FROM_MIN, DEFAULT_TO_MIN } from './slot-engine.js';
+
+export class RpcError extends Error {
+  constructor(message, status = 400, code = null) { super(message); this.status = status; if (code) this.code = code; }
+}
+
+export const KEY = 'settings.staff_hours';
+export const STAFF_HOURS_MESSAGES = Object.freeze({
+  denied: 'Рабочие часы недоступны вашей роли. Право выдаёт администратор в «Настройки → Роли».',
+  branchLock: 'Часы этого сотрудника меняются в главной клинике.',
+  notYours: 'Менять часы этого сотрудника может администратор, заведующий его отделом или тот, кому выдано «Рабочие часы: Изменение».',
+  badPeriod: 'Укажите даты «с» и «по».',
+});
+
+/**
+ * Что человеку можно в «Рабочих часах».
+ * @returns {{view:boolean, viewAll:boolean, editAll:boolean, headOf:Set<number>}}
+ *   view — открывает экран; viewAll — видит всех; editAll — меняет всех;
+ *   headOf — работающие отделы, которыми он заведует (видит и меняет их людей).
+ */
+export function staffHoursAccess(db, user) {
+  if (!user) return { view: false, viewAll: false, editAll: false, headOf: new Set() };
+  const editAll = grantAllowsAdminOr(db, user, KEY, 'edit');
+  const viewAll = editAll || grantAllowsAdminOr(db, user, KEY, 'view');
+  const headOf = new Set(user.id
+    ? db.prepare('SELECT id FROM departments WHERE head_user_id = ? AND active = 1').all(user.id).map((r) => Number(r.id))
+    : []);
+  return { view: viewAll || headOf.size > 0, viewAll, editAll, headOf };
+}
+
+/** Эта установка — филиал (вторичное здание)? Нет строки личности — не филиал. */
+function isSecondary(db) {
+  try { return readIdentity(db).role === 'secondary'; } catch { return false; }
+}
+
+/**
+ * Можно ли менять часы этого человека. person — строка users (department_id, is_local).
+ * branch — установка филиал (isSecondary), считается один раз на вызов.
+ * @returns {{ok:true}|{ok:false, reason:string, why:'branch'|'access'}}
+ */
+function canEditPerson(access, person, branch) {
+  if (branch && Number(person.is_local) === 0) return { ok: false, reason: STAFF_HOURS_MESSAGES.branchLock, why: 'branch' };
+  if (access.editAll) return { ok: true };
+  if (person.department_id != null && access.headOf.has(Number(person.department_id))) return { ok: true };
+  return { ok: false, reason: STAFF_HOURS_MESSAGES.notYours, why: 'access' };
+}
+
+function requireView(db, user) {
+  const access = staffHoursAccess(db, user);
+  if (!access.view) throw new RpcError(STAFF_HOURS_MESSAGES.denied, 403, 'forbidden');
+  return access;
+}
+
+/** Видит ли человек этого сотрудника: все — с правом, заведующий — свой отдел. */
+function sees(access, person) {
+  return access.viewAll || (person.department_id != null && access.headOf.has(Number(person.department_id)));
+}
+
+function rolesOf(u) {
+  let extra = [];
+  if (Array.isArray(u.extra_roles)) extra = u.extra_roles;
+  else if (typeof u.extra_roles === 'string' && u.extra_roles.trim()) {
+    try { const p = JSON.parse(u.extra_roles); if (Array.isArray(p)) extra = p; } catch { /* мусор — без дополнительных */ }
+  }
+  return [u.role, ...extra].filter((r) => typeof r === 'string');
+}
+
+/** Вид сотрудника для фильтра «Должность»: doctor | nurse | lab | registrar | cashier | other. */
+export function kindOf(u) {
+  const roles = rolesOf(u);
+  if (Number(u.is_doctor) === 1 || roles.includes('doctor') || roles.includes('head_doctor')) return 'doctor';
+  if (roles.includes('nurse') || roles.includes('senior_nurse')) return 'nurse';
+  if (roles.includes('lab')) return 'lab';
+  if (roles.includes('registrar') || roles.includes('callcenter')) return 'registrar';
+  if (roles.includes('cashier') || roles.includes('head_cashier')) return 'cashier';
+  return 'other';
+}
+
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+function periodArg(a) {
+  if (a.from == null && a.to == null) return null;
+  const from = String(a.from || ''); const to = String(a.to || '');
+  if (!YMD.test(from) || !YMD.test(to) || to < from) throw new RpcError(STAFF_HOURS_MESSAGES.badPeriod, 400);
+  return { from, to };
+}
+
+// ─── НЕДЕЛЯ ГЛАЗАМИ ДВИЖКА ──────────────────────────────────────────────────
+//
+// Экран показывает и сохраняет неделю в одной форме (staff-hours-format.js), но
+// ЧИТАТЬ хранимое надо так, как читает движок записи (slot-engine.js), — иначе
+// экран показал бы «Выходной» там, где календарь записывает:
+//   • недели без единого дня ('', '{}', мусор) у движка — 09:00–18:00 КАЖДЫЙ день
+//     (EMPTY_HOURS_DEFAULT_V1), а не «все выходные»; hours_set = false;
+//   • день {} или день с мусором во времени — рабочий 09:00/18:00 (dayIsOn: ни
+//     одного флага — включён; parseHhmm: мусор — умолчание);
+//   • «18:00–09:00» без отметки ночи — опечатка, выходной; ночь длиннее суток —
+//     дневная смена (shiftBounds); обед — только целый и не задом наперёд.
+// Перевод хранимого в одну форму смысла не меняет: тест сверяет dateWindow по
+// хранимому и по переведённому день в день.
+const DEFAULT_DAY = Object.freeze({
+  enabled: true, from: formatHhmm(DEFAULT_FROM_MIN), to: formatHhmm(DEFAULT_TO_MIN),
+  lunchEnabled: false, lunchFrom: '13:00', lunchTo: '14:00', overnight: false,
+});
+// dayIsOn движка (slot-engine.js, не экспортируется): enabled сильнее on; без флагов — включён.
+const engineOn = (e) => ('enabled' in e ? !!e.enabled : 'on' in e ? !!e.on : true);
+
+/** Один день хранимого графика → каноническая форма с тем же смыслом для движка. */
+export function engineDay(entry) {
+  if (!entry || typeof entry !== 'object') return { ...DEFAULT_DAY, enabled: false };   // дня нет — выходной
+  const f0 = parseHhmm(entry.from); const t0 = parseHhmm(entry.to);
+  const f = f0 == null ? DEFAULT_FROM_MIN : f0;
+  const t = t0 == null ? DEFAULT_TO_MIN : t0;
+  const overnight = !!entry.overnight && t <= f;
+  const enabled = engineOn(entry) && (overnight || t > f);
+  const lf = parseHhmm(entry.lunchFrom); const lt = parseHhmm(entry.lunchTo);
+  return {
+    enabled, from: formatHhmm(f), to: formatHhmm(t),
+    lunchEnabled: !!entry.lunchEnabled && lf != null && lt != null && lt > lf,
+    lunchFrom: lf == null ? DEFAULT_DAY.lunchFrom : formatHhmm(lf),
+    lunchTo: lt == null ? DEFAULT_DAY.lunchTo : formatHhmm(lt),
+    overnight: enabled && overnight,
+  };
+}
+
+/**
+ * Колонка users.working_hours → { set, week }: week — все семь дней в одной форме,
+ * так, как их читает движок; set = false — график не задан (движок: 09:00–18:00 ежедневно).
+ */
+export function engineWeek(raw) {
+  const w = parseWorkingHours(raw);
+  if (!w || !WEEK_KEYS.some((k) => k in w)) {
+    return { set: false, week: Object.fromEntries(WEEK_KEYS.map((k) => [k, { ...DEFAULT_DAY }])) };
+  }
+  return { set: true, week: Object.fromEntries(WEEK_KEYS.map((k) => [k, engineDay(w[k])])) };
+}
+
+// Заведующий первым в своём отделе, дальше по имени; люди без отдела — в конце.
+const PEOPLE_SQL = `SELECT u.id, u.full_name, u.role, u.extra_roles, u.is_doctor, u.specialty, u.service_rates, u.working_hours,
+                           u.department_id, u.is_local, d.name AS department, d.head_user_id
+                      FROM users u LEFT JOIN departments d ON d.id = u.department_id
+                     WHERE u.is_active = 1
+                     ORDER BY (u.department_id IS NULL), COALESCE(d.name, ''), (d.head_user_id IS NOT NULL AND d.head_user_id = u.id) DESC,
+                              u.full_name, u.id`;
+
+/**
+ * staff_hours_list({ department_id?, kind?, q?, from?, to? }) — люди, которых видит
+ * зовущий, с неделей в одной форме; исключения, задевающие from…to; отделы; доступ.
+ */
+export function staffHoursList(db, args, user) {
+  const access = requireView(db, user);
+  const a = args && typeof args === 'object' ? args : {};
+  const period = periodArg(a);
+  const branch = isSecondary(db);
+  const dept = a.department_id == null || a.department_id === '' ? null : Number(a.department_id);
+  const kind = typeof a.kind === 'string' && a.kind ? a.kind : null;
+  const q = typeof a.q === 'string' ? a.q.trim().toLowerCase() : '';
+  const people = db.prepare(PEOPLE_SQL).all()
+    .filter((r) => sees(access, r))
+    .filter((r) => dept == null || Number(r.department_id) === dept)
+    .filter((r) => !q || String(r.full_name || '').toLowerCase().includes(q))
+    .map((r) => ({ r, kind: kindOf(r) }))
+    .filter((x) => !kind || x.kind === kind)
+    .map(({ r, kind: k }) => {
+      const can = canEditPerson(access, r, branch);
+      const ew = engineWeek(r.working_hours);
+      return {
+        id: r.id, name: r.full_name || '', role: r.role || '', kind: k, specialty: r.specialty || '',
+        department_id: r.department_id ?? null, department: r.department || '',
+        is_head: r.head_user_id != null && Number(r.head_user_id) === Number(r.id),
+        // hours_set = false — график не задан: экран пишет «не задано — 09:00–18:00 по умолчанию».
+        bookable: bookableRole(r) != null, week: ew.week, hours_set: ew.set,
+        editable: can.ok, locked_reason: can.ok ? null : can.reason,
+      };
+    });
+  const ids = people.map((p) => p.id);
+  let exceptions = [];
+  if (period && ids.length) {
+    exceptions = db.prepare(`SELECT id, user_id, kind, date_from, date_to, hours, note FROM staff_hours_exceptions
+                              WHERE cancelled_at IS NULL AND date_from <= ? AND date_to >= ?
+                                AND user_id IN (${ids.map(() => '?').join(',')}) ORDER BY date_from, id`).all(period.to, period.from, ...ids)
+      .map((x) => ({ ...x, hours: x.hours ? normalizeDay(safeJson(x.hours)) : null }));
+  }
+  const departments = db.prepare('SELECT id, name, head_user_id FROM departments WHERE active = 1 ORDER BY name, id').all()
+    .filter((d) => access.viewAll || access.headOf.has(Number(d.id)));
+  return { people, exceptions, departments, access: { editAll: access.editAll, viewAll: access.viewAll, headOf: [...access.headOf] } };
+}
+
+function safeJson(s) { try { return JSON.parse(s); } catch { return null; } }

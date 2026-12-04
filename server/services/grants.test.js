@@ -293,6 +293,7 @@ test('каждая строка справочника называет пров
     'cashier.lines',
     'commerce_news',   // CLINIC_NEWS_GRANT_V1 — публикация на доске
     'commerce_ai',   // AI_CHAT_V1 — ИИ-помощник: пока роль строку не настраивала — только администратор
+    'settings.staff_hours',   // STAFF_HOURS_V1 — «Рабочие часы»: как «Сотрудники», пока роль строку не настраивала
   ];
   for (const k of ADMIN_DEFAULT) {
     const r = byKey.get(k);
@@ -316,6 +317,6 @@ test('каждая строка справочника называет пров
   // JOURNALS_V1_ACCESS — девятая группа «Журналы» (журнал услуг и реестр стационарных пациентов).
   assert.equal(CATALOG.find((s) => s.key === 'reports').windows.length, 9, 'девять групп отчётов: «Журналы» — после «По услугам», Telegram-бот — последняя');
   // PACKAGES_V1 — двадцать шестая плитка «Пакеты услуг» и её «Цены и проценты».
-  assert.equal(CATALOG.find((s) => s.key === 'settings').windows.length, 27, 'плитки хаба настроек');   // META_LEADS_V1 — + settings.meta
+  assert.equal(CATALOG.find((s) => s.key === 'settings').windows.length, 28, 'плитки хаба настроек');   // META_LEADS_V1 — + settings.meta; STAFF_HOURS_V1 — + settings.staff_hours
   assert.equal(CATALOG.find((s) => s.key === 'settings').actions.length, 8, '«Цены и проценты» у восьми плиток');
 });

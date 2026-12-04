@@ -1,0 +1,186 @@
+// STAFF_HOURS_V1 — «Рабочие часы»: кто видит и кто меняет рабочие часы, список по отделам.
+// Спецификация: docs/specs/2026-11-30-staff-hours-design.md §3.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { openDb } from '../../db/connection.js';
+import { migrate } from '../../db/migrate.js';
+import { becomeSecondary } from '../branch-sync/identity.js';
+import { staffHoursAccess, staffHoursList, engineWeek } from './staff-hours.js';
+import { dateWindow } from './slot-engine.js';
+import { RPC } from './index.js';
+import { isReadOnlyRpc } from '../control/gate.js';
+
+function clinic() {
+  const db = openDb(':memory:'); migrate(db);
+  db.prepare("INSERT INTO departments (id, name, kind) VALUES (11, 'Терапия', 'clinical'), (12, 'Анализы', 'laboratory')").run();
+  const u = db.prepare(`INSERT INTO users (id, username, password_hash, role, full_name, is_doctor, department_id, working_hours, is_active)
+                        VALUES (?,?,?,?,?,?,?,?,1)`);
+  u.run(1, 'adm', 'x', 'admin', 'Админ Тестов', 0, null, '');
+  u.run(2, 'doc', 'x', 'doctor', 'Врач Первый', 1, 11, '{"mon":{"on":true,"from":"09:00","to":"18:00"}}');
+  u.run(3, 'nurse', 'x', 'nurse', 'Медсестра Вторая', 0, 11, '');
+  u.run(4, 'lab', 'x', 'lab', 'Лаборант Третий', 0, 12, '');
+  u.run(5, 'reg', 'x', 'registrar', 'Регистратор Четвёртый', 0, null, '');
+  db.prepare('UPDATE departments SET head_user_id = 2 WHERE id = 11').run();
+  return db;
+}
+const as = (id, role, extra = {}) => ({ id, role, extra_roles: [], ...extra });
+// Роль уже может иметь строку прав (миграции сеют встроенные роли) — дописываем grants в неё.
+function setGrants(db, role, grants) {
+  const row = db.prepare('SELECT permissions FROM role_permissions WHERE role = ?').get(role);
+  const perms = row && row.permissions ? JSON.parse(row.permissions) : { sections: [], levels: {} };
+  perms.grants = { ...(perms.grants || {}), ...grants };
+  if (row) db.prepare('UPDATE role_permissions SET permissions = ? WHERE role = ?').run(JSON.stringify(perms), role);
+  else db.prepare('INSERT INTO role_permissions (role, permissions) VALUES (?, ?)').run(role, JSON.stringify(perms));
+}
+
+test('access: админ меняет всех; заведующий — свой отдел; остальные — ничего', () => {
+  const db = clinic();
+  const adm = staffHoursAccess(db, as(1, 'admin'));
+  assert.equal(adm.editAll, true);
+  assert.equal(adm.viewAll, true);
+  const head = staffHoursAccess(db, as(2, 'doctor'));
+  assert.equal(head.editAll, false);
+  assert.equal(head.viewAll, false);
+  assert.deepEqual([...head.headOf], [11]);
+  assert.equal(head.view, true);
+  const reg = staffHoursAccess(db, as(5, 'registrar'));
+  assert.equal(reg.view, false);
+  assert.equal(staffHoursAccess(db, null).view, false, 'без сессии — ничего');
+});
+
+test('access: заведующий отключённого отдела — не заведующий', () => {
+  const db = clinic();
+  db.prepare('UPDATE departments SET active = 0 WHERE id = 11').run();
+  assert.equal(staffHoursAccess(db, as(2, 'doctor')).view, false);
+});
+
+test('list: заведующий видит только свой отдел, editable по правилу; неактивные не видны', () => {
+  const db = clinic();
+  db.prepare("INSERT INTO users (id, username, password_hash, role, full_name, department_id, is_active) VALUES (6, 'old', 'x', 'nurse', 'Уволенная Пятая', 11, 0)").run();
+  const out = staffHoursList(db, {}, as(2, 'doctor'));
+  assert.deepEqual(out.people.map((p) => p.id).sort(), [2, 3]);
+  assert.ok(out.people.every((p) => p.editable));
+  const doc = out.people.find((p) => p.id === 2);
+  assert.equal(doc.week.mon.enabled, true, 'старая форма {on} прочитана');
+  assert.equal(doc.week.mon.overnight, false, 'неделя — в одной форме');
+  assert.equal(doc.week.tue.enabled, false, 'в заполненном графике дня нет — выходной');
+  assert.equal(doc.hours_set, true);
+  const nurse = out.people.find((p) => p.id === 3);
+  assert.equal(nurse.hours_set, false, 'график не задан');
+  assert.ok(Object.values(nurse.week).every((d) => d.enabled && d.from === '09:00' && d.to === '18:00'),
+    'не заданный график — 09:00–18:00 каждый день, как у движка, а не «все выходные»');
+  assert.equal(doc.is_head, true);
+  assert.equal(doc.kind, 'doctor');
+  assert.equal(doc.bookable, true);
+  assert.equal(out.people.find((p) => p.id === 3).kind, 'nurse');
+  assert.deepEqual(out.departments.map((d) => d.id), [11], 'отделы — только свои');
+  assert.deepEqual(out.access, { editAll: false, viewAll: false, headOf: [11] });
+  const all = staffHoursList(db, {}, as(1, 'admin'));
+  assert.deepEqual(all.people.map((p) => p.id).sort(), [1, 2, 3, 4, 5]);
+  assert.ok(all.people.every((p) => p.editable && p.locked_reason === null));
+  assert.ok([11, 12].every((id) => all.departments.some((d) => d.id === id)), 'админ видит все отделы');
+});
+
+test('list: заведующий первым в своём отделе', () => {
+  const db = clinic();
+  db.prepare("INSERT INTO users (id, username, password_hash, role, full_name, department_id) VALUES (7, 'a', 'x', 'nurse', 'Аа Медсестра', 11)").run();
+  const ids = staffHoursList(db, { department_id: 11 }, as(1, 'admin')).people.map((p) => p.id);
+  assert.equal(ids[0], 2);
+});
+
+test('list: фильтры отдела, должности и поиска', () => {
+  const db = clinic();
+  assert.deepEqual(staffHoursList(db, { department_id: 12 }, as(1, 'admin')).people.map((p) => p.id), [4]);
+  assert.deepEqual(staffHoursList(db, { kind: 'nurse' }, as(1, 'admin')).people.map((p) => p.id), [3]);
+  assert.deepEqual(staffHoursList(db, { q: 'лаборант' }, as(1, 'admin')).people.map((p) => p.id), [4]);
+});
+
+test('list: без права — 403', () => {
+  const db = clinic();
+  assert.throws(() => staffHoursList(db, {}, as(5, 'registrar')), (e) => e.status === 403);
+  assert.throws(() => staffHoursList(db, {}, as(3, 'nurse')), (e) => e.status === 403, 'медсестра отдела — не заведующая');
+});
+
+test('list: исключения в периоде приходят, отменённые — нет', () => {
+  const db = clinic();
+  db.prepare("INSERT INTO staff_hours_exceptions (uid, user_id, kind, date_from, date_to) VALUES ('a', 3, 'sick', '2026-12-02', '2026-12-04')").run();
+  db.prepare("INSERT INTO staff_hours_exceptions (uid, user_id, kind, date_from, date_to, cancelled_at) VALUES ('b', 3, 'vacation', '2026-12-05', '2026-12-06', '2026-11-30T00:00:00Z')").run();
+  db.prepare("INSERT INTO staff_hours_exceptions (uid, user_id, kind, date_from, date_to, hours) VALUES ('c', 4, 'hours', '2026-12-01', '2026-12-01', '{\"from\":\"10:00\",\"to\":\"14:00\",\"enabled\":true}')").run();
+  db.prepare("INSERT INTO staff_hours_exceptions (uid, user_id, kind, date_from, date_to) VALUES ('d', 3, 'day_off', '2026-12-20', '2026-12-20')").run();
+  const out = staffHoursList(db, { from: '2026-11-30', to: '2026-12-06' }, as(1, 'admin'));
+  assert.deepEqual(out.exceptions.map((x) => x.kind), ['hours', 'sick']);
+  assert.equal(out.exceptions[0].hours.from, '10:00');
+  assert.equal(out.exceptions[0].hours.overnight, false, '«Другие часы» — в одной форме');
+  // Заведующий терапии не видит исключений лаборатории.
+  assert.deepEqual(staffHoursList(db, { from: '2026-11-30', to: '2026-12-06' }, as(2, 'doctor')).exceptions.map((x) => x.user_id), [3]);
+  assert.throws(() => staffHoursList(db, { from: '2026-12-06', to: '2026-11-30' }, as(1, 'admin')), (e) => e.status === 400);
+  assert.throws(() => staffHoursList(db, { from: 'вчера', to: '2026-11-30' }, as(1, 'admin')), (e) => e.status === 400);
+});
+
+test('право «Рабочие часы: Просмотр» — видит всех, ничего не меняет; «Изменение» — меняет всех', () => {
+  const db = clinic();
+  setGrants(db, 'registrar', { 'settings.staff_hours': 'view' });
+  const v = staffHoursAccess(db, as(5, 'registrar'));
+  assert.deepEqual([v.view, v.viewAll, v.editAll], [true, true, false]);
+  const out = staffHoursList(db, {}, as(5, 'registrar'));
+  assert.deepEqual(out.people.map((p) => p.id).sort(), [1, 2, 3, 4, 5]);
+  assert.ok(out.people.every((p) => !p.editable && p.locked_reason), 'просмотр — ни одной правки');
+  setGrants(db, 'registrar', { 'settings.staff_hours': 'edit' });
+  const e = staffHoursAccess(db, as(5, 'registrar'));
+  assert.deepEqual([e.view, e.viewAll, e.editAll], [true, true, true]);
+  assert.ok(staffHoursList(db, {}, as(5, 'registrar')).people.every((p) => p.editable));
+});
+
+test('своя роль клиники на основе администратора с «Рабочие часы: Нет» — не видит', () => {
+  const db = clinic();
+  db.prepare("INSERT INTO custom_roles (code, name, base_role) VALUES ('deputy', 'Заместитель', 'admin')").run();
+  setGrants(db, 'deputy', { 'settings.staff_hours': 'none' });
+  assert.equal(staffHoursAccess(db, as(1, 'admin', { custom_role_code: 'deputy' })).view, false);
+});
+
+test('филиал: сотрудник из главной клиники (is_local = 0) — только чтение', () => {
+  const db = clinic();
+  becomeSecondary(db, { letter: 'C', name: 'Чиланзар' });
+  db.prepare('UPDATE users SET is_local = 0 WHERE id IN (2, 3)').run();
+  const out = staffHoursList(db, {}, as(1, 'admin'));
+  const p3 = out.people.find((p) => p.id === 3);
+  assert.equal(p3.editable, false);
+  assert.match(p3.locked_reason, /главной клинике/);
+  assert.equal(out.people.find((p) => p.id === 4).editable, true, 'свой сотрудник филиала — правится');
+});
+
+test('главная клиника: is_local = 0 не встречается, но и не запирает', () => {
+  const db = clinic();
+  db.prepare('UPDATE users SET is_local = 0 WHERE id = 3').run();
+  assert.equal(staffHoursList(db, {}, as(1, 'admin')).people.find((p) => p.id === 3).editable, true);
+});
+
+test('RPC: staff_hours_list зарегистрирован и только читает', () => {
+  assert.equal(typeof RPC.staff_hours_list, 'function');
+  assert.equal(isReadOnlyRpc('staff_hours_list'), true);
+});
+
+test('неделя глазами движка: dateWindow по хранимому и по переведённому совпадают день в день', () => {
+  const shapes = [
+    '', '{}', 'мусор', '[1,2]', JSON.stringify({ sat: 1 }),
+    JSON.stringify({ mon: {} }),
+    JSON.stringify({ mon: { on: true, from: '18:00', to: '09:00' }, tue: { enabled: true, from: '09:00:00', to: '17:00' } }),
+    JSON.stringify({ wed: { enabled: true, from: '09:00', to: '18:00', lunchEnabled: true, lunchFrom: '17:30', lunchTo: '19:00' } }),
+    JSON.stringify({ thu: { enabled: true, from: '20:00', to: '08:00', overnight: true, lunchEnabled: true, lunchFrom: '02:00', lunchTo: '03:00' } }),
+    JSON.stringify({ fri: { enabled: true, from: '09:00', to: '18:00', overnight: true }, sat: ['09:00', '18:00'], sun: null }),
+    JSON.stringify({ mon: { enabled: true, from: '08:00', to: '08:00', overnight: true }, tue: { enabled: false, from: '10:00', to: '12:00' } }),
+    JSON.stringify({ mon: { on: false }, tue: { from: '7:5', to: '25:00' }, wed: { enabled: true, lunchEnabled: true, lunchFrom: '14:00', lunchTo: '13:00' } }),
+  ];
+  // Понедельник 07.12.2026 … понедельник 14.12.2026: семь дней и утро после ночной смены воскресенья.
+  const days = ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14'];
+  for (const raw of shapes) {
+    const canon = JSON.stringify(engineWeek(raw).week);
+    for (const dayIso of days) {
+      assert.deepEqual(dateWindow({ hours: canon, exceptions: [], dayIso }), dateWindow({ hours: raw, exceptions: [], dayIso }), `${raw} · ${dayIso}`);
+    }
+  }
+  assert.equal(engineWeek('').set, false);
+  assert.equal(engineWeek('{}').set, false);
+  assert.equal(engineWeek('{"mon":{}}').set, true);
+  assert.equal(engineWeek('{"mon":{}}').week.mon.enabled, true, 'день {} у движка — рабочий 09:00–18:00');
+});

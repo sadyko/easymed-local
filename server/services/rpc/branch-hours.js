@@ -45,7 +45,7 @@ const calendarDoctor = (u) => Number(u.is_doctor) === 1 || String(u.role || '').
 // Исполнитель услуги — назначен ставкой (users.service_rates: [{ service_id, … }]).
 const servicePerformer = (u) => jsonArray(u.service_rates).some((r) => r && typeof r === 'object' && r.service_id != null);
 /** Кого окно записи может спросить о времени — и кто это; null — никто не спросит. */
-function bookableRole(u) {
+export function bookableRole(u) {   // export: STAFF_HOURS_V1 — «Рабочие часы» (rpc/staff-hours.js) отмечают принимающих
   if (calendarDoctor(u)) return 'doctor';
   if (canPerformProcedures(u)) {
     const roles = [u.role, ...jsonArray(u.extra_roles)].filter((r) => typeof r === 'string');
