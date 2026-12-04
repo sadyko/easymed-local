@@ -14640,4 +14640,14 @@ export const STRINGS = {
   "Отпуск": {"en":"Vacation","ru":"Отпуск","uz":"Ta’til"},
   "Больничный": {"en":"Sick leave","ru":"Больничный","uz":"Kasallik varaqasi"},
   "Другие часы": {"en":"Other hours","ru":"Другие часы","uz":"Boshqa soatlar"},
+  // STAFF_HOURS_V1 — окно дня и неделя графика (views/staff-hours-day.js)
+  "Рабочий день": {"en":"Working day","ru":"Рабочий день","uz":"Ish kuni"},
+  "До": {"en":"To","ru":"До","uz":"Gacha"},
+  "Ночная смена (до следующего дня)": {"en":"Night shift (until the next day)","ru":"Ночная смена (до следующего дня)","uz":"Tungi smena (ertasi kungacha)"},
+  "Начало обеда": {"en":"Lunch start","ru":"Начало обеда","uz":"Tushlik boshlanishi"},
+  "Конец обеда": {"en":"Lunch end","ru":"Конец обеда","uz":"Tushlik tugashi"},
+  "Применить ко всем будням (Пн–Пт)": {"en":"Apply to all weekdays (Mon–Fri)","ru":"Применить ко всем будням (Пн–Пт)","uz":"Barcha ish kunlariga qo‘llash (Du–Ju)"},
+  "Понедельник — на Вт–Пт": {"en":"Copy Monday to Tue–Fri","ru":"Понедельник — на Вт–Пт","uz":"Dushanbani Se–Ju kunlariga ko‘chirish"},
+  "Изменить: {day}": {"en":"Edit: {day}","ru":"Изменить: {day}","uz":"O‘zgartirish: {day}"},
+  "Часы дня": {"en":"Hours of the day","ru":"Часы дня","uz":"Kun soatlari"},
 };

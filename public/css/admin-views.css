@@ -10175,3 +10175,32 @@ select.crm-filter-sel.is-filtered,
 .cd-row-gap { display: block; margin-top: 2px; font-size: 12.5px; font-weight: 500; line-height: 1.35; color: var(--warn-800); overflow-wrap: anywhere; }
 .cd-row-opt { display: block; margin-top: 2px; font-size: 12.5px; font-weight: 500; line-height: 1.35; color: var(--ink-500); }
 /* end INPATIENT_REQUIRED_V1 */
+
+/* ---- STAFF_HOURS_V1 — окно дня и неделя графика (views/staff-hours-day.js) ----
+   Цвета — только переменные палитры; кегли — со шкалы (12.5 / 13.5). */
+.sh-day { display: grid; gap: 12px; }
+.sh-check { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13.5px; color: var(--ink-800); }
+.sh-check > input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: 0 0 auto; accent-color: var(--primary-600); }
+.sh-check > label { cursor: pointer; font-weight: 500; }
+.sh-day-times { display: flex; flex-wrap: wrap; gap: 12px; }
+.sh-day-field { flex: 0 1 140px; min-width: 120px; }
+.sh-day-field input { width: 100%; }
+.sh-day-lunch { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; }
+.sh-time { height: 32px; padding: 0 8px; border: 1px solid var(--ink-200); border-radius: var(--r-sm); background: var(--white);
+  color: var(--ink-900); font: inherit; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.sh-time:focus { outline: none; border-color: var(--primary-500); box-shadow: 0 0 0 3px var(--primary-50); }
+.sh-time:disabled { background: var(--ink-50); color: var(--ink-400); }
+.field .sh-time { height: 38px; }
+.sh-day-err { padding: 8px 12px; border-radius: var(--r-sm); background: var(--crit-50); color: var(--crit-700); font-size: 13.5px; line-height: 1.45; }
+.sh-day-err[hidden] { display: none; }
+.sh-day-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.sh-wk { display: flex; flex-direction: column; border: 1px solid var(--ink-100); border-radius: var(--r-md); background: var(--white); }
+.sh-wk-row { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; padding: 8px 12px; border-top: 1px solid var(--ink-100); }
+.sh-wk-row:first-child { border-top: 0; }
+.sh-wk-day { font-size: 13.5px; font-weight: 600; color: var(--ink-900); }
+.sh-wk-sum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; font-size: 13.5px; color: var(--ink-800); font-variant-numeric: tabular-nums; }
+.sh-wk-sub { font-size: 12.5px; color: var(--ink-500); }
+.sh-wk-slot { grid-column: 1 / -1; padding: 10px 0 4px; border-top: 1px dashed var(--ink-100); margin-top: 4px; }
+.sh-wk-slot[hidden] { display: none; }
+.sh-wk-foot { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 0 0; }
+/* end STAFF_HOURS_V1 — окно дня */
