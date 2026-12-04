@@ -73,7 +73,7 @@ import { myReferrals } from './my-referrals.js';   // MY_REFERRALS_V1 — «Мо
 import { calendarSlots, calendarWindows, calendarBook } from './calendar.js';   // CALENDAR_BOOKING_V1
 import { doctorUpcomingVisits } from './doctor-upcoming.js';   // REPEAT_VISIT_V1 — «Записи вперёд» кабинета врача
 import { branchHoursImpact } from './branch-hours.js';   // BRANCH_PROFILE_V1
-import { staffHoursList } from './staff-hours.js';   // STAFF_HOURS_V1 — «Рабочие часы»
+import { staffHoursList, staffHoursSave } from './staff-hours.js';   // STAFF_HOURS_V1 — «Рабочие часы»
 import { doctorPublicPreview } from './doctor-public.js';   // DOCTOR_PROFILE_V1
 import { servicesPublicOverview, servicesSetOnline } from './services-public.js';   // SERVICES_PACKAGES_V1
 import { issueQueueNumbers, queueBoard } from './queue.js';
@@ -451,6 +451,9 @@ export const RPC = {
   // исключения периода. Только чтение (READ_ONLY_RPCS); ворота — право
   // «Рабочие часы» или заведование отделом (rpc/staff-hours.js staffHoursAccess).
   staff_hours_list:          (db, args, user) => staffHoursList(db, args, user),
+  // STAFF_HOURS_V1 — дни недели выбранным сотрудникам, всё или ничего, с журналом.
+  // Запись: при блокировке лицензии закрыта, как и прочие настройки.
+  staff_hours_save:          (db, args, user) => staffHoursSave(db, args, user),
   // DOCTOR_PROFILE_V1 — «Что увидят партнёры» карточки врача (views/doctor-public-pane.js):
   // окна по 15 минут тем же движком, что запись, часы приёма, очередь, цены
   // консультаций и услуги-консультации. Только чтение (READ_ONLY_RPCS);

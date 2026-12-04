@@ -16,9 +16,10 @@
 // Сообщения — статические фразы словаря (i18n-strings.js) или шаблоны rpcT: экран
 // переводит их на узбекский и английский.
 import { grantAllowsAdminOr } from '../grants.js';
+import { rpcT } from '../server-message.js';
 import { readIdentity } from '../branch-sync/identity.js';
 import { bookableRole } from './branch-hours.js';
-import { normalizeDay, WEEK_KEYS } from '../../../public/js/shared/staff-hours-format.js';
+import { normalizeDay, weekProblem, WEEK_KEYS } from '../../../public/js/shared/staff-hours-format.js';
 import { parseWorkingHours, parseHhmm, formatHhmm, DEFAULT_FROM_MIN, DEFAULT_TO_MIN } from './slot-engine.js';
 
 export class RpcError extends Error {
@@ -31,6 +32,10 @@ export const STAFF_HOURS_MESSAGES = Object.freeze({
   branchLock: 'Часы этого сотрудника меняются в главной клинике.',
   notYours: 'Менять часы этого сотрудника может администратор, заведующий его отделом или тот, кому выдано «Рабочие часы: Изменение».',
   badPeriod: 'Укажите даты «с» и «по».',
+  noPeople: 'Выберите сотрудников.',
+  tooMany: 'Не больше 500 сотрудников за раз.',
+  notFound: 'Сотрудник не найден.',
+  noDays: 'Не выбраны дни.',
 });
 
 /**
@@ -207,3 +212,92 @@ export function staffHoursList(db, args, user) {
 }
 
 function safeJson(s) { try { return JSON.parse(s); } catch { return null; } }
+
+// ─── ЗАПИСЬ ─────────────────────────────────────────────────────────────────
+
+/** Один день, присланный экраном (уже проверенный), → каноническая форма с ведущими нулями. */
+const canonDay = (d) => engineDay(normalizeDay(d));
+
+function logRow(db, { userId, actorId, action, before, after, impact = 0 }) {
+  db.prepare('INSERT INTO staff_hours_log (user_id, actor_id, action, before, after, impact) VALUES (?,?,?,?,?,?)')
+    .run(userId, actorId ?? null, action, before == null ? null : JSON.stringify(before), after == null ? null : JSON.stringify(after), impact);
+}
+
+function idsArg(v) {
+  const ids = [...new Set((Array.isArray(v) ? v : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!ids.length) throw new RpcError(STAFF_HOURS_MESSAGES.noPeople, 400);
+  if (ids.length > 500) throw new RpcError(STAFF_HOURS_MESSAGES.tooMany, 400);
+  return ids;
+}
+
+function personRows(db, ids) {
+  const rows = db.prepare(`SELECT id, full_name, department_id, is_local, working_hours FROM users
+                            WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids);
+  if (rows.length !== ids.length) throw new RpcError(STAFF_HOURS_MESSAGES.notFound, 404);
+  const byId = new Map(rows.map((r) => [Number(r.id), r]));
+  return ids.map((id) => byId.get(id));
+}
+
+/** Всё или ничего: первый, кого менять нельзя, отказывает всей пачке и назван по имени. */
+function requireEditAll(db, access, rows) {
+  const branch = isSecondary(db);
+  for (const r of rows) {
+    const can = canEditPerson(access, r, branch);
+    if (can.ok) continue;
+    const name = r.full_name || '—';
+    const err = can.why === 'branch'
+      ? rpcT(RpcError, '{name}: часы этого сотрудника меняются в главной клинике.', { name }, 403)
+      : rpcT(RpcError, '{name}: менять его часы может администратор, заведующий его отделом или тот, кому выдано «Рабочие часы: Изменение».', { name }, 403);
+    err.code = 'forbidden';
+    throw err;
+  }
+}
+
+/** Дни, которые меняются: объект «ключ дня → день»; проверка — та же, что у экрана. */
+function daysArg(v) {
+  const days = v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  if (!days || !Object.keys(days).length) throw new RpcError(STAFF_HOURS_MESSAGES.noDays, 400);
+  const bad = weekProblem(days);
+  if (bad) throw new RpcError(bad, 400);
+  return days;
+}
+
+/**
+ * Неделя после правки: хранимая (глазами движка — не заданная читается 09:00–18:00
+ * каждый день, иначе сохранение одного понедельника молча закрыло бы вторник–воскресенье)
+ * поверх неё — изменённые дни. Нужна и сохранению, и проверке записей (шаг 8).
+ */
+export function proposedWeek(storedRaw, days) {
+  const week = { ...engineWeek(storedRaw).week };
+  for (const k of Object.keys(days || {})) week[k] = canonDay(days[k]);
+  return week;
+}
+
+/**
+ * staff_hours_save({ user_ids, days, impact_count? }) — дни недели выбранным сотрудникам.
+ * days — только меняющиеся дни (остальные как были). Всё или ничего: проверка дней,
+ * права на каждого, запись и журнал (по строке на человека) — одной транзакцией.
+ * impact_count — сколько записей вне новых часов показал экран (в журнал).
+ */
+export function staffHoursSave(db, args, user) {
+  const access = requireView(db, user);
+  const a = args && typeof args === 'object' ? args : {};
+  const ids = idsArg(a.user_ids);
+  const days = daysArg(a.days);
+  const impact = Math.max(0, Math.floor(Number(a.impact_count) || 0));
+  const run = db.transaction(() => {
+    const rows = personRows(db, ids);
+    requireEditAll(db, access, rows);
+    const upd = db.prepare("UPDATE users SET working_hours = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?");
+    const weeks = {};
+    for (const r of rows) {
+      const before = engineWeek(r.working_hours).week;
+      const after = proposedWeek(r.working_hours, days);
+      upd.run(JSON.stringify(after), r.id);
+      logRow(db, { userId: r.id, actorId: user && user.id, action: 'week', before, after, impact });
+      weeks[r.id] = after;
+    }
+    return { saved: rows.length, weeks };
+  });
+  return run();
+}

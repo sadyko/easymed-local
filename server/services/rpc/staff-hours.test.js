@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { openDb } from '../../db/connection.js';
 import { migrate } from '../../db/migrate.js';
 import { becomeSecondary } from '../branch-sync/identity.js';
-import { staffHoursAccess, staffHoursList, engineWeek } from './staff-hours.js';
+import { staffHoursAccess, staffHoursList, engineWeek, staffHoursSave } from './staff-hours.js';
 import { dateWindow } from './slot-engine.js';
 import { RPC } from './index.js';
 import { isReadOnlyRpc } from '../control/gate.js';
@@ -155,9 +155,11 @@ test('главная клиника: is_local = 0 не встречается, �
   assert.equal(staffHoursList(db, {}, as(1, 'admin')).people.find((p) => p.id === 3).editable, true);
 });
 
-test('RPC: staff_hours_list зарегистрирован и только читает', () => {
+test('RPC: staff_hours_list зарегистрирован и только читает; staff_hours_save — запись', () => {
   assert.equal(typeof RPC.staff_hours_list, 'function');
   assert.equal(isReadOnlyRpc('staff_hours_list'), true);
+  assert.equal(typeof RPC.staff_hours_save, 'function');
+  assert.equal(isReadOnlyRpc('staff_hours_save'), false, 'сохранение — запись: блокировка лицензии его закрывает');
 });
 
 test('неделя глазами движка: dateWindow по хранимому и по переведённому совпадают день в день', () => {
@@ -183,4 +185,111 @@ test('неделя глазами движка: dateWindow по хранимом
   assert.equal(engineWeek('{}').set, false);
   assert.equal(engineWeek('{"mon":{}}').set, true);
   assert.equal(engineWeek('{"mon":{}}').week.mon.enabled, true, 'день {} у движка — рабочий 09:00–18:00');
+});
+
+// ─── Шаг 6: сохранение недели ───────────────────────────────────────────────
+const weekOf = (db, id) => JSON.parse(db.prepare('SELECT working_hours FROM users WHERE id = ?').get(id).working_hours);
+
+test('save: только переданные дни меняются, журнал пишет до и после', () => {
+  const db = clinic();
+  const out = staffHoursSave(db, { user_ids: [2], days: { tue: { enabled: true, from: '10:00', to: '16:00' } }, impact_count: 3 }, as(1, 'admin'));
+  assert.equal(out.saved, 1);
+  const w = weekOf(db, 2);
+  assert.deepEqual(Object.keys(w).sort(), ['fri', 'mon', 'sat', 'sun', 'thu', 'tue', 'wed'], 'все семь дней');
+  assert.equal(w.mon.enabled, true, 'понедельник не тронут');
+  assert.equal(w.mon.from, '09:00');
+  assert.equal(w.wed.enabled, false, 'среды в графике не было — выходной, как и был');
+  assert.equal(w.tue.from, '10:00');
+  assert.equal(w.tue.overnight, false, 'записано в одной форме');
+  assert.deepEqual(out.weeks[2], w, 'ответ несёт новую неделю');
+  const log = db.prepare('SELECT * FROM staff_hours_log WHERE user_id = 2').all();
+  assert.equal(log.length, 1);
+  assert.equal(log[0].action, 'week');
+  assert.equal(log[0].actor_id, 1);
+  assert.equal(log[0].impact, 3);
+  assert.equal(JSON.parse(log[0].before).tue.enabled, false);
+  assert.equal(JSON.parse(log[0].after).tue.from, '10:00');
+});
+
+test('save: не заданный график — остальные дни остаются 09:00–18:00, а не закрываются', () => {
+  const db = clinic();
+  // Медсестра без графика: движок читает её 09:00–18:00 каждый день.
+  const before = dateWindow({ hours: '', exceptions: [], dayIso: '2026-12-08' });   // вторник
+  staffHoursSave(db, { user_ids: [3], days: { mon: { enabled: true, from: '08:00', to: '14:00' } } }, as(1, 'admin'));
+  const w = weekOf(db, 3);
+  assert.equal(w.mon.from, '08:00');
+  for (const k of ['tue', 'wed', 'thu', 'fri', 'sat', 'sun']) {
+    assert.deepEqual([w[k].enabled, w[k].from, w[k].to], [true, '09:00', '18:00'], k + ' — прежнее умолчание');
+  }
+  assert.deepEqual(dateWindow({ hours: JSON.stringify(w), exceptions: [], dayIso: '2026-12-08' }), before, 'вторник у движка не изменился');
+  // То же у '{}' — так экран «Сотрудники» заводит нового врача.
+  db.prepare("UPDATE users SET working_hours = '{}' WHERE id = 4").run();
+  staffHoursSave(db, { user_ids: [4], days: { sun: { enabled: false } } }, as(1, 'admin'));
+  const w4 = weekOf(db, 4);
+  assert.equal(w4.sun.enabled, false);
+  assert.equal(w4.sat.enabled, true);
+});
+
+test('save: нетронутый день хранится в одной форме, а смысл у движка прежний', () => {
+  const db = clinic();
+  const raw = JSON.stringify({ mon: {}, tue: { on: true, from: '18:00', to: '09:00' }, wed: { enabled: true, from: '09:00:00', to: '17:00' } });
+  db.prepare('UPDATE users SET working_hours = ? WHERE id = 3').run(raw);
+  staffHoursSave(db, { user_ids: [3], days: { sun: { enabled: true, from: '10:00', to: '12:00' } } }, as(1, 'admin'));
+  const saved = JSON.stringify(weekOf(db, 3));
+  for (const dayIso of ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10']) {
+    assert.deepEqual(dateWindow({ hours: saved, exceptions: [], dayIso }), dateWindow({ hours: raw, exceptions: [], dayIso }), dayIso);
+  }
+});
+
+test('save: ночная смена и «Сутки» сохраняются', () => {
+  const db = clinic();
+  staffHoursSave(db, { user_ids: [3], days: {
+    fri: { enabled: true, from: '20:00', to: '08:00', overnight: true },
+    sat: { enabled: true, from: '08:00', to: '08:00', overnight: true },
+  } }, as(1, 'admin'));
+  const w = weekOf(db, 3);
+  assert.deepEqual([w.fri.from, w.fri.to, w.fri.overnight], ['20:00', '08:00', true]);
+  assert.equal(w.sat.overnight, true);
+});
+
+test('save: всё или ничего — чужой отдел у заведующего отказывает целиком', () => {
+  const db = clinic();
+  assert.throws(() => staffHoursSave(db, { user_ids: [3, 4], days: { mon: { enabled: false } } }, as(2, 'doctor')),
+    (e) => e.status === 403 && /Лаборант Третий/.test(e.message) && !!e.template);
+  assert.equal(db.prepare('SELECT working_hours FROM users WHERE id = 3').get().working_hours, '', 'медсестру не тронули');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM staff_hours_log').get().n, 0, 'журнал пуст');
+  // Свой отдел — можно.
+  staffHoursSave(db, { user_ids: [3], days: { mon: { enabled: false } } }, as(2, 'doctor'));
+  assert.equal(weekOf(db, 3).mon.enabled, false);
+});
+
+test('save: просмотр и регистратура без права — 403, ничего не пишется', () => {
+  const db = clinic();
+  assert.throws(() => staffHoursSave(db, { user_ids: [3], days: { mon: { enabled: false } } }, as(5, 'registrar')), (e) => e.status === 403);
+  setGrants(db, 'registrar', { 'settings.staff_hours': 'view' });
+  assert.throws(() => staffHoursSave(db, { user_ids: [3], days: { mon: { enabled: false } } }, as(5, 'registrar')), (e) => e.status === 403);
+  assert.equal(db.prepare('SELECT working_hours FROM users WHERE id = 3').get().working_hours, '');
+  setGrants(db, 'registrar', { 'settings.staff_hours': 'edit' });
+  staffHoursSave(db, { user_ids: [3, 4], days: { mon: { enabled: false } } }, as(5, 'registrar'));
+  assert.equal(weekOf(db, 4).mon.enabled, false, '«Изменение» — любой отдел');
+});
+
+test('save: филиал — сотрудник главной клиники не правится, и вся пачка с ним', () => {
+  const db = clinic();
+  becomeSecondary(db, { letter: 'C', name: 'Чиланзар' });
+  db.prepare('UPDATE users SET is_local = 0 WHERE id = 3').run();
+  assert.throws(() => staffHoursSave(db, { user_ids: [4, 3], days: { mon: { enabled: false } } }, as(1, 'admin')),
+    (e) => e.status === 403 && /Медсестра Вторая/.test(e.message) && /главной клинике/.test(e.message));
+  assert.equal(db.prepare('SELECT working_hours FROM users WHERE id = 4').get().working_hours, '');
+});
+
+test('save: неверный день — 400 с названием дня; пусто и чужие ключи — 400; нет человека — 404', () => {
+  const db = clinic();
+  assert.throws(() => staffHoursSave(db, { user_ids: [3], days: { fri: { enabled: true, from: '18:00', to: '09:00' } } }, as(1, 'admin')),
+    (e) => e.status === 400 && /^Пт: /.test(e.message));
+  assert.throws(() => staffHoursSave(db, { user_ids: [3], days: {} }, as(1, 'admin')), (e) => e.status === 400);
+  assert.throws(() => staffHoursSave(db, { user_ids: [3], days: { monday: { enabled: false } } }, as(1, 'admin')), (e) => e.status === 400);
+  assert.throws(() => staffHoursSave(db, { user_ids: [], days: { mon: { enabled: false } } }, as(1, 'admin')), (e) => e.status === 400);
+  assert.throws(() => staffHoursSave(db, { user_ids: [3, 999], days: { mon: { enabled: false } } }, as(1, 'admin')), (e) => e.status === 404);
+  assert.equal(db.prepare('SELECT working_hours FROM users WHERE id = 3').get().working_hours, '');
 });

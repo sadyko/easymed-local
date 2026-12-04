@@ -13,6 +13,7 @@ import { getDataDir } from '../services/control/config.js';         // STAFF_EDI
 import { cleanProfileFields, publicProfileOf, specialtyCountOf } from '../services/rpc/doctor-profile.js';   // DOCTOR_PROFILE_V1 — specialtyCountOf
 // CLINIC_API_FIX_V1 — канон специальностей (тот же, что у профиля врача и отчётов).
 import { SPECIALTY_ROWS, specialtyGroupName } from '../../public/js/shared/specialty-list.js';
+import { parseWeek } from '../../public/js/shared/staff-hours-format.js';   // STAFF_HOURS_V1 — working_hours — JSON-объект
 import { BOOKING_DAYS, DEFAULT_BOOKING_DAYS, DOCTOR_PUBLIC_MESSAGES, publicationProblem, withExperience } from '../../public/js/shared/doctor-public.js';   // DOCTOR_PROFILE_V1
 
 export { VALID_ROLES, PRIMARY_ROLES };
@@ -156,7 +157,14 @@ export function parseEmployeeFields(body, db, currentRole, ownerId) {
 
   if (body.working_hours !== undefined) {
     if (typeof body.working_hours !== 'string') return { ok: false, message: 'Часы работы указаны неверно.' };
-    fields.working_hours = body.working_hours.slice(0, 4000);
+    // STAFF_HOURS_V1 — непустая строка обязана быть JSON-объектом недели: мусор
+    // раньше молча ложился в базу, и движок читал его «график не задан». Сами
+    // дни здесь НЕ проверяются: в живых клиниках лежат старые формы (обед частью
+    // вне смены, 'ЧЧ:ММ:СС', перевёрнутые часы), и один такой день не давал бы
+    // сохранить карточку вовсе. Проверку дня делают «Рабочие часы».
+    const wh = body.working_hours.slice(0, 4000);
+    if (wh.trim() && !parseWeek(wh)) return { ok: false, message: 'Часы работы указаны неверно.' };
+    fields.working_hours = wh;
   }
 
   if (body.service_rate_default !== undefined) {
