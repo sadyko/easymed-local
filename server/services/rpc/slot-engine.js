@@ -128,7 +128,15 @@ export function dayWindow(hoursRaw, weekday) {
   // это заполненный распорядок, где этого дня нет.
   if (!WEEKDAY_KEYS.some((k) => k in hours)) return { from: DEFAULT_FROM_MIN, to: DEFAULT_TO_MIN, breaks: [] };
 
-  const entry = hours[WEEKDAY_KEYS[((weekday % 7) + 7) % 7]];
+  return entryWindow(hours[WEEKDAY_KEYS[((weekday % 7) + 7) % 7]]);
+}
+
+/**
+ * Окно ОДНОЙ записи дня графика. STAFF_HOURS_V1 — вынесено из dayWindow без
+ * единой правки: тем же правилом dateWindow (ниже) читает день по дате, и у
+ * сотрудника без исключений и ночных смен окно обязано остаться тем же.
+ */
+function entryWindow(entry) {
   if (!entry || typeof entry !== 'object') return null;   // дня нет в графике = выходной
   if (!dayIsOn(entry)) return null;
 
@@ -197,6 +205,158 @@ export function clampWindow(win, bound) {
   const to = Math.min(win.to, bound.to);
   if (to <= from) return null;
   return { from, to, breaks: (win.breaks || []).filter((b) => b.to > from && b.from < to) };
+}
+
+// ─── STAFF_HOURS_V1 (2026-11-30) — ОКНО ПО ДАТЕ ─────────────────────────────
+//
+// dayWindow отвечает про ДЕНЬ НЕДЕЛИ; dateWindow — про ДАТУ. Две вещи, которых
+// день недели не знает:
+//   • ИСКЛЮЧЕНИЯ (мигр. 301 staff_hours_exceptions): отпуск, больничный,
+//     выходной — смены нет; «Другие часы» — вместо дня графика;
+//   • НОЧНЫЕ СМЕНЫ (overnight в дне графика): 20:00 → 08:00. Вечер принадлежит
+//     своей дате, утро — СЛЕДУЮЩЕЙ, поэтому окно даты D собирается из своей
+//     смены D и «хвоста» смены D−1. Отпуск на D−1 гасит и хвост: смены накануне
+//     не было. Отпуск на D хвост НЕ гасит: утро — конец вчерашней смены.
+//
+// Ответ — та же форма окна {from,to,breaks}, что у dayWindow (части дня и
+// промежутки между ними — «обеды»), поэтому clampWindow, windowSegments и
+// slotStarts не меняются. Плюс absence — вид исключения, если человек в эту
+// дату отсутствует (экран называет колонку, запись отказывает словами).
+//
+// У СОТРУДНИКА БЕЗ ИСКЛЮЧЕНИЙ И НОЧНЫХ СМЕН ОКНО — РОВНО dayWindow: тот же
+// entryWindow, те же обеды и умолчания (тест «= dayWindow, день в день»).
+// Смешанная сборка из кусков включается только там, где есть хвост ночи.
+//
+// Дата — 'YYYY-MM-DD', местная дата клиники; арифметика дат — в UTC над самой
+// строкой, без часового пояса (как и всё в этом файле).
+
+const DAY_MIN = 24 * 60;
+const ABSENCE_KINDS = ['vacation', 'sick', 'day_off'];
+
+/** Ночная ли смена: отметка overnight и конец не позже начала (иначе — обычный день). */
+function shiftBounds(entry) {
+  if (!entry || typeof entry !== 'object' || !dayIsOn(entry)) return null;
+  const f = parseHhmm(entry.from);
+  const t = parseHhmm(entry.to);
+  const from = f == null ? DEFAULT_FROM_MIN : f;
+  const to = t == null ? DEFAULT_TO_MIN : t;
+  // «09:00 → 18:00 следующего дня» (33 часа) проверка дня графика не пропускает
+  // (staff-hours-format.js); если такое всё же лежит — читаем как дневную смену.
+  return { from, to, overnight: !!entry.overnight && to <= from };
+}
+
+function cutOut(list, a, b) {
+  const out = [];
+  for (const [x, y] of list) {
+    if (b <= x || a >= y) { out.push([x, y]); continue; }
+    if (a > x) out.push([x, a]);
+    if (b < y) out.push([b, y]);
+  }
+  return out;
+}
+
+/**
+ * Отрезки смены одного дня графика, в минутах: own — в свою дату, carry — утро
+ * следующей даты (только у ночной смены). Обед вырезается из того куска, где
+ * лежит. «Сутки» (from === to с overnight): own [from, 24:00), carry [00:00, from).
+ *
+ * @returns {{own:number[][], carry:number[][]}}
+ */
+export function shiftSegments(entry) {
+  const b = shiftBounds(entry);
+  if (!b) return { own: [], carry: [] };
+  let own;
+  let carry = [];
+  if (b.overnight) { own = [[b.from, DAY_MIN]]; carry = [[0, b.to]]; }
+  else if (b.to > b.from) own = [[b.from, b.to]];
+  else return { own: [], carry: [] };   // «18:00–09:00» без отметки ночи — опечатка, как у dayWindow
+  if (entry.lunchEnabled) {
+    const lf = parseHhmm(entry.lunchFrom);
+    const lt = parseHhmm(entry.lunchTo);
+    if (lf != null && lt != null && lt > lf) { own = cutOut(own, lf, lt); carry = cutOut(carry, lf, lt); }
+  }
+  return { own: own.filter(([x, y]) => y > x), carry: carry.filter(([x, y]) => y > x) };
+}
+
+/** Окно смены в свою дату: обычный день — entryWindow (как dayWindow), ночь — вечерний кусок. */
+function ownWindow(entry) {
+  const b = shiftBounds(entry);
+  if (!b) return null;
+  if (!b.overnight) return entryWindow(entry);
+  return windowOfParts(shiftSegments(entry).own);
+}
+
+/** Отсортированные куски [from,to] → окно {from,to,breaks}; пусто → null. */
+function windowOfParts(parts) {
+  const list = parts.filter(([x, y]) => y > x).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (!list.length) return null;
+  const breaks = [];
+  let cursor = list[0][1];
+  for (const [x, y] of list.slice(1)) {
+    if (x > cursor) breaks.push({ from: cursor, to: x });
+    cursor = Math.max(cursor, y);
+  }
+  return { from: list[0][0], to: cursor, breaks };
+}
+
+function ymdUtc(ymd) {
+  return Date.UTC(Number(ymd.slice(0, 4)), Number(ymd.slice(5, 7)) - 1, Number(ymd.slice(8, 10)));
+}
+function ymdShift(ymd, days) {
+  const ms = ymdUtc(ymd);
+  if (Number.isNaN(ms)) return ymd;
+  return new Date(ms + days * 86400000).toISOString().slice(0, 10);
+}
+
+/**
+ * Запись дня на дату: { entry, absence }. entry null — своей смены нет.
+ * Порядок: отсутствие (отпуск, больничный, выходной) → «Другие часы» (последнее
+ * заведённое) → день недельного графика (пустой график — 09:00–18:00).
+ */
+function entryOn(hoursRaw, exceptions, ymd) {
+  const act = (exceptions || []).filter((x) => x && !x.cancelled_at && x.date_from <= ymd && ymd <= x.date_to);
+  const absent = ABSENCE_KINDS.find((k) => act.some((x) => x.kind === k));
+  if (absent) return { entry: null, absence: absent };
+  const other = act.filter((x) => x.kind === 'hours')
+    .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')) || (Number(b.id) || 0) - (Number(a.id) || 0))[0];
+  if (other) return { entry: parseWorkingHours(other.hours), absence: null };
+  const hours = parseWorkingHours(hoursRaw);
+  // EMPTY_HOURS_DEFAULT_V1 — график не задан (пусто или '{}'): 09:00–18:00, как dayWindow.
+  if (!hours || !WEEKDAY_KEYS.some((k) => k in hours)) {
+    return { entry: { from: formatHhmm(DEFAULT_FROM_MIN), to: formatHhmm(DEFAULT_TO_MIN) }, absence: null };
+  }
+  const ms = ymdUtc(ymd);
+  if (Number.isNaN(ms)) return { entry: null, absence: null };
+  return { entry: hours[WEEKDAY_KEYS[new Date(ms).getUTCDay()]] || null, absence: null };
+}
+
+/**
+ * Рабочее окно сотрудника на ДАТУ.
+ *
+ * @param {object} o
+ * @param {string|object|null} o.hours      колонка users.working_hours
+ * @param {object[]} [o.exceptions]         строки staff_hours_exceptions (kind, date_from, date_to,
+ *                                          hours, cancelled_at, created_at) — достаточно задевающих D−1…D
+ * @param {string} o.dayIso                 'YYYY-MM-DD', местная дата клиники
+ * @returns {{from:number,to:number,breaks:{from:number,to:number}[],absence:string|null}|null}
+ *          null — в эту дату не принимает. Отсутствие без утреннего хвоста — окно нулевой
+ *          длины {from:0,to:0,breaks:[],absence}: absence надо прочесть, отрезков в нём нет.
+ */
+export function dateWindow({ hours, exceptions = [], dayIso }) {
+  const ymd = String(dayIso == null ? '' : dayIso).slice(0, 10);
+  const today = entryOn(hours, exceptions, ymd);
+  const yesterday = entryOn(hours, exceptions, ymdShift(ymd, -1));
+  const carry = yesterday.entry ? shiftSegments(yesterday.entry).carry : [];
+  const absence = today.absence;
+  if (!carry.length) {
+    const own = today.entry ? ownWindow(today.entry) : null;
+    if (own) return { ...own, absence };
+    return absence ? { from: 0, to: 0, breaks: [], absence } : null;
+  }
+  const own = today.entry ? shiftSegments(today.entry).own : [];
+  const win = windowOfParts([...own, ...carry]);
+  if (!win) return absence ? { from: 0, to: 0, breaks: [], absence } : null;
+  return { ...win, absence };
 }
 
 // SLOT_PACK_V1 — «окно минус обеды» и «пересекаются ли» переехали в общий
