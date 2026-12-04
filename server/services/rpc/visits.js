@@ -11,8 +11,8 @@ import { canNameVisitSource } from '../domain/line-referral.js';   // REFERRAL_L
 // обработчиков, что и у календаря. Своей арифметики расписания здесь нет ни
 // строки: calendar_slots — единственный источник занятости на весь продукт,
 // calendar_book — единственный, кто ставит визиту время и врача.
-import { calendarSlots, calendarBook, isSameBooking, extendBookingForJoin } from './calendar.js';   // CRM_JOIN_NOT_MOVE_V1 — одно правило присоединения
-import { DEFAULT_DURATION_MIN, serviceDurationMinutes, formatHhmm } from './slot-engine.js';
+import { calendarSlots, calendarBook, isSameBooking, extendBookingForJoin, absenceRefusal } from './calendar.js';   // CRM_JOIN_NOT_MOVE_V1 — одно правило присоединения · STAFF_HOURS_V1 — один отказ «врач отсутствует»
+import { DEFAULT_DURATION_MIN, BUSY_STATUSES, serviceDurationMinutes, formatHhmm } from './slot-engine.js';
 // BILLING_AUDIT_FIX_V1 (A1) — день визита считается в МЕСТНОМ времени клиники.
 import { localDate } from '../domain/day.js';
 // CRM_CALENDAR_MIRROR_V1 · CRM_ONE_WAY_V1 — строки заявки садятся в визит в шаге связи
@@ -90,6 +90,21 @@ function wholeMinuteIso(iso) {
   return new Date(t).toISOString();
 }
 const hhmmToMin = (s) => { const [h, m] = String(s || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+
+/**
+ * STAFF_HOURS_V1 (ревью шагов 1–10) — ВИЗИТ К ВРАЧУ НА ВРЕМЯ, А ВРАЧ ОТСУТСТВУЕТ. Тот же отказ
+ * doctor_absent, что у calendar_book (calendar.js absenceRefusal — слова одни на все двери).
+ * Визит «на дату» (местная полночь, LAB_NO_DOCTOR_V1) и визит, уже не держащий время
+ * (не BUSY_STATUSES), времени врача не берут — им отказа нет. Бросает внутри транзакции:
+ * вставка или назначение врача откатываются вместе с ней.
+ */
+function assertDoctorPresent(db, doctorId, visit) {
+  if (!doctorId || !visit || !BUSY_STATUSES.includes(visit.status)) return;
+  const startMs = Date.parse(visit.visit_date);
+  if (!Number.isFinite(startMs) || (minutesOfLocal(startMs) === 0 && startMs % 60000 === 0)) return;
+  const refusal = absenceRefusal(db, { doctorId, startMs, durationMin: Number(visit.duration_minutes) || DEFAULT_DURATION_MIN });
+  if (refusal) throw refusal;
+}
 
 /**
  * ЗАНЯТО ЛИ ВЫБРАННОЕ ВРЕМЯ. Спрашивается у calendar_slots — единственной
@@ -374,7 +389,9 @@ export async function ensureVisit(db, args, user, internal = {}) {
     const existing = dayVisitOf(db, patientId, day);   // DUP_STOP_V1
     if (existing) {
       // Backfill a doctor onto a doctor-less day visit (first assigned wins).
+      // STAFF_HOURS_V1 — врач, который в это время отсутствует, не назначается (отказ doctor_absent).
       if (doctorId && existing.doctor_id == null) {
+        assertDoctorPresent(db, doctorId, existing);
         db.prepare('UPDATE visits SET doctor_id = ? WHERE id = ?').run(doctorId, existing.id);
         existing.doctor_id = doctorId;
       }
@@ -389,6 +406,10 @@ export async function ensureVisit(db, args, user, internal = {}) {
       VALUES (?, ?, ?, ?, ?, 'scheduled', ?, ?, ?)
     `).run(patientId, doctorId, branchId, whenIso, visitType, sourceId, notes, user.id);
     const fresh = db.prepare('SELECT * FROM visits WHERE id = ?').get(info.lastInsertRowid);
+    // STAFF_HOURS_V1 — визит к врачу на время без book (живая очередь, «пришёл сейчас» на стойке):
+    // врач отсутствует — отказ, вставка откатывается. С book время ставит calendar_book (fresh ниже).
+    // Голая дата 'YYYY-MM-DD' — визит дня без времени: ему отказа нет.
+    if (!book && rawDate.length > 10) assertDoctorPresent(db, doctorId, fresh);
     return { visit: fresh, created: true };
   });
 
@@ -489,7 +510,7 @@ export async function ensureVisit(db, args, user, internal = {}) {
         duration_minutes: bookDur || undefined,
         emergency: book.emergency || undefined,
         emergency_reason: book.reason || undefined,
-      }, user, { excludeHoldId });   // PUBLIC_API_V1
+      }, user, { excludeHoldId, fresh: out.created });   // PUBLIC_API_V1 · STAFF_HOURS_V1 — свежий визит — новая запись (отпуск отказывает)
       out.visit = bk.visit;
       out.emergency = !!bk.emergency;
       if (bk.cross_branch) out.cross_branch = bk.cross_branch;

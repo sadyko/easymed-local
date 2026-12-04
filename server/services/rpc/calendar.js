@@ -456,6 +456,10 @@ export function assertLineTimeFree(db, { visit, doctorId, scheduledAt, serviceId
   const startMs = Date.parse(scheduledAt);
   if (!Number.isFinite(startMs) || isDateOnly(startMs)) return;
   const durationMin = resolveDuration(db, { serviceId, consultationTypeId });
+  // STAFF_HOURS_V1 (ревью) — врач строки в отпуске / на больничном / выходной: тот же отказ, что
+  // у calendar_book, и в том же порядке (отсутствие раньше занятости).
+  const absent = absenceRefusal(db, { doctorId, startMs, durationMin });
+  if (absent) throw absent;
   const busy = loadBusy(db, {
     doctorId, roomId: null, fromMs: startMs, toMs: startMs + durationMin * 60000,
     excludeVisitId: visit ? Number(visit.id) : null,
@@ -654,14 +658,25 @@ const ddmmyyyy = (ymd) => String(ymd).slice(0, 10).split('-').reverse().join('.'
  * помещается в окно — значит это утро вчерашней ночной смены, и отказа нет.
  * Отказ называет вид и даты исключения: регистратура говорит человеку у стойки
  * «врач в отпуске до 10.12», а не «время недоступно».
+ *
+ * ОДИН ОТКАЗ НА ВСЕ ДВЕРИ (ревью шагов 1–10): calendar_book, ensure_visit (визит
+ * с врачом и временем — живая очередь, стойка; первый врач на визит дня без
+ * врача) и booking_lines_add (строка к врачу со временем) зовут эту функцию и
+ * говорят одними словами. Уже стоящую запись (подтвердил, пришёл, отмена) не
+ * трогает никто из них — решение владельца №3.
+ *
+ * @param {{doctorId:number, startMs:number, durationMin?:number}} o
+ * @returns {RpcError|null} 409 doctor_absent — бросить; null — врач на месте
  */
-function absenceRefusal(db, { doctorId, dayIso, startMs, durationMin }) {
+export function absenceRefusal(db, { doctorId, startMs, durationMin = DEFAULT_DURATION_MIN }) {
+  if (!doctorId || !Number.isFinite(startMs)) return null;
   const doctor = db.prepare('SELECT id, full_name, working_hours, branch_id FROM users WHERE id = ?').get(doctorId);
   if (!doctor) return null;
+  const dayIso = localDayIso(startMs);
   const { win, absence } = resourceDay(db, { doctor, room: null, dayIso });
   if (!absence) return null;
   const s = (startMs - localMidnight(dayIso).getTime()) / 60000;
-  const e = s + durationMin;
+  const e = s + Math.max(1, Number(durationMin) || DEFAULT_DURATION_MIN);
   if (windowSegments(win).some((seg) => seg.from <= s && e <= seg.to)) return null;
   const exc = staffExceptions(db, doctor.id, localMidnight(dayIso))
     .filter((x) => x.kind === absence && x.date_from <= dayIso && dayIso <= x.date_to)[0];
@@ -1705,14 +1720,18 @@ export async function calendarBook(db, args, user, deps = {}) {
   // регистратуре переносить (решение владельца №3, 2026-11-30), и отметить
   // пришедшего пациента она обязана мочь. Общего запрета «вне графика» здесь нет
   // и не появилось — только отсутствие.
+  // Визит, заведённый этим же вызовом ensure_visit (deps.fresh), — новая запись, даже если
+  // врач, время и 30 минут по умолчанию у него уже совпали с запрошенными (ревью шагов 1–10:
+  // так CRM «Сохранить и записать» и мастер визита записывали на отпуск).
   if (doctorId && BUSY_STATUSES.includes(status)) {
     const takesNewTime = !existing
+      || deps.fresh === true
       || Number(existing.doctor_id) !== Number(doctorId)
       || Date.parse(existing.visit_date) !== startMs
       || Math.max(5, Number(existing.duration_minutes) || DEFAULT_DURATION_MIN) !== durationMin
       || !BUSY_STATUSES.includes(existing.status);
     if (takesNewTime) {
-      const refusal = absenceRefusal(db, { doctorId, dayIso, startMs, durationMin });
+      const refusal = absenceRefusal(db, { doctorId, startMs, durationMin });
       if (refusal) throw refusal;
     }
   }

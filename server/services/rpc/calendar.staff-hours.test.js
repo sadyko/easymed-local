@@ -148,3 +148,99 @@ test('«Другие часы» на дату заменяют график в �
     assert.deepEqual(slots.json.data.slots.map((s) => s.start), ['12:00', '12:30']);
   } finally { t.close(); }
 });
+
+// ─── ревью шагов 1–10: запись к отсутствующему врачу в обход calendar_book ─────────
+const vacation = (db, uid, user, from, to = from) =>
+  db.prepare("INSERT INTO staff_hours_exceptions (uid, user_id, kind, date_from, date_to) VALUES (?, ?, 'vacation', ?, ?)").run(uid, user, from, to);
+const ABSENT_TEMPLATE = 'Врач {doctor} в отпуске ({dates}) — выберите другой день или другого врача.';
+
+test('ensure_visit с book (CRM «Сохранить и записать», мастер визита): отпуск — тот же отказ doctor_absent, визита не остаётся', async () => {
+  const t = await startCrmApp((db) => {
+    db.prepare('UPDATE users SET working_hours = ? WHERE id = 10').run(allWeek);
+    vacation(db, 'v1', 10, D);
+  });
+  try {
+    // CRM: date = начало записи, doctor_id = врач записи, 30 минут — как у визита по умолчанию
+    const crm = await t.rpc('ensure_visit', 'cc', { patient_id: 77, date: at(D, 10), doctor_id: 10,
+      book: { doctor_id: 10, service_id: 30, start: at(D, 10), duration_minutes: 30 } });
+    assert.equal(crm.status, 409, crm.text);
+    assert.equal(crm.json.error.code, 'doctor_absent');
+    assert.equal(crm.json.error.template, ABSENT_TEMPLATE);
+    // мастер визита: без duration_minutes (услуга 30 минут)
+    const wiz = await t.rpc('ensure_visit', 'reg', { patient_id: 77, date: at(D, 10), doctor_id: 10,
+      book: { doctor_id: 10, service_id: 30, start: at(D, 10) } });
+    assert.equal(wiz.status, 409, wiz.text);
+    assert.equal(wiz.json.error.code, 'doctor_absent');
+    assert.equal(t.db.prepare('SELECT COUNT(*) n FROM visits').get().n, 0, 'свежий визит откатан');
+  } finally { t.close(); }
+});
+
+test('ensure_visit без book: врач и время (живая очередь, стойка) — отказ; «на дату» и визит дня с врачом — как раньше', async () => {
+  const t = await startCrmApp((db) => {
+    db.prepare('UPDATE users SET working_hours = ? WHERE id = 10').run(allWeek);
+    vacation(db, 'v1', 10, D);
+    db.prepare("INSERT INTO patients (id, full_name, phone) VALUES (78, 'Пациент Второй', '+998 90 000 00 01')").run();
+  });
+  try {
+    const timed = await t.rpc('ensure_visit', 'reg', { patient_id: 77, date: at(D, 10), doctor_id: 10 });
+    assert.equal(timed.status, 409, timed.text);
+    assert.equal(timed.json.error.code, 'doctor_absent');
+    assert.equal(timed.json.error.template, ABSENT_TEMPLATE);
+    assert.equal(t.db.prepare('SELECT COUNT(*) n FROM visits').get().n, 0, 'визит не заведён');
+    // «на дату» (местная полночь) — времени врача не держит
+    const dated = await t.rpc('ensure_visit', 'reg', { patient_id: 78, date: at(D, 0), doctor_id: 10 });
+    assert.equal(dated.status, 200, dated.text);
+  } finally { t.close(); }
+});
+
+test('ensure_visit: врач на визит дня без врача (первый назначенный) — отпуск отказывает, визит остаётся без врача', async () => {
+  const t = await startCrmApp((db) => {
+    db.prepare('UPDATE users SET working_hours = ? WHERE id = 10').run(allWeek);
+  });
+  try {
+    const bare = await t.rpc('ensure_visit', 'reg', { patient_id: 77, date: at(D, 10) });
+    assert.equal(bare.status, 200, bare.text);
+    const visitId = bare.json.data.visit.id;
+    vacation(t.db, 'v1', 10, D);
+    const fill = await t.rpc('ensure_visit', 'reg', { patient_id: 77, date: at(D, 10), doctor_id: 10 });
+    assert.equal(fill.status, 409, fill.text);
+    assert.equal(fill.json.error.code, 'doctor_absent');
+    assert.equal(t.db.prepare('SELECT doctor_id FROM visits WHERE id = ?').get(visitId).doctor_id, null);
+  } finally { t.close(); }
+});
+
+test('отпуск после записи: визит дня с этим врачом ensure_visit отдаёт как есть (решение владельца №3)', async () => {
+  const t = await startCrmApp((db) => {
+    db.prepare('UPDATE users SET working_hours = ? WHERE id = 10').run(allWeek);
+  });
+  try {
+    const book = await t.rpc('calendar_book', 'reg', { doctor_id: 10, patient_id: 77, service_id: 30, start: at(D, 10) });
+    assert.equal(book.status, 200, book.text);
+    vacation(t.db, 'v1', 10, D);
+    const again = await t.rpc('ensure_visit', 'reg', { patient_id: 77, date: at(D, 10), doctor_id: 10 });
+    assert.equal(again.status, 200, again.text);
+    assert.equal(again.json.data.created, false);
+    assert.equal(again.json.data.visit.id, book.json.data.visit.id);
+  } finally { t.close(); }
+});
+
+test('booking_lines_add со временем к врачу в отпуске — тот же отказ doctor_absent, строки нет', async () => {
+  const t = await startCrmApp((db) => {
+    db.prepare('UPDATE users SET working_hours = ? WHERE id = 10').run(allWeek);
+    db.prepare("INSERT INTO users (id, username, password_hash, full_name, role, is_doctor, working_hours) VALUES (11, 'doc2', 'x', 'Петров', 'doctor', 1, ?)").run(allWeek);
+    db.prepare("INSERT INTO services (id, name, price, type, requires_doctor, duration_minutes) VALUES (31,'УЗИ',100000,'consultation',1,30)").run();
+    vacation(db, 'v2', 11, D);
+  });
+  try {
+    const b = await t.rpc('calendar_book', 'reg', { doctor_id: 10, patient_id: 77, service_id: 30, start: at(D, 10) });
+    assert.equal(b.status, 200, b.text);
+    const r = await t.rpc('booking_lines_add', 'reg', { visit_id: b.json.data.visit.id, lines: [{ service_id: 31, doctor_id: 11, scheduled_at: at(D, 11) }] });
+    assert.equal(r.status, 409, r.text);
+    assert.equal(r.json.error.code, 'doctor_absent');
+    assert.equal(r.json.error.template, ABSENT_TEMPLATE);
+    assert.equal(t.db.prepare('SELECT COUNT(*) n FROM visit_services WHERE doctor_id = 11').get().n, 0);
+    // строка «на дату» времени врача не держит — проходит
+    const dated = await t.rpc('booking_lines_add', 'reg', { visit_id: b.json.data.visit.id, lines: [{ service_id: 31, doctor_id: 11, scheduled_at: at(D, 0) }] });
+    assert.equal(dated.status, 200, dated.text);
+  } finally { t.close(); }
+});

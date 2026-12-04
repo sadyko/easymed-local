@@ -118,6 +118,24 @@ test('отказ двери записи (экстренная запись по
   assert.equal(one(s.db, 'SELECT COUNT(*) AS n FROM slot_holds WHERE api_request_id = ? AND released_at IS NULL', id).n, 1, 'удержание заявки на месте');
 });
 
+test('STAFF_HOURS_V1: врачу поставили отпуск, пока заявка ждала — подтверждение отказывает doctor_absent (409), заявка снова ждёт, визита нет, удержание на месте', async () => {
+  const s = bookingSeed();
+  const id = await pending(s);
+  patient(s);
+  s.db.prepare("INSERT INTO staff_hours_exceptions (uid, user_id, kind, date_from, date_to) VALUES ('vac-7', 7, 'vacation', '2030-03-12', '2030-03-12')").run();
+  const cardId = one(s.db, 'SELECT crm_request_id AS c FROM api_requests WHERE id = ?', id).c;
+  const cardBefore = { ...one(s.db, 'SELECT patient_id, status FROM crm_requests WHERE id = ?', cardId) };
+  const e = await refusal(confirmBooking(s.db, { id, patientId: 1 }, s.reg, { now: NOW, kekPath: s.kekPath }));
+  assert.equal(e.code, 'doctor_absent');
+  assert.equal(e.status, 409);
+  assert.equal(e.template, 'Врач {doctor} в отпуске ({dates}) — выберите другой день или другого врача.');
+  assert.deepEqual({ ...one(s.db, 'SELECT status, patient_id, visit_id FROM api_requests WHERE id = ?', id) }, { status: 'pending', patient_id: null, visit_id: null });
+  assert.deepEqual({ ...one(s.db, 'SELECT patient_id, status FROM crm_requests WHERE id = ?', cardId) }, cardBefore, 'карточка — как до подтверждения');
+  assert.equal(one(s.db, 'SELECT COUNT(*) AS n FROM visits').n, 0);
+  assert.equal(one(s.db, 'SELECT COUNT(*) AS n FROM slot_holds WHERE api_request_id = ? AND released_at IS NULL', id).n, 1, 'удержание заявки на месте');
+  assert.equal(one(s.db, "SELECT COUNT(*) AS n FROM api_outbox WHERE event = 'booking.confirmed'").n, 0);
+});
+
 test('семья на одном номере: карточку по номеру связали с мамой — регистратор выбирает ребёнка, визит и консультация — у ребёнка', async () => {
   const s = bookingSeed();
   const id = await pending(s, { name: 'Абдурахмонова Мадина', comment: 'Записываю дочь' });
