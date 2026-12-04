@@ -710,7 +710,10 @@ export function doctorDayWindows(db, { doctorId, dayIso, durationMin = PUBLIC_SL
   if (!doctor) return out;
   const win = resourceWindow(db, { doctor, room: null, dayIso });
   if (!win) return out;
-  out.window = { from: formatHhmm(win.from), to: formatHhmm(win.to) };
+  // STAFF_HOURS_V1 (ревью) — та же форма, что у calendar_slots / calendar_windows (windowView): конец
+  // ночной смены в свою дату — '24:00', а не '00:00'; промежутки (обед, разрыв между утром
+  // вчерашней смены и вечером своей) — breaks. Партнёрам (/slots, превью) уходят только from и to.
+  out.window = windowView(win);
   const segments = windowSegments(win);
   const clampMin = (ms) => Math.max(0, Math.min(24 * 60, Math.round((ms - dayStartMs) / 60000)));
   const busy = loadBusy(db, { doctorId, roomId: null, fromMs: dayStartMs, toMs: dayEndMs, excludeVisitId: null })
@@ -1208,7 +1211,7 @@ export function calendarSlots(db, args, user, internal = {}) {
     ...(absence ? { absence } : {}),
     slots: starts.map((t) => ({
       start: formatHhmm(t),
-      end: formatHhmm(t + durationMin),
+      end: hhmmEnd(t + durationMin),   // STAFF_HOURS_V1 (ревью) — слот до конца суток кончается в '24:00'
       start_iso: new Date(dayStartMs + t * 60000).toISOString(),
     })),
     busy: busy.map((b) => ({

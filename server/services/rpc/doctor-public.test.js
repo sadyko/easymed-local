@@ -46,7 +46,7 @@ test('день врача сеткой по 15 минут: график и за�
     .run(new Date(MON.getFullYear(), MON.getMonth(), MON.getDate(), 9, 15).toISOString());
   const day = doctorDayWindows(db, { doctorId: 7, dayIso: iso(MON) });
   assert.equal(day.weekday, 'mon');
-  assert.deepEqual(day.window, { from: '09:00', to: '10:00' });
+  assert.deepEqual(day.window, { from: '09:00', to: '10:00', breaks: [] });
   assert.deepEqual(day.windows, [{ start: '09:00', free: true }, { start: '09:15', free: false }, { start: '09:30', free: true }, { start: '09:45', free: true }]);
   const long = doctorDayWindows(db, { doctorId: 7, dayIso: iso(MON), durationMin: 30 });
   assert.deepEqual(long.windows.map((w) => w.free), [false, false, true, false], '09:00 — второе окно занято; 09:45 — выходит за конец дня');

@@ -244,3 +244,18 @@ test('booking_lines_add со временем к врачу в отпуске �
     assert.equal(dated.status, 200, dated.text);
   } finally { t.close(); }
 });
+
+test('ночная смена: конец дня — «24:00» и в окнах партнёров (doctorDayWindows), и у последнего слота; обед ночи — в breaks', async () => {
+  const { doctorDayWindows } = await import('./calendar.js');
+  const night = JSON.stringify({ [weekdayKey(PREV)]: { enabled: true, from: '20:00', to: '08:00', overnight: true },
+    [weekdayKey(D)]: { enabled: true, from: '20:00', to: '08:00', overnight: true } });
+  const t = await startCrmApp((db) => { db.prepare('UPDATE users SET working_hours = ? WHERE id = 10').run(night); });
+  try {
+    assert.deepEqual(doctorDayWindows(t.db, { doctorId: 10, dayIso: PREV }).window, { from: '20:00', to: '24:00', breaks: [] });
+    assert.deepEqual(doctorDayWindows(t.db, { doctorId: 10, dayIso: D }).window,
+      { from: '00:00', to: '24:00', breaks: [{ from: '08:00', to: '20:00' }] }, 'утро вчерашней смены и вечер своей — с промежутком');
+    const s = await t.rpc('calendar_slots', 'reg', { doctor_id: 10, date: PREV, service_id: 30 });
+    assert.equal(s.status, 200, s.text);
+    assert.deepEqual(s.json.data.slots.at(-1), { start: '23:30', end: '24:00', start_iso: new Date(at(PREV, 23, 30)).toISOString() });
+  } finally { t.close(); }
+});
