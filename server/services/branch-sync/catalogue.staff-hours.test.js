@@ -9,7 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../../db/connection.js';
 import { migrate } from '../../db/migrate.js';
-import { exportCatalogue, commitCatalogue, SEALED_ONLY_TABLES, withoutSealedTables } from './catalogue.js';
+import { exportCatalogue, applyCatalogue, commitCatalogue, SEALED_ONLY_TABLES, withoutSealedTables } from './catalogue.js';
 import { becomeSecondary } from './identity.js';
 import { staffHoursExceptionAdd, staffHoursExceptionCancel } from '../rpc/staff-hours.js';
 import { calendarWindows } from '../rpc/calendar.js';
@@ -83,6 +83,87 @@ test('филиал исключений наверх не отдаёт; свои
   commitCatalogue(b, exportCatalogue(m));
   assert.equal(rowsOf(b).length, 2);
   assert.ok(rowsOf(b).some((r) => r.uid === own.uid && r.cancelled_at === null), 'своё исключение филиала на месте');
+  m.close(); b.close();
+});
+
+// Ревью безопасности (находки 1–2): исключение человека главной клиники, которого в
+// выгрузке главной нет, — отменяется приёмом. Иначе оно оставалось в силе навсегда:
+// править людей главной в филиале нельзя (is_local = 0), а главная о нём не знает.
+const localAdmin = (b) => ({ id: b.prepare("SELECT id FROM users WHERE username = 'local1'").get().id, role: 'admin', extra_roles: [] });
+const excOf = (b, id) => b.prepare('SELECT * FROM staff_hours_exceptions WHERE id = ?').get(id);
+const windowOf = (b, docId, day) => calendarWindows(b, { doctor_ids: [docId], date: day, days: 1 }, ADMIN).windows['doctor:' + docId][day];
+
+test('ревью 1: своё исключение филиала у человека, которого затем усыновила главная, — отменяется приёмом', () => {
+  const m = main();
+  const b = branch();
+  // Филиал до связывания завёл своего «doc1» — тот же логин, что у врача главной.
+  b.prepare("INSERT INTO users (username, password_hash, full_name, role, is_doctor) VALUES ('doc1', 'x', 'Врач Филиала', 'doctor', 1)").run();
+  const docId = b.prepare("SELECT id FROM users WHERE username = 'doc1'").get().id;
+  const own = staffHoursExceptionAdd(b, { user_id: docId, kind: 'vacation', date_from: '2027-01-10', date_to: '2027-01-20' }, localAdmin(b));
+  // Своё исключение своего (is_local = 1) человека — его приём не трогает.
+  const nurseId = b.prepare("SELECT id FROM users WHERE username = 'local2'").get().id;
+  const nurseExc = staffHoursExceptionAdd(b, { user_id: nurseId, kind: 'day_off', date_from: '2027-01-12', date_to: '2027-01-12' }, localAdmin(b));
+
+  // Холостой прогон тем же кодом видит отмену (dryRun ничего не пишет).
+  const dry = applyCatalogue(b, exportCatalogue(m), { dryRun: true });
+  assert.equal(dry.updated.staff_hours_exceptions, 1, 'холостой прогон называет отмену');
+  assert.equal(excOf(b, own.id).cancelled_at, null, 'холостой прогон не пишет');
+
+  const s = commitCatalogue(b, exportCatalogue(m));
+  assert.equal(b.prepare('SELECT is_local FROM users WHERE id = ?').get(docId).is_local, 0, 'усыновлён главной');
+  assert.equal(s.updated.staff_hours_exceptions, 1, 'отмена посчитана');
+  assert.ok(excOf(b, own.id).cancelled_at, 'исключение, о котором главная не знает, отменено');
+  assert.equal(windowOf(b, docId, '2027-01-12') && windowOf(b, docId, '2027-01-12').absence, undefined, 'календарь филиала снова открыт');
+  assert.equal(excOf(b, nurseExc.id).cancelled_at, null, 'исключение своего человека филиала на месте');
+
+  // Повтор — ничего не меняется; исключение главной на те же даты ложится без пересечения.
+  const again = commitCatalogue(b, exportCatalogue(m));
+  assert.equal((again.updated || {}).staff_hours_exceptions, undefined);
+  staffHoursExceptionAdd(m, { user_id: 2, kind: 'sick', date_from: '2027-01-15', date_to: '2027-01-16' }, ADMIN);
+  commitCatalogue(b, exportCatalogue(m));
+  assert.deepEqual(b.prepare('SELECT kind FROM staff_hours_exceptions WHERE user_id = ? AND cancelled_at IS NULL').all(docId).map((r) => r.kind), ['sick'],
+    'одно действующее исключение — то, что прислала главная');
+  m.close(); b.close();
+});
+
+test('ревью 2: сотрудника удалили в главной — его исключения в филиале отменяются; новый человек с тем же логином их не наследует', () => {
+  const m = main();
+  const b = branch();
+  const sick = staffHoursExceptionAdd(m, { user_id: 2, kind: 'sick', date_from: '2027-04-01', date_to: '2027-04-30' }, ADMIN);
+  commitCatalogue(b, exportCatalogue(m));
+  const docId = b.prepare("SELECT id FROM users WHERE username = 'doc1'").get().id;
+  assert.equal(b.prepare('SELECT cancelled_at FROM staff_hours_exceptions WHERE uid = ?').get(sick.uid).cancelled_at, null);
+
+  m.prepare('DELETE FROM users WHERE id = 2').run();   // удаление сотрудника уносит его исключения (CASCADE)
+  assert.equal(m.prepare('SELECT COUNT(*) AS n FROM staff_hours_exceptions').get().n, 0);
+  commitCatalogue(b, exportCatalogue(m));
+  assert.equal(b.prepare('SELECT is_active FROM users WHERE id = ?').get(docId).is_active, 0, 'в филиале отключён');
+  assert.ok(b.prepare('SELECT cancelled_at FROM staff_hours_exceptions WHERE uid = ?').get(sick.uid).cancelled_at, 'и больничный отменён');
+
+  // Главная заводит логин заново — филиал забирает ту же местную строку.
+  m.prepare("INSERT INTO users (id, username, password_hash, full_name, role, is_doctor, working_hours) VALUES (5, 'doc1', 'x', 'Врач Новый', 'doctor', 1, '')").run();
+  commitCatalogue(b, exportCatalogue(m));
+  assert.equal(b.prepare("SELECT id FROM users WHERE username = 'doc1'").get().id, docId, 'та же местная строка');
+  assert.equal(windowOf(b, docId, '2027-04-10') && windowOf(b, docId, '2027-04-10').absence, undefined, 'новый врач в филиале не «на больничном»');
+  m.close(); b.close();
+});
+
+test('ревью 1–2: без таблицы в выгрузке (старая главная) и без людей (выгрузка филиала) — ничего не отменяется', () => {
+  const m = main();
+  const b = branch();
+  const sick = staffHoursExceptionAdd(m, { user_id: 2, kind: 'sick', date_from: '2027-04-01', date_to: '2027-04-02' }, ADMIN);
+  commitCatalogue(b, exportCatalogue(m));
+  const active = () => b.prepare('SELECT cancelled_at FROM staff_hours_exceptions WHERE uid = ?').get(sick.uid).cancelled_at;
+  const cat = exportCatalogue(m);
+  const noKey = { ...cat }; delete noKey.staff_hours_exceptions;
+  commitCatalogue(b, noKey);
+  assert.equal(active(), null, 'ключа нет — главная старой версии: «не знаю», а не «нет исключений»');
+  commitCatalogue(b, { ...cat, staff_hours_exceptions: 'мусор' });
+  assert.equal(active(), null, 'не список — не трогаем');
+  commitCatalogue(b, { ...cat, users: [], staff_hours_exceptions: [] });
+  assert.equal(active(), null, 'пустой список людей — так отвечает филиал: никого не отключаем и ничего не отменяем');
+  commitCatalogue(b, { ...cat, staff_hours_exceptions: [] });
+  assert.ok(active(), 'главная прислала пустой список — исключение отменено');
   m.close(); b.close();
 });
 

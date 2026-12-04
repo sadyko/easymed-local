@@ -379,6 +379,11 @@ export const TABLES = [
     refs: { user_id: 'users' },
     natural: ['uid'],
     uniqueNatural: true,
+    // Ревью безопасности (1–2) — действующее исключение человека ГЛАВНОЙ (is_local = 0),
+    // которого в этой выгрузке нет, ОТМЕНЯЕТСЯ (см. «исключения, которых у главной нет»
+    // в applyCatalogue): своё исключение филиала у человека, которого потом усыновила
+    // главная, и исключение, удалённое в главной вместе с сотрудником.
+    cancelMissing: { column: 'cancelled_at', owner: 'user_id' },
   },
   {
     // Что каждой роли разрешено видеть и менять. Сами роли — код
@@ -860,6 +865,10 @@ export function applyCatalogue(db, payload, { dryRun = false, passwordSetFor: pa
     claimed.get(row.table_name).add(row.local_id);
   }
   const claimSet = (t) => { if (!claimed.has(t)) claimed.set(t, new Set()); return claimed.get(t); };
+  // Ревью 1–2 (STAFF_HOURS_V1) — свои строки, которые ЭТОТ приём переводит под управление
+  // главной (localFlag → 0). В dryRun метка в базе ещё прежняя, а решать по ней надо так же.
+  const toMain = new Map();
+  const becameMain = (t) => { if (!toMain.has(t)) toMain.set(t, new Set()); return toMain.get(t); };
 
   // Свои id раздаются подряд от этого счётчика только в dryRun: настоящие
   // выдаёт SQLite. Отрицательные — чтобы «выдуманный» id нельзя было спутать с
@@ -1089,6 +1098,7 @@ export function applyCatalogue(db, payload, { dryRun = false, passwordSetFor: pa
         // и при этом не быть названным на экране.
         if (localId != null && spec.localFlag && localRow[spec.localFlag] !== 0) {
           summary.changed += 1;
+          becameMain(spec.name).add(localId);   // ревью 1–2 — холостой прогон знает, кто станет «главным»
           if (!dryRun) {
             db.prepare(`UPDATE "${spec.name}" SET "${spec.localFlag}" = 0 WHERE id = ?`).run(localId);
           }
@@ -1220,6 +1230,51 @@ export function applyCatalogue(db, payload, { dryRun = false, passwordSetFor: pa
         summary.changed += 1;
         if (!dryRun) {
           db.prepare(`UPDATE "${spec.name}" SET "${spec.deactivateMissing}" = 0 WHERE id = ?`).run(row.id);
+        }
+      }
+    }
+
+    // --- исключения, которых у главной нет: ОТМЕНИТЬ (ревью безопасности 1–2) ---
+    //
+    // Исключение графика человека ГЛАВНОЙ (владелец — строка с localFlag = 0 или
+    // усыновлённая этим же приёмом) обязано быть в выгрузке главной. Нет его там —
+    // значит, главная о нём не знает: (1) филиал завёл его своему человеку, а потом
+    // главная этого человека усыновила (тот же логин), или (2) главная удалила
+    // сотрудника, и удаление унесло его исключения (CASCADE). Править людей главной
+    // филиал не вправе (rpc/staff-hours.js canEditPerson) — исключение оставалось в
+    // силе навсегда: врач «в отпуске» только в филиале, второе исключение главной
+    // на те же даты ложилось рядом, а новый человек с тем же логином наследовал
+    // чужой больничный. Отмена — cancelled_at, как отмена из главной: строка остаётся.
+    //
+    // Только когда главная ПРИСЛАЛА таблицу списком (нет ключа — главная старой
+    // версии: «не знаю», а не «нет исключений») и прислала людей (пустой список
+    // людей — так отвечает филиал, см. exportCatalogue; как и отключение выше, по
+    // нему ничего не отменяется). Исключения своих людей филиала (localFlag = 1) не
+    // трогаются вовсе. dryRun считает то же, что запишет настоящий приём.
+    if (spec.cancelMissing && Array.isArray(payload[spec.name])) {
+      const { column, owner } = spec.cancelMissing;
+      const ownerTable = spec.refs[owner];
+      const ownerSpec = TABLES.find((t) => t.name === ownerTable);
+      const ownerRows = payload[ownerTable];
+      if (ownerSpec && ownerSpec.localFlag && Array.isArray(ownerRows) && ownerRows.length) {
+        const seen = new Set();
+        for (const remote of rows) {
+          const id = remote && remote.id !== undefined && remote.id !== null ? mapped.get(`${spec.name}:${remote.id}`) : null;
+          if (id != null) seen.add(id);
+        }
+        const adoptedNow = toMain.get(ownerTable) || new Set();
+        const live = db.prepare(
+          `SELECT x.id, o.id AS owner_id, o."${ownerSpec.localFlag}" AS flag
+             FROM "${spec.name}" x JOIN "${ownerTable}" o ON o.id = x."${owner}"
+            WHERE x."${column}" IS NULL`,
+        ).all();
+        const cancel = db.prepare(`UPDATE "${spec.name}" SET "${column}" = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`);
+        for (const row of live) {
+          if (seen.has(row.id)) continue;
+          if (Number(row.flag) !== 0 && !adoptedNow.has(row.owner_id)) continue;   // человек филиала — его исключения свои
+          summary.updated[spec.name] = (summary.updated[spec.name] || 0) + 1;
+          summary.changed += 1;
+          if (!dryRun) cancel.run(row.id);
         }
       }
     }
