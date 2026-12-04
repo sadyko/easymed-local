@@ -118,3 +118,41 @@ test('сервер: отказ «Пт: …» с шаблоном перевод�
   setLang('ru');
   _resetServerMessages();
 });
+
+// STAFF_HOURS_V1 (шаг 16) — ВСЕ СЛОВА «РАБОЧИХ ЧАСОВ» НА ТРЁХ ЯЗЫКАХ.
+//
+// i18n-coverage.test.mjs ходит только по public/js/admin, а слова дня графика («Выходной»,
+// «Сутки», «Отпуск», «Пн») живут в shared/staff-hours-format.js — их же рисуют экран, карточка
+// сотрудника и шапка колонки календаря записи. Здесь каждый русский литерал модулей «Рабочих
+// часов» — статья словаря ru / uz / en без кириллицы в uz и en; подписи пункта меню
+// заведующего (#my-staff-hours) — на трёх языках.
+test('каждый русский литерал модулей «Рабочих часов» — статья словаря; подпись пункта меню — на трёх языках', async () => {
+  const fs = await import('node:fs');
+  const files = ['../../shared/staff-hours-format.js', '../views/staff-hours.js', '../views/staff-hours-day.js', '../views/staff-hours-logic.js'];
+  const bad = [];
+  let seen = 0;
+  for (const f of files) {
+    const src = fs.readFileSync(new URL(f, import.meta.url), 'utf8')
+      .split(/\r?\n/).filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+    for (const m of src.matchAll(/'((?:[^'\\n]|\.)*)'|"((?:[^"\\n]|\.)*)"/g)) {
+      const s = (m[1] ?? m[2]).replace(/\'/g, "'").replace(/\\"/g, '"');
+      if (!CYR.test(s)) continue;
+      seen++;
+      const e = STRINGS[s] || STRINGS[s.trim()];
+      if (!e || !e.uz || !e.en) { bad.push(f + ': нет статьи: ' + s); continue; }
+      for (const l of ['uz', 'en']) if (CYR.test(e[l])) bad.push(`${f}: кириллица [${l}]: ${s}`);
+    }
+  }
+  assert.ok(seen > 100, 'разбор литералов сломан: ' + seen);
+  for (const s of [...Object.values(F.EXCEPTION_LABELS), F.dayLabel({ enabled: false }), F.dayLabel({ enabled: true, from: '08:00', to: '08:00', overnight: true })]) {
+    const e = STRINGS[s];
+    if (!e || !e.uz || !e.en || CYR.test(e.uz + e.en)) bad.push('подпись дня / исключения: ' + s);
+  }
+  assert.deepEqual(bad, []);
+
+  const { t } = await import('../i18n.js');
+  const label = {};
+  for (const l of ['ru', 'uz', 'en']) { setLang(l); label[l] = t('sidebar.nav.my-staff-hours', null); }
+  setLang('ru');
+  assert.deepEqual(label, { ru: 'Рабочие часы', uz: 'Ish soatlari', en: 'Working hours' });
+});
