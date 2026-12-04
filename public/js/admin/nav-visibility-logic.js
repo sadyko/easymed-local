@@ -30,7 +30,8 @@ export const NAV_IDS = Object.freeze([
     // они прячутся вместе с 'commerce' (PARENT_OF оболочки).
     // REFERRALS_TO_COMMERCE_V1 — 'referrals' тоже ушёл на витрину.
     'crm', 'cashier-shifts', 'cashier-head', 'inventory', 'my-stock', 'my-department',
-    'settings', 'commerce',
+    // STAFF_HOURS_V1 — «Рабочие часы» заведующего без «Настроек» стоят сразу за «Настройками».
+    'settings', 'my-staff-hours', 'commerce',
     'dashboard', 'reports-hub',
 ]);
 /** Что можно скрыть: пункты меню, кроме «Настроек». */

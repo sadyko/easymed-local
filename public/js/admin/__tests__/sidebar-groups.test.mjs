@@ -57,7 +57,9 @@ const OWNER_ORDER = [
     ['CRM',        true,  ['crm']],
     ['Operations', true,  ['cashier-shifts', 'cashier-head']],
     ['Procurement', true, ['inventory', 'my-stock', 'my-department']],
-    ['Settings',   true,  ['settings']],
+    // STAFF_HOURS_V1 — «Рабочие часы» заведующего без «Настроек»: у того, кому «Настройки»
+    // открыты, этого пункта нет (permissions.js isModuleAllowed), и группа для него — та же.
+    ['Settings',   true,  ['settings', 'my-staff-hours']],
     // COMMERCE_DEPT_V1 (2026-11-21) — «Коммерческие инструменты» своим разделом «Коммерция».
     ['Commerce',   true,  ['commerce']],
     // NAV_DASHBOARD_TOP_V1 (2026-10-31) — «Дашборд» поднят над группами.

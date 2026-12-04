@@ -314,6 +314,12 @@ const NAV = [
     // одинаково; бейдж обновления остаётся на пункте.
     { section: 'Settings', fold: true },
     { id: 'settings', label: 'Settings', icon: 'Settings', badgeKind: 'alert' },   // SETTINGS_HUB_V1 + UPDATE_BADGE_V1
+    // STAFF_HOURS_V1 — «Рабочие часы» заведующего отделом, которому «Настройки» закрыты:
+    // экран — плитка «Настроек», и без этого пункта дороги к нему у него нет. Виден, только
+    // когда экран открыт, а «Настройки» — нет (permissions.js isModuleAllowed), то есть у
+    // администратора и у роли с «Настройками» второго пункта нет. Адрес пересылает на
+    // #staff-hours (redirectFor); домашним экраном не бывает (PERSONAL_VIEWS).
+    { id: 'my-staff-hours', label: 'Рабочие часы', icon: 'Clock' },
     // COMMERCE_NAV_V1 (2026-10-30, владелец: «under the setting block on the left
     // side bar in main block build commercial instrument section»). SMS_PUSH_V1 —
     // плитки настроек остались в «Настройках»; здесь — Push-уведомление по Telegram и SMS.
@@ -380,6 +386,7 @@ const CRUMBS = {
     'stock-log':   ['Clinical', 'Procurement', 'Журнал движений'],   // STOCK_LOG_V1
     'my-stock':    ['Clinical', 'Мои запасы'],   // MY_STOCK_V1
     'my-department': ['Clinical', 'Мой отдел'],   // MY_STOCK_V1
+    'my-staff-hours': ['Insights', 'Рабочие часы'],   // STAFF_HOURS_V1 — пересылка на #staff-hours
     'patient-documents': ['Clinical', 'Documents'],   // PATIENT_DOCUMENTS_V1
     procedures:    ['Clinical', 'Procedures'],
     admissions:    ['Clinical', 'Inpatient ward'],   // ADMISSION_ORDER_V1
@@ -614,8 +621,10 @@ const LEGACY_ROUTES = {
 // отрисовка: закрытый адрес не пересылается, а получает свою панель «Нет
 // доступа», как любой закрытый маршрут.
 function redirectFor(view, payload) {
-    if (view !== 'my-department' && view !== 'mar-sheet' && view !== 'procurement') return null;
+    if (view !== 'my-department' && view !== 'mar-sheet' && view !== 'procurement' && view !== 'my-staff-hours') return null;
     if (!isRouteAllowed(view)) return null;
+    // STAFF_HOURS_V1 — пункт меню заведующего без «Настроек» ведёт на сам экран «Рабочие часы».
+    if (view === 'my-staff-hours') return { view: 'staff-hours', payload: undefined };
     // MY_STOCK_V1 — «Мой отдел» это карточка отдела, открытая на СВОЁМ отделе.
     if (view === 'my-department') {
         const dep = ownDepartmentId();
@@ -1517,6 +1526,9 @@ async function renderViewInner(viewRoot, viewName, ctx) {
                 const _dep = ownDepartmentId();
                 return void navigate('departments', _dep ? { sub: String(_dep) } : undefined);
             }
+            // STAFF_HOURS_V1 — пересылка решается раньше (redirectFor); ветка — на случай, если
+            // адрес всё-таки дошёл до отрисовки.
+            case 'my-staff-hours': return void navigate('staff-hours');
             case 'patient-documents': return void await renderPatientDocuments(viewRoot, ctx);   // PATIENT_DOCUMENTS_V1
             case 'procedures':    return void await renderProcedures(viewRoot, ctx);
             // QUEUE_BOARD_V1 — собственный маршрут доски цел: он и пункт меню
@@ -1658,7 +1670,8 @@ function navItemActive(item) {
     return state.view === item.id
         || (item.id === 'settings' && settingsMenuOwns(state.view))   // CLINIC_PROFILE_V1 (полировка) — все подэкраны «Настроек»
         || (item.id === 'reports'  && state.view.startsWith('report'))
-        || (item.id === 'consultation' && state.view === 'service-workspace');
+        || (item.id === 'consultation' && state.view === 'service-workspace')
+        || (item.id === 'my-staff-hours' && state.view === 'staff-hours');   // STAFF_HOURS_V1 — пункт заведующего без «Настроек»
 }
 
 // NAV_GROUPS_V1 — «этот пункт меню несёт открытый экран?» Шире подсветки:

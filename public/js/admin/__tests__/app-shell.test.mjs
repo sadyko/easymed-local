@@ -1003,7 +1003,8 @@ test('BACK_TO_ALLOWED_V1: у администратора «назад» не и
 // ===========================================================================
 test('V3120_FIX: адрес-пересылка не оставляет пустой панели — второй заход не белый', async () => {
     await perms_setFull();
-    for (const [route, target] of [['my-department', 'departments'], ['mar-sheet', 'admissions'], ['procurement', 'inventory']]) {
+    // STAFF_HOURS_V1 — «Рабочие часы» заведующего без «Настроек» — такая же пересылка.
+    for (const [route, target] of [['my-department', 'departments'], ['mar-sheet', 'admissions'], ['procurement', 'inventory'], ['my-staff-hours', 'staff-hours']]) {
         await go(route);
         assert.equal(shell().state.view, target, route + ' не переслал на ' + target);
         assert.equal(panes().some((p) => p.dataset.viewKey === route), false,

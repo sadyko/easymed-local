@@ -130,6 +130,10 @@ test('every sidebar module can be granted to a role', () => {
     // migration 144); belonging to a department is a FACT about the person on
     // top of that key, not a second right.
     if (id === 'my-department') return !grantable.has('my-stock');
+    // STAFF_HOURS_V1 — «Рабочие часы» (#my-staff-hours) — личный пункт заведующего без
+    // «Настроек»: выдаётся не ключом меню, а правом «Рабочие часы» (permission-catalog.js
+    // settings.staff_hours) или заведованием отделом — фактом о человеке (/me staff_hours).
+    if (id === 'my-staff-hours') return !/key:\s*'settings\.staff_hours'/.test(read('public/js/shared/permission-catalog.js'));
     // COMMERCE_NAV_V1 / CHATS_TO_COMMERCE_V1 — «Коммерческие инструменты» —
     // витрина без своего ключа: пункт виден тому, кому открыт хоть один её
     // инструмент (permissions.js, navId === 'commerce'). Выдаётся он ключами

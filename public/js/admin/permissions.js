@@ -212,7 +212,8 @@ export const MY_STOCK_ROLES = Object.freeze(['admin', 'doctor', 'head_doctor', '
 // Порядком пунктов это не лечится: любой порядок оставляет роль, у которой
 // первым доступным окажется личный экран. Личный экран — то, куда заходят
 // посмотреть на себя, а не работа смены; домашним он не бывает ни у кого.
-export const PERSONAL_VIEWS = Object.freeze(new Set(['my-stock', 'my-department']));
+// STAFF_HOURS_V1 — «Рабочие часы» заведующего без «Настроек» (#my-staff-hours) — тоже.
+export const PERSONAL_VIEWS = Object.freeze(new Set(['my-stock', 'my-department', 'my-staff-hours']));
 
 // Экраны, которые ключ роли открывает, а видит их только человек нужной роли.
 // Сводка прав (role-reach.js) обязана называть такие экраны отдельно, иначе она
@@ -1066,6 +1067,10 @@ export function isModuleAllowed(navId) {
     if (navId === 'reports-hub' && _effective == null && _ownCustom) return REPORT_GROUP_KEYS.some(reportGroupAllowed);
     // MY_STOCK_V1 — оба личных экрана решаются одним местом, см. ниже.
     if (navId === 'my-stock' || navId === 'my-department') return personalStockAllowed(navId);
+    // STAFF_HOURS_V1 — «Рабочие часы» в меню: тому, кому экран открыт (сервер: /me staff_hours —
+    // заведующий отделом или право «Рабочие часы»), а «Настройки» — нет. У кого «Настройки»
+    // есть (и у полного доступа), тот приходит плиткой «Настроек»: второй пункт был бы дублем.
+    if (navId === 'my-staff-hours') return staffHoursMe().view && !isModuleAllowed('settings');
     if (_effective == null) return true;
     if (ALWAYS_ALLOWED.has(navId)) return true;
     // ROLE_REPORTS_SETTINGS_V1 — хаб отчётов открыт, если видна хоть одна
@@ -1435,6 +1440,8 @@ export function isRouteAllowed(view) {
     // то же, что у «Отделов» (сервер отдаёт сотруднику только его отдел —
     // rpc/departments.js isOwn), а меню сверх того требует, чтобы отдел был.
     if (view === 'my-department') return isRouteAllowed('departments');
+    // STAFF_HOURS_V1 — «Рабочие часы» пункта меню — адрес-пересылка на #staff-hours: право то же.
+    if (view === 'my-staff-hours') return isRouteAllowed('staff-hours');
     return _effective.has(view);
 }
 

@@ -381,6 +381,59 @@ test('MY_STOCK_V1: «Мой отдел» — только у того, у ког
     } finally { perms.setFullAccess('Admin'); }
 });
 
+// ===========================================================================
+// STAFF_HOURS_V1 — «РАБОЧИЕ ЧАСЫ» В МЕНЮ ЗАВЕДУЮЩЕГО БЕЗ «НАСТРОЕК».
+//
+// Экран «Рабочие часы» — подэкран «Настроек» (плитка). Заведующий отделом видит и меняет
+// часы своего отдела без всякой галочки в «Ролях» (решение владельца №2; /me отдаёт
+// staff_hours.view), но «Настроек» у него часто нет — и дороги к экрану не было. Личный
+// пункт меню «Рабочие часы» (#my-staff-hours → #staff-hours) виден ровно тогда, когда
+// экран открыт человеку, а «Настройки» — нет: у кого «Настройки» есть, тот приходит туда
+// плиткой, и второй пункт был бы дублем.
+// ===========================================================================
+const withStaffHours = (sh, fn) => {
+    const was = globalThis.window.easymed;
+    globalThis.window.easymed = { state: { user: { id: 7, role: 'nurse', ...(sh ? { staff_hours: sh } : {}) } } };
+    try { return fn(); } finally { globalThis.window.easymed = was; }
+};
+
+test('STAFF_HOURS_V1: «Рабочие часы» — пункт меню: есть в NAV, в роутере, в крошках, личный и НЕ в PARENT_OF', () => {
+    assert.ok(navIds().has('my-staff-hours'), 'пункта «Рабочие часы» нет в боковом меню');
+    assert.ok(routedViews().has('my-staff-hours'), 'у #my-staff-hours нет ветки маршрута');
+    assert.ok(crumbKeys().has('my-staff-hours'), '#my-staff-hours не назван в CRUMBS');
+    assert.equal('my-staff-hours' in parentTable(), false, 'у пункта бокового меню появилась кнопка «назад»');
+    assert.ok(perms.PERSONAL_VIEWS.has('my-staff-hours'), 'личный пункт стал бы домашним экраном заведующей');
+    assert.match(shellSrc, /view === 'my-staff-hours'\) return \{ view: 'staff-hours'/, 'адрес не пересылает на экран «Рабочие часы»');
+});
+
+test('STAFF_HOURS_V1: пункт видит заведующий без «Настроек»; регистратор — нет; у кого «Настройки» есть — дубля нет', () => {
+    try {
+        // Старшая медсестра — заведующая отделением: «Настроек» роль не даёт, сервер сказал view.
+        perms.setEffectiveFromRole(role('senior_nurse', ['patients', 'procedures']));
+        assert.equal(perms.isModuleAllowed('settings'), false, 'подготовка: «Настроек» у роли нет');
+        assert.equal(withStaffHours({ view: true, edit: true }, () => perms.isModuleAllowed('my-staff-hours')), true,
+            'заведующая без «Настроек» не видит дороги к часам своего отдела');
+        assert.equal(withStaffHours({ view: true, edit: true }, () => perms.isRouteAllowed('my-staff-hours')), true);
+        assert.equal(withStaffHours({ view: true, edit: false }, () => perms.isModuleAllowed('my-staff-hours')), true, '«Просмотр» — тоже дорога');
+
+        // Регистратор: не заведует, права нет — пункта нет, адрес закрыт.
+        perms.setEffectiveFromRole(role('registrar', ['patients', 'crm']));
+        assert.equal(withStaffHours(null, () => perms.isModuleAllowed('my-staff-hours')), false);
+        assert.equal(withStaffHours({ view: false, edit: false }, () => perms.isModuleAllowed('my-staff-hours')), false);
+        assert.equal(withStaffHours(null, () => perms.isRouteAllowed('my-staff-hours')), false);
+
+        // Заведующий С «Настройками» — приходит плиткой; второго пункта нет.
+        perms.setEffectiveFromRole(role('doctor', ['patients', 'settings']));
+        assert.equal(perms.isModuleAllowed('settings'), true, 'подготовка: «Настройки» открыты');
+        assert.equal(withStaffHours({ view: true, edit: true }, () => perms.isModuleAllowed('my-staff-hours')), false, 'дубль пункта у роли с «Настройками»');
+
+        // Администратор (полный доступ): «Рабочие часы» — плитка «Настроек», дубля нет.
+        perms.setFullAccess('Admin');
+        assert.equal(withStaffHours({ view: true, edit: true }, () => perms.isModuleAllowed('my-staff-hours')), false, 'администратор видит пункт дважды');
+        assert.equal(withStaffHours({ view: true, edit: true }, () => perms.isRouteAllowed('my-staff-hours')), true);
+    } finally { perms.setFullAccess('Admin'); }
+});
+
 // LIVE_AUDIT_FIX_V1 (A7) — «Календарь записи» только ролям, которым сервер
 // отдаёт сетку (calendar.js BOOK_ROLES); медсестра/касса/лаборатория с
 // картотекой больше не видят вкладку, которая у них пустая.

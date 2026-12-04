@@ -72,6 +72,7 @@ const I18N = {
                 // MY_STOCK_V1 — личные экраны: свой подотчёт и своя карточка отдела
                 'my-stock':          'My stock',
                 'my-department':     'My department',
+                'my-staff-hours':    'Working hours',   // STAFF_HOURS_V1 — заведующему без «Настроек»
             },
             logout: 'Log out',
             viewAsRole: 'View as role',
@@ -169,6 +170,7 @@ const I18N = {
                 'reports-hub':       'Отчёты',
                 'my-stock':          'Мои запасы',   // MY_STOCK_V1
                 'my-department':     'Мой отдел',
+                'my-staff-hours':    'Рабочие часы',   // STAFF_HOURS_V1
             },
             logout: 'Выйти',
             viewAsRole: 'Просмотр как роль',
@@ -267,6 +269,7 @@ const I18N = {
                 'reports-hub':       'Hisobotlar',
                 'my-stock':          'Mening zaxiram',   // MY_STOCK_V1
                 'my-department':     'Mening boʻlimim',
+                'my-staff-hours':    'Ish soatlari',   // STAFF_HOURS_V1
             },
             logout: 'Chiqish',
             viewAsRole: 'Rol sifatida koʻrish',
