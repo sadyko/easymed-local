@@ -430,18 +430,31 @@ function openCopyFrom(anchor) {
   m.body.appendChild(preview);
   m.foot.appendChild(h('button', { class: 'btn', type: 'button', onclick: m.close }, 'Отмена'));
   m.foot.appendChild(h('span', { class: 'grow' }));
-  m.foot.appendChild(h('button', {
+  const copyBtn = h('button', {
     class: 'btn btn-primary', type: 'button', 'data-sh': 'copySave',
     onclick: async () => {
-      const src = personById(sel.value);
-      if (!src) { toast('Выберите сотрудника.', 'fail'); return; }
-      const ids = targets.filter((id) => id !== Number(src.id));
+      const shown = personById(sel.value);
+      if (!shown) { toast('Выберите сотрудника.', 'fail'); return; }
+      const ids = targets.filter((id) => id !== Number(shown.id));
       if (!ids.length) { toast('Выберите сотрудников.', 'fail'); return; }
+      // Ревью 3 — копируется неделя источника, какой она хранится СЕЙЧАС: показанная могла
+      // устареть (карточка сотрудника, другой компьютер). Не прочиталась — не копируем.
+      copyBtn.disabled = true;
+      let src;
+      try { src = await freshPerson(shown.id); } catch (e) { copyBtn.disabled = false; toast(errText(e), 'fail'); return; }
+      if (!src) { copyBtn.disabled = false; toast('Сотрудник не найден.', 'fail'); return; }
       m.close();
       const days = Object.fromEntries(WEEK_KEYS.map((k) => [k, normalizeDay((src.week || {})[k])]));
       await saveWeek(ids, days, anchor);
     },
-  }, Icon('Copy', { size: 14 }), ' ', tr('Скопировать')));
+  }, Icon('Copy', { size: 14 }), ' ', tr('Скопировать'));
+  m.foot.appendChild(copyBtn);
+}
+
+/** Сотрудник, каким его отдаёт сервер сейчас (неделя без исключений), или null. */
+async function freshPerson(id) {
+  const data = await rpc('staff_hours_list', {});
+  return ((data && data.people) || []).find((p) => Number(p.id) === Number(id)) || null;
 }
 
 // ---------------------------------------------------------------------------

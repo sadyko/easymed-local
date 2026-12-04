@@ -122,6 +122,7 @@ globalThis.fetch = async (url, opts = {}) => {
     // Ревью 3 — ответ можно задержать (порядок ответов при быстрых ‹ ›).
     const wait = SERVER.listDelay ? SERVER.listDelay(body) : 0;
     if (wait) await new Promise((r) => setTimeout(r, wait));
+    if (SERVER.listFails) return { ok: false, status: 500, json: async () => ({ error: { message: 'Нет связи с сервером.' } }), headers: { getSetCookie: () => [] } };
     return ok(SERVER.list(body));
   }
   if (name === 'staff_hours_impact') {
@@ -540,4 +541,38 @@ test('панель показали снова (ctx.onShow): список пер
     assert.equal(textOf(by(root, 'weekTitle')), '30 ноября – 6 декабря');
     assert.equal(todayHead(root), 4, '«сегодня» застыло на дне первого показа');
   } finally { SERVER.list = () => listData(); weekMode(root).click(); }
+});
+
+test('«Скопировать график от…» копирует неделю источника, перечитанную с сервера, а не показанную', async () => {
+  const root = await mount();
+  change(by(rowOf(root, 14), 'sel'), true);
+  by(root, 'bulkCopy').click(); await settle();
+  const m = lastModal();
+  change(by(m, 'copySrc'), '11');
+  // Пока окно открыто, понедельник источника поменяли (карточка сотрудника, другой компьютер).
+  SERVER.list = () => ({ ...listData(), people: listData().people.map((p) => (p.id === 11 ? { ...p, week: { ...p.week, mon: D('06:00', '14:00') } } : p)) });
+  try {
+    const reads = callsOf('staff_hours_list').length;
+    by(m, 'copySave').click(); await settle();
+    assert.ok(callsOf('staff_hours_list').length > reads, 'неделя источника не перечитана перед копированием');
+    const save = callsOf('staff_hours_save')[0].body;
+    assert.deepEqual(save.user_ids, [14]);
+    assert.deepEqual(save.days.mon, D('06:00', '14:00'), 'скопирована устаревшая неделя');
+  } finally { SERVER.list = () => listData(); }
+});
+
+test('«Скопировать график от…»: перечитать источник не удалось — не копируем, отказ тостом', async () => {
+  const root = await mount();
+  change(by(rowOf(root, 14), 'sel'), true);
+  by(root, 'bulkCopy').click(); await settle();
+  change(by(lastModal(), 'copySrc'), '11');
+  SERVER.listFails = true;
+  try {
+    by(lastModal(), 'copySave').click(); await settle();
+    assert.equal(callsOf('staff_hours_save').length, 0);
+    assert.equal(callsOf('staff_hours_impact').length, 0);
+    const t = BODY.children.find((c) => c.attrs && c.attrs.id === 'toast');
+    assert.equal(t && t.dataset.kind, 'fail');
+    assert.match(textOf(t), /Нет связи с сервером/);
+  } finally { SERVER.listFails = false; }
 });
