@@ -10203,6 +10203,15 @@ select.crm-filter-sel.is-filtered,
 .sh-wk-slot { grid-column: 1 / -1; padding: 10px 0 4px; border-top: 1px dashed var(--ink-100); margin-top: 4px; }
 .sh-wk-slot[hidden] { display: none; }
 .sh-wk-foot { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 0 0; }
+/* STAFF_HOURS_V1 (шаг 14) — график сотрудника не задан: календарь записывает 09:00–18:00 */
+.sh-wk-unset { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 10px; padding: 9px 12px; border: 1px solid var(--ink-100); border-radius: var(--r-sm); background: var(--ink-25); font-size: 13.5px; line-height: 1.5; color: var(--ink-600); }
+.sh-wk-unset svg { flex: 0 0 auto; margin-top: 3px; color: var(--ink-400); }
+.sh-wk-unset[hidden] { display: none; }
+/* Предупреждение карточки: день сотрудника вне часов клиники (WORKING_HOURS_CLINIC_BOUND_V1) */
+.sh-wk-warn { display: grid; gap: 4px; margin: 0 0 10px; }
+.sh-wk-warn:empty { display: none; }
+.sh-wk-warn-row { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; color: var(--crit-700); }
+.sh-wk-warn-row svg { flex: 0 0 auto; }
 /* end STAFF_HOURS_V1 — окно дня */
 
 /* ---- STAFF_HOURS_V1 — экран «Рабочие часы» (views/staff-hours.js) ----

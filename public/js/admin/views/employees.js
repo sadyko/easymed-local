@@ -18,7 +18,10 @@ import { soleBranchId } from '../branch-context.js?v=bc3';                  // S
 import { specialtyOptions, specialtyLabel, canonicalSpecialty, SPECIALTY_ROWS } from '../specialties.js?v=spec2';   // SPECIALTY_LIST_V1 + SPECIALTIES_CLONED_V1 + MULTI_SPECIALTY_V1
 import { referralRewardEditor, saveReferralReward } from './referral-reward-editor.js';   // REPORTS_V2 — рабочая ставка за направления (источник врача)
 import { employeeNameParts, employeeSaveGaps, NAME_KEYS } from '../../shared/employee-name.js?v=ecs2';   // EMPLOYEE_CARD_SAVE_V1 — имя из full_name и что держит сохранение; ecs2 — ревью: нетронутое ФИО побайтно, стёртый телефон
-import { weekHoursGrid } from './week-hours.js';   // BRANCH_PROFILE_V1 — сетка дней одна на программу
+// STAFF_HOURS_V1 (шаг 14) — часы сотрудника правит окно «Рабочих часов» и пишет одну форму дня
+// (с обедом и «Ночной сменой»); сетка week-hours.js осталась часам здания (branch-hours-card.js).
+import { weekEditor } from './staff-hours-day.js';
+import { normalizeWeek, weekIsSet } from '../../shared/staff-hours-format.js';
 import { doctorPublicPane, publicPaneProblems, PROFILE_LINK_KEYS } from './doctor-public-pane.js';   // DOCTOR_PROFILE_V1 — «Публичный профиль» по макету
 import { doctorPublicState, shownPracticeSince } from '../../shared/doctor-public.js';   // DOCTOR_PROFILE_V1
 import { isRouteAllowed } from '../permissions.js';   // DOCTOR_PROFILE_V1 — «Изменить в «Консультации врачей»» только тому, кому она открыта
@@ -456,7 +459,13 @@ const SECTIONS = [
 ];
 const ALL_SECTIONS = SECTIONS.flatMap(g => g.items);
 
-function parseHours(str) { try { const o = JSON.parse(str || '{}'); return (o && typeof o === 'object') ? o : {}; } catch { return {}; } }
+// STAFF_HOURS_V1 (шаг 14) — график из базы (строка JSON любой из старых форм) → одна форма дня,
+// прочитанная тем же правилом, что у движка записи (normalizeWeek). НЕ ЗАДАННЫЙ график остаётся
+// пустым ({}): календарь записывает такого сотрудника 09:00–18:00 каждый день, и карточка не
+// пишет ему график, пока день не изменили (иначе правка телефона молча задала бы часы).
+function parseHours(raw) { return weekIsSet(raw) ? normalizeWeek(raw) : {}; }
+/** Что уходит в working_hours: заданный график — семь дней одной формой; не заданный — '{}'. */
+const hoursPayload = (wh) => JSON.stringify(weekIsSet(wh) ? normalizeWeek(wh) : {});
 const asArr = (v) => (Array.isArray(v) ? v : []);
 
 // RATE_LOAD_V2 — every OPTIONAL key that parseRates() (server/routes/users.js)
@@ -1001,7 +1010,7 @@ function openEditor(user, root) {
                 grid(field('Тип занятости', sel('employment_type', EMPLOYMENT_TYPES)), field('Тип зарплаты', sel('salary_type', SALARY_TYPES)), field('Оклад (сум)', numf('salary_fixed', '0')), field('Процент (%)', numf('salary_percent', '0'))),
                 hint('Оклад — для «Оклад» / «Оклад + KPI». Процент — для «Процент» / «Оклад + KPI».'));
         } else if (active === 'schedule') {
-            body.append(head('Рабочее время', 'Дни и часы работы сотрудника.'), buildHours(emp, markDirty));
+            body.append(head('Рабочее время', 'Дни и часы работы сотрудника.'), buildHours(emp, markDirty, readOnly));
         } else if (active === 'services') {
             // RATES_MODE_TYPED_V1 (m12) — доля берётся после скидки И налога.
             body.append(ratesSection(emp, 'service_rates', { icon: sec.icon, title: 'Услуги и ставки', sub: 'Сколько врач получает за оказанную услугу: процент от суммы после скидки и налога либо фиксированная сумма за единицу. Своя цена — если этот врач берёт за услугу не как в каталоге; пусто = цена каталога.', rateLabel: 'Ставка врача', allowFix: true, ownPrice: true }, touch));
@@ -1196,7 +1205,7 @@ function openEditor(user, root) {
                 .map((name) => ({ name, slug: (SPECIALTY_ROWS.find((r) => r.ru === name) || {}).slug || null })),
             license_number: emp.license_number.trim(), license_expiry_date: emp.license_expiry_date || '',
             branch_id: emp.branch_id ? Number(emp.branch_id) : null, employment_type: emp.employment_type || '', salary_type: emp.salary_type || '',
-            salary_fixed: Number(emp.salary_fixed) || 0, salary_percent: Number(emp.salary_percent) || 0, working_hours: JSON.stringify(emp.working_hours || {}),
+            salary_fixed: Number(emp.salary_fixed) || 0, salary_percent: Number(emp.salary_percent) || 0, working_hours: hoursPayload(emp.working_hours),   // STAFF_HOURS_V1 — одна форма дня
             service_rates: asArr(emp.service_rates), referral_rates: asArr(emp.referral_rates),
             // INPATIENT_BONUS_V1 — вкладка «Стационар»; пустое поле бонуса — 0.
             inpatient_rates: asArr(emp.inpatient_rates),
@@ -1815,12 +1824,16 @@ function inpatientSection(emp, touch) {
     return wrap;
 }
 
-function buildHours(emp, markDirty) {
-    // BRANCH_PROFILE_V1 — сетка вынесена в week-hours.js (её же берут «Филиалы»).
-    // Пишется, как и прежде, тронутый день поверх прежнего графика.
-    return weekHoursGrid(emp.working_hours, {
-        onChange: (key, entry) => markDirty({ working_hours: { ...emp.working_hours, [key]: entry } }),
-    }).node;
+function buildHours(emp, markDirty, readOnly = false) {
+    // STAFF_HOURS_V1 (шаг 14) — то же окно, что на экране «Рабочие часы» (staff-hours-day.js):
+    // смена, «Ночная смена (до следующего дня)», обед. Изменение дня кладёт в карточку всю
+    // неделю одной формой; не заданный график показан «09:00–18:00 · не задано» и в карточку
+    // не попадает, пока день не изменили (save() шлёт только изменённое — changedOnly).
+    const ed = weekEditor({
+        week: emp.working_hours, unset: !weekIsSet(emp.working_hours), disabled: readOnly,
+        onChange: () => markDirty({ working_hours: ed.getWeek() }),
+    });
+    return ed.node;
 }
 
 function depName(id) { const d = departments.find(x => String(x.id) === String(id)); return d ? d.name : ''; }

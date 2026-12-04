@@ -19,6 +19,9 @@ import { phoneInput } from '../phone-input.js?v=ph1';
 import { referralRewardEditor, saveReferralReward } from './referral-reward-editor.js';   // REPORTS_V2 — одна правка ставки на обе карточки
 import { employeeNameParts } from '../../shared/employee-name.js';   // EMPLOYEE_CARD_SAVE_V1 — разбор full_name, общий с employees.js
 import { isOn } from '../../shared/flags.js';   // CLINIC_API_FIX_V1 — флаги 0/1 из базы
+// STAFF_HOURS_V1 (шаг 14) — часы правит окно «Рабочих часов»; одна форма дня на программу.
+import { weekEditor } from './staff-hours-day.js';
+import { normalizeWeek, weekIsSet, minutesOf, WEEK_KEYS, WEEK_LABELS } from '../../shared/staff-hours-format.js';
 
 // ROLE_ADMIN_ONLY_V1 — assigning a user's role is the clinic owner's job alone
 // (the DB also enforces it: users.role_id writes require current_user_is_admin()).
@@ -54,12 +57,8 @@ class EmpValidationError extends Error {
     constructor(msg) { super(msg); this.name = 'EmpValidationError'; }
 }
 
-// Weekday keys must match what the scheduling calendar reads from
-// users.working_hours (mon..sun).
-const DAY_KEYS = [
-    ['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'],
-    ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday'],
-];
+// STAFF_HOURS_V1 (шаг 14) — users.working_hours (mon..sun) читает и пишет одна форма дня
+// (shared/staff-hours-format.js normalizeWeek); своей таблицы дней здесь больше нет.
 
 const DOCTOR_CATEGORIES = [
     ['', 'No category'], ['highest', 'Highest category'],
@@ -237,21 +236,12 @@ async function ensureDoctorPosition(companyId) {
 // Shape a users row (+ lookups) into the editable model.
 export function buildEmp(row, lookups) {
     const r = row || {};
-    const wh = (r.working_hours && typeof r.working_hours === 'object') ? r.working_hours : null;
-    const days = DAY_KEYS.map(([key], i) => {
-        const slot = wh ? wh[key] : null;
-        const defaultOn = i < 5;
-        return {
-            key,
-            name: DAY_KEYS[i][1],
-            on:        slot ? (slot.enabled !== false) : (wh ? false : defaultOn),
-            start:     (slot && slot.from) || '09:00',
-            end:       (slot && slot.to)   || '18:00',
-            lunch:     slot ? !!slot.lunchEnabled : false,
-            lunchStart:(slot && slot.lunchFrom) || '13:00',
-            lunchEnd:  (slot && slot.lunchTo)   || '14:00',
-        };
-    });
+    // STAFF_HOURS_V1 (шаг 14) — график читается тем же правилом, что у движка записи: строка
+    // JSON из базы или объект, любая из старых форм ({on,…} / {enabled,…} без ночи). Прежде
+    // строка пропускалась, и карточка показывала выдуманное «Пн–Пт 09:00–18:00» вместо того,
+    // по чему записывает календарь. Не заданный график (hoursSet false) — 09:00–18:00 каждый день.
+    const hoursSet = weekIsSet(r.working_hours);
+    const week = normalizeWeek(r.working_hours);
 
     // Build an editable per-service rate list from a stored rate array. `priceKey`
     // is the column the row's "price" field maps to (service_rates uses `price`,
@@ -301,7 +291,9 @@ export function buildEmp(row, lookups) {
         salary_fixed: r.salary_fixed != null ? String(r.salary_fixed) : '',
         salary_percent: r.salary_percent != null ? String(r.salary_percent) : '',
         kpis:        new Set(Array.isArray(r.kpi_links) ? r.kpi_links : []),
-        days,
+        // STAFF_HOURS_V1 (шаг 14) — неделя одной формой дня; hoursTouched — меняли ли день в этой
+        // карточке (только тогда график пишется: workingHoursPayload).
+        week, hoursSet, hoursTouched: false,
         services,
         username:    r.username || '',
         password:    '',
@@ -544,7 +536,7 @@ function sectionComplete(emp, id) {
             if (emp.salary_type === 'fix_plus_kpi' && emp.kpis.size === 0) return false;   // DOCTOR_PAY_KPI_WIRE_V1
             return true;
         }
-        case 'schedule': return emp.days.some(d => d.on);
+        case 'schedule': return WEEK_KEYS.some((k) => emp.week[k] && emp.week[k].enabled);   // STAFF_HOURS_V1
         case 'services': return emp.services.some(s => s.on);
         case 'referral': return !!(emp.referralReward && emp.referralReward.mode === 'own');   // INTERNAL_REFERRAL_V1
         case 'login':    return true;   // EMP_ROLE_IN_JOB_V1 — Role moved to Job; Login has only optional username/password.
@@ -883,56 +875,32 @@ const SECTION_RENDERERS = {
         );
     },
 
-    schedule: ({ emp, set, lookups }) => {
-        // WORKING_HOURS_CLINIC_BOUND_V1 — clinic (primary branch) hours, to flag a doctor day outside them.
-        const _hm = (x) => { const [hh, mm] = String(x || '').split(':').map(Number); return (hh || 0) * 60 + (mm || 0); };
-        const _pb = ((lookups && lookups.branches) || []).find(b => emp.branches.has(b.id));
-        const _clinicWh = (_pb && _pb.working_hours && typeof _pb.working_hours === 'object' && !_pb.is_24_7) ? _pb.working_hours : null;
-        const upd = (i, patch) => set({ days: emp.days.map((d, idx) => idx === i ? { ...d, ...patch } : d) });
-        const copyAll = () => {
-            const tpl = emp.days.find(d => d.on) || emp.days[0];
-            set({ days: emp.days.map(d => ({ ...d, start: tpl.start, end: tpl.end, lunch: tpl.lunch, lunchStart: tpl.lunchStart, lunchEnd: tpl.lunchEnd })) });
+    schedule: ({ emp, markDirty, lookups, readOnly }) => {
+        // STAFF_HOURS_V1 (шаг 14) — то же окно, что на экране «Рабочие часы» (staff-hours-day.js):
+        // смена, «Ночная смена (до следующего дня)», обед, «Понедельник — на Вт–Пт». Не заданный
+        // график — «09:00–18:00 · не задано»; изменённый день помечает карточку (hoursTouched), и
+        // только тогда график уходит в запись (workingHoursPayload).
+        // WORKING_HOURS_CLINIC_BOUND_V1 — день вне часов здания (основной филиал) назван над неделей.
+        const branch = ((lookups && lookups.branches) || []).find((b) => emp.branches.has(b.id));
+        const warnBox = h('div', { class: 'sh-wk-warn', role: 'status' });
+        const paintWarn = () => {
+            clear(warnBox);
+            for (const w of clinicBoundWarnings(emp.week, branch)) {
+                warnBox.appendChild(h('div', { class: 'sh-wk-warn-row' }, Icon('Warning', { size: 13 }),
+                    trf('{day}: {problem}', {
+                        day: tr(WEEK_LABELS[w.day]),
+                        problem: w.closed ? tr('Клиника закрыта в этот день') : trf('Часы клиники: {from}–{to}', { from: w.from, to: w.to }),
+                    })));
+            }
         };
-        const timeEl = (val, disabled, on) => { const el = h('input', { type: 'time', value: val, disabled: disabled ? true : null }); el.onchange = () => on(el.value); return el; };
+        const ed = weekEditor({
+            week: emp.week, unset: !emp.hoursSet && !emp.hoursTouched, disabled: !!readOnly,
+            onChange: () => { markDirty({ week: ed.getWeek(), hoursTouched: true }); paintWarn(); },
+        });
+        paintWarn();
         return h('div', { class: 'fade-in' },
-            secHead('Clock', 'Working days & hours', 'Set the days this employee works and their hours, including optional lunch breaks.',
-                h('button', { class: 'btn btn-outline btn-sm', onclick: copyAll }, Icon('Repeat', { size: 13 }), ' Copy first row to all')),
-            h('div', { class: 'day-list' },
-                ...emp.days.map((d, i) => {
-                    const _cw = _clinicWh ? _clinicWh[d.key] : null;
-                    const _cClosed = d.on && !!_cw && _cw.enabled === false;
-                    const _exceeds = d.on && _cw && _cw.enabled !== false && (_hm(d.start) < _hm(_cw.from) || _hm(d.end) > _hm(_cw.to));
-                    const _warn = (_cClosed || _exceeds)
-                        ? h('span', { style: { fontSize: '12.5px', color: 'var(--crit-700)', whiteSpace: 'nowrap', fontWeight: '500' } },
-                            _cClosed ? '⚠ Клиника закрыта в этот день' : trf('⚠ Часы клиники: {from}–{to}', { from: _cw.from, to: _cw.to }))
-                        : null;
-                    return h('div', { class: 'day-row' + (d.on ? ' on' : '') },
-                    cbx(d.on, () => upd(i, { on: !d.on }), {}),
-                    h('div', { style: { flex: 1, minWidth: 0 } },
-                        h('div', { class: 'row', style: { gap: '12px' } },
-                            h('span', { class: 'day-name' }, d.name),
-                            _warn,
-                            h('span', { class: 'grow' }),
-                            h('div', { class: 'time-pair' },
-                                timeEl(d.start, !d.on, v => upd(i, { start: v })),
-                                h('span', { class: 'dash' }, '–'),
-                                timeEl(d.end, !d.on, v => upd(i, { end: v })),
-                            ),
-                        ),
-                        h('div', { class: 'row', style: { gap: '12px', marginTop: '10px' } },
-                            cbx(d.lunch, () => d.on && upd(i, { lunch: !d.lunch }), { sm: true, disabled: !d.on }),
-                            h('span', { class: 'lunch-label', style: { opacity: d.on ? 1 : 0.5 } }, 'Lunch break'),
-                            h('span', { class: 'grow' }),
-                            h('div', { class: 'time-pair', style: { opacity: d.on && d.lunch ? 1 : 0.45 } },
-                                timeEl(d.lunchStart, !d.on || !d.lunch, v => upd(i, { lunchStart: v })),
-                                h('span', { class: 'dash' }, '–'),
-                                timeEl(d.lunchEnd, !d.on || !d.lunch, v => upd(i, { lunchEnd: v })),
-                            ),
-                        ),
-                    ),
-                ); }),
-            ),
-        );
+            secHead('Clock', 'Working days & hours', 'Set the days this employee works and their hours, including optional lunch breaks.'),
+            warnBox, ed.node);
     },
 
     services: (ctx) => ratesSection(ctx, {
@@ -1214,6 +1182,48 @@ function branchPicker(value, branches, onChange) {
 }
 
 // ---------------------------------------------------------------------------
+// STAFF_HOURS_V1 (шаг 14) — часы сотрудника
+// ---------------------------------------------------------------------------
+
+/**
+ * Что писать в users.working_hours: неделя одной формой дня (семь дней, обед, «Ночная смена»)
+ * — только если день в этой карточке меняли; иначе undefined (колонку не трогать). Карточка
+ * пишет строку целиком на каждом сохранении, и прежде вместе с правкой телефона уходил и
+ * график — сотруднику без графика молча задавалось «Пн–Пт».
+ */
+export function workingHoursPayload(emp) {
+    return emp && emp.hoursTouched ? normalizeWeek(emp.week) : undefined;
+}
+
+/**
+ * WORKING_HOURS_CLINIC_BOUND_V1 — рабочие дни сотрудника вне часов здания (основной филиал
+ * карточки): [{ day, closed:true }] — здание в этот день закрыто; [{ day, from, to }] — смена
+ * выходит за часы здания (ночная смена кончается завтра — выходит всегда). Здание
+ * круглосуточное или без распорядка — ограничений нет (то же правило, что slot-engine clinicWindow).
+ */
+export function clinicBoundWarnings(week, branch) {
+    if (!branch || branch.is_24_7) return [];
+    let bw = branch.working_hours;
+    if (typeof bw === 'string') { try { bw = JSON.parse(bw); } catch { bw = null; } }
+    if (!bw || typeof bw !== 'object' || !WEEK_KEYS.some((k) => k in bw)) return [];
+    const out = [];
+    for (const k of WEEK_KEYS) {
+        const d = week && week[k];
+        if (!d || !d.enabled) continue;
+        const c = bw[k];
+        const open = !!c && typeof c === 'object' && ('enabled' in c ? !!c.enabled : 'on' in c ? !!c.on : true);
+        if (!open) { out.push({ day: k, closed: true }); continue; }
+        const cf = minutesOf(c.from) ?? 0;
+        const ct = minutesOf(c.to) ?? 24 * 60;
+        const f = minutesOf(d.from) ?? 0;
+        const t = minutesOf(d.to) ?? 0;
+        const end = d.overnight ? 24 * 60 + t : t;
+        if (f < cf || end > ct) out.push({ day: k, from: c.from, to: c.to });
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
 // Save
 // ---------------------------------------------------------------------------
 export async function saveEmployee(emp, row) {
@@ -1221,13 +1231,8 @@ export async function saveEmployee(emp, row) {
     if (!fullName) throw new Error('Surname or name is required.');
     // EMP_ROLE_IN_JOB_V1 — the consulting-room requirement was dropped (a room is assigned later under Rooms & floors).
 
-    const working_hours = {};
-    emp.days.forEach((d) => {
-        working_hours[d.key] = {
-            enabled: d.on, from: d.start, to: d.end,
-            lunchEnabled: d.lunch, lunchFrom: d.lunchStart, lunchTo: d.lunchEnd,
-        };
-    });
+    // STAFF_HOURS_V1 (шаг 14) — график пишется, только если день меняли (иначе колонку не трогаем).
+    const working_hours = workingHoursPayload(emp);
     const service_rates = emp.services.filter(s => s.on).map(s => ({
         service_id: s.id,
         price: Number(s.price) || 0,
@@ -1308,6 +1313,7 @@ export async function saveEmployee(emp, row) {
         role_id:     emp.role_id || null,
         branch_id:   branchIds[0] || null,     // mirror primary branch
     };
+    if (working_hours === undefined) delete payload.working_hours;   // STAFF_HOURS_V1 — нетронутый график не пишется
     // ROLE_ADMIN_ONLY_V1 — never write role_id from a non-owner session (the picker
     // is read-only for them; this stops an unchanged/tampered value tripping the DB guard).
     if (!_canAssignRole()) delete payload.role_id;

@@ -156,8 +156,19 @@ test('замок: всё выключено; снятый замок возвр�
     assert.equal(g.rows.tue.from.disabled, true);
 });
 
-test('«Сотрудники» берут ту же сетку — своей больше нет', () => {
+// STAFF_HOURS_V1 (шаг 14) — «Сотрудники» правят часы окном «Рабочих часов» (staff-hours-day.js
+// weekEditor: обед, «Ночная смена»); эта сетка осталась одним часам здания.
+test('сетка дней — только часам здания: «Сотрудники» правят часы окном «Рабочих часов», своей сетки у них нет', () => {
     const src = fs.readFileSync(new URL('../views/employees.js', import.meta.url), 'utf8');
-    assert.match(src, /import \{ weekHoursGrid \} from '\.\/week-hours\.js'/);
+    assert.doesNotMatch(src, /weekHoursGrid/);
+    assert.match(src, /import \{ weekEditor \} from '\.\/staff-hours-day\.js'/);
     assert.doesNotMatch(src, /type: 'time'/);
+    const users = [];
+    for (const dir of ['../views/', '../']) {
+        for (const f of fs.readdirSync(new URL(dir, import.meta.url))) {
+            if (!f.endsWith('.js') || f === 'week-hours.js') continue;
+            if (/weekHoursGrid/.test(fs.readFileSync(new URL(dir + f, import.meta.url), 'utf8'))) users.push(f);
+        }
+    }
+    assert.deepEqual(users, ['branch-hours-card.js']);
 });

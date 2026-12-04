@@ -219,6 +219,39 @@ test('weekEditor: замок выключает «Изменить» и копи
   assert.ok(textOf(we.node).includes('09:00–18:00'), 'не заданная неделя — 09:00–18:00, как записывает календарь');
 });
 
+// STAFF_HOURS_V1 (шаг 14) — карточка сотрудника: график не задан — календарь записывает
+// 09:00–18:00 каждый день, и редактор говорит это словами, а не рисует выдуманный график.
+// Первое изменение дня задаёт весь график (семь дней), подпись «не задано» уходит.
+test('weekEditor: не заданная неделя — «не задано · 09:00–18:00» у каждого дня; первое изменение задаёт график', () => {
+  const changes = [];
+  const we = weekEditor({ week: {}, unset: true, onChange: (k, e) => changes.push([k, e]) });
+  const rows = allBy(we.node, 'row');
+  assert.equal(rows.length, 7);
+  for (const r of rows) {
+    assert.ok(textOf(r).includes('09:00–18:00'), 'не заданный день — 09:00–18:00: ' + textOf(r));
+    assert.ok(textOf(r).includes('не задано'), 'не заданный день не помечен: ' + textOf(r));
+  }
+  const note = by(we.node, 'unsetNote');
+  assert.ok(note && note.hidden !== true, 'нет подсказки «график не задан»');
+  assert.ok(textOf(note).includes('09:00–18:00'));
+  assert.equal(we.isSet(), false);
+  // Изменили один день — график задан целиком; подпись и подсказка ушли.
+  by(rows[0], 'edit').click();
+  const ed = by(we.node, 'dayEditor');
+  change(by(ed, 'to'), '14:00');
+  by(ed, 'save').click();
+  assert.deepEqual(changes.map((c) => c[0]), ['mon']);
+  assert.equal(we.isSet(), true);
+  assert.equal(note.hidden, true, 'подсказка «не задано» осталась после изменения');
+  assert.ok(!allBy(we.node, 'row').some((r) => textOf(r).includes('не задано')), '«не задано» осталось после изменения');
+  assert.deepEqual(we.getWeek().sat, DAY, 'остальные дни — как записывал календарь: 09:00–18:00');
+  // Задан изначально — «не задано» нет вовсе.
+  const set = weekEditor({ week: { mon: DAY } });
+  assert.ok(!textOf(set.node).includes('не задано'));
+  assert.equal(set.isSet(), true);
+  assert.equal(by(set.node, 'unsetNote').hidden, true);
+});
+
 test('openDayEditor: окно поверх экрана; «Сохранить» отдаёт день и закрывает; «Отмена» — null', async () => {
   const anchor = mkEl('button');
   const p = openDayEditor(anchor, { title: 'Пн · Сотрудник', value: DAY, weekdaysOption: true });

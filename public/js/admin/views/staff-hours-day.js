@@ -8,9 +8,11 @@
 //     «Рабочий день», «С», «До», «Ночная смена (до следующего дня)», «Обед» с временем и, по
 //     просьбе, «Применить ко всем будням (Пн–Пт)». Проверка — dayEntryProblem, та же, что у
 //     сервера: ошибка видна в role="alert" словами экрана (problemText) и onSave не зовётся.
-//   weekEditor({ week, onChange, disabled }) → { node, getWeek, setWeek, setDisabled }
+//   weekEditor({ week, onChange, disabled, unset }) → { node, getWeek, setWeek, setDisabled, isSet }
 //     семь строк Пн…Вс с подписью дня (dayLabel), «Изменить» открывает окно дня под строкой;
 //     «Понедельник — на Вт–Пт» копирует понедельник. Каждое изменение — onChange(ключ, день).
+//     unset (шаг 14, карточка сотрудника) — график не задан (weekIsSet false): каждый день
+//     «09:00–18:00 · не задано» и подсказка над строками; первое изменение задаёт график.
 //   openDayEditor(anchor, { title, value, weekdaysOption }) → Promise<{ entry, allWeekdays } | null>
 //     то же окно поверх экрана; фокус возвращается туда, откуда его открыли.
 //   openShModal({ title, icon, width }) — оболочка окна (подложка, шапка, тело, подвал, Esc),
@@ -115,23 +117,35 @@ export function dayEditor({ value = null, onSave = null, onCancel = null, weekda
  * @param {object} [o.week] неделя в любой форме; не заданная — 09:00–18:00 каждый день (как записывает календарь)
  * @param {(key:string, entry:object) => void} [o.onChange]
  * @param {boolean} [o.disabled]
+ * @param {boolean} [o.unset] график не задан (weekIsSet false): «не задано» у каждого дня и подсказка
+ *   над строками. Изменение любого дня задаёт весь график — семь дней, остальные такими, какими
+ *   их и записывал календарь (09:00–18:00); вызывающий узнаёт об этом из onChange и isSet().
  */
-export function weekEditor({ week = {}, onChange = null, disabled = false } = {}) {
+export function weekEditor({ week = {}, onChange = null, disabled = false, unset = false } = {}) {
   let cur = normalizeWeek(week);
   let locked = !!disabled;
+  let notSet = !!unset;
   let openKey = null;
   const rows = {};
   const list = h('div', { class: 'sh-wk', role: 'list' });
+  const unsetNote = h('p', { class: 'sh-wk-unset', 'data-sh': 'unsetNote' }, Icon('Info', { size: 14 }),
+    h('span', null, 'График не задан: календарь записывает 09:00–18:00 каждый день. Изменённый день задаёт весь график.'));
+  unsetNote.hidden = !notSet;
 
   function apply(keys, entry) {
+    const wasUnset = notSet;
+    notSet = false;
+    unsetNote.hidden = true;
     for (const k of keys) {
       cur[k] = { ...entry };
       if (typeof onChange === 'function') onChange(k, { ...cur[k] });
       paintSummary(k);
     }
+    // Задан один день — задан весь график: «не задано» снимается и у нетронутых дней.
+    if (wasUnset) for (const k of WEEK_KEYS) paintSummary(k);
   }
   function paintSummary(k) {
-    const m = cellModel({ id: 0, week: cur, hours_set: true }, k, null, [], tr);
+    const m = cellModel({ id: 0, week: cur, hours_set: !notSet }, k, null, [], tr);
     const r = rows[k];
     clear(r.sum);
     r.sum.appendChild(h('span', { class: 'sh-wk-time' + (m.off ? ' muted' : '') }, m.text));
@@ -183,12 +197,17 @@ export function weekEditor({ week = {}, onChange = null, disabled = false } = {}
     onclick: () => { closeEditor(); apply(WEEKDAYS.slice(1), cur.mon); },
   }, Icon('Copy', { size: 14 }), ' ', tr('Понедельник — на Вт–Пт'));
   copyBtn.disabled = locked;
-  const node = h('div', { class: 'sh-wk-wrap' }, list, h('div', { class: 'sh-wk-foot' }, copyBtn));
+  const node = h('div', { class: 'sh-wk-wrap' }, unsetNote, list, h('div', { class: 'sh-wk-foot' }, copyBtn));
 
   return {
     node,
     getWeek: () => Object.fromEntries(WEEK_KEYS.map((k) => [k, { ...cur[k] }])),
-    setWeek(w) { closeEditor(); cur = normalizeWeek(w); for (const k of WEEK_KEYS) paintSummary(k); },
+    /** Задан ли график: false — пока неделя не задана и ни один день не меняли. */
+    isSet: () => !notSet,
+    setWeek(w, { unset: u = false } = {}) {
+      closeEditor(); cur = normalizeWeek(w); notSet = !!u; unsetNote.hidden = !notSet;
+      for (const k of WEEK_KEYS) paintSummary(k);
+    },
     setDisabled(v) {
       locked = !!v;
       if (locked) closeEditor();
