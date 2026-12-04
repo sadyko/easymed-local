@@ -130,7 +130,12 @@ globalThis.fetch = async (url, opts = {}) => {
     return ok(SERVER.impact(body));
   }
   if (name === 'staff_hours_save') return ok({ saved: body.user_ids.length, weeks: {} });
-  if (name === 'staff_hours_exception_add') return ok({ id: 77, uid: 'u' });
+  if (name === 'staff_hours_exception_add') {
+    // Ревью 3 — отказ сервера одному из выбранных: SERVER.add(body) → { status, error }.
+    const r = SERVER.add ? SERVER.add(body) : null;
+    if (r && r.status !== 200) return { ok: false, status: r.status, json: async () => ({ error: r.error }), headers: { getSetCookie: () => [] } };
+    return ok({ id: 77, uid: 'u' });
+  }
   if (name === 'staff_hours_exception_cancel') return ok({ cancelled: true });
   if (name === 'staff_hours_log') return ok({ rows: [
     { id: 3, user_id: 12, person: 'Пробов Олег', actor: 'Администратор', action: 'week', before: { mon: WEEK.mon }, after: { mon: D('09:00', '14:00') }, impact: 2, created_at: '2026-12-03T08:00:00Z' },
@@ -575,4 +580,41 @@ test('«Скопировать график от…»: перечитать ис
     assert.equal(t && t.dataset.kind, 'fail');
     assert.match(textOf(t), /Нет связи с сервером/);
   } finally { SERVER.listFails = false; }
+});
+
+test('«Исключение» троим, второму сервер отказал: пробуем всех, один итоговый тост, не добавленный остаётся выбранным', async () => {
+  const CLASH = 'На эти даты уже есть «Отпуск» 10.12.2026.';
+  SERVER.add = (body) => (body.user_id === 14 ? { status: 409, error: { code: 'conflict', message: CLASH } } : { status: 200 });
+  try {
+    const root = await mount();
+    for (const id of [11, 14, 12]) change(by(rowOf(root, id), 'sel'), true);
+    by(root, 'bulkException').click(); await settle();
+    const m = lastModal();
+    change(by(m, 'xfrom'), '2026-12-10');
+    change(by(m, 'xto'), '2026-12-12');
+    const lists = callsOf('staff_hours_list').length;
+    by(m, 'xsave').click(); await settle(60);
+    assert.deepEqual(callsOf('staff_hours_exception_add').map((c) => c.body.user_id), [11, 14, 12], 'после отказа остальных не пробовали');
+    const t = BODY.children.find((c) => c.attrs && c.attrs.id === 'toast');
+    assert.equal(textOf(t), 'Добавлено: 2 из 3. Не добавлено: Новиков Пётр — ' + CLASH);
+    assert.equal(t.dataset.kind, 'warn');
+    assert.equal(textOf(by(root, 'bulkCount')), 'Выбрано: 1', 'не добавленный не остался выбранным');
+    assert.equal(by(rowOf(root, 14), 'sel').checked, true);
+    assert.equal(by(rowOf(root, 11), 'sel').checked, false);
+    assert.ok(callsOf('staff_hours_list').length > lists, 'список не перечитан');
+  } finally { SERVER.add = null; }
+});
+
+test('«Исключение» двоим, отказали обоим — тост «Добавлено: 0 из 2…» с причинами, выбор на месте', async () => {
+  SERVER.add = (body) => ({ status: 409, error: { code: 'conflict', message: body.user_id === 11 ? 'Отказ А.' : 'Отказ Б.' } });
+  try {
+    const root = await mount();
+    for (const id of [11, 14]) change(by(rowOf(root, id), 'sel'), true);
+    by(root, 'bulkException').click(); await settle();
+    by(lastModal(), 'xsave').click(); await settle(60);
+    const t = BODY.children.find((c) => c.attrs && c.attrs.id === 'toast');
+    assert.equal(textOf(t), 'Добавлено: 0 из 2. Не добавлено: Тестова Анна — Отказ А.; Новиков Пётр — Отказ Б.');
+    assert.equal(t.dataset.kind, 'fail');
+    assert.equal(textOf(by(root, 'bulkCount')), 'Выбрано: 2');
+  } finally { SERVER.add = null; }
 });

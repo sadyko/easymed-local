@@ -11931,6 +11931,8 @@ export const STRINGS = {
   "Для «Другие часы» укажите часы.": {"en":"Enter the hours for «Other hours».","ru":"Для «Другие часы» укажите часы.","uz":"«Boshqa soatlar» uchun soatlarni kiriting."},
   "Неизвестный день недели «{day}».": {"en":"Unknown weekday «{day}».","ru":"Неизвестный день недели «{day}».","uz":"Noma’lum hafta kuni «{day}»."},
   "{day}: {problem}": {"en":"{day}: {problem}","ru":"{day}: {problem}","uz":"{day}: {problem}"},
+  // STAFF_HOURS_V1 (ревью 3) — итог «Исключения» нескольким сотрудникам
+  "Добавлено: {n} из {total}. Не добавлено: {list}": {"en":"Added: {n} of {total}. Not added: {list}","ru":"Добавлено: {n} из {total}. Не добавлено: {list}","uz":"Qo‘shildi: {total} tadan {n}. Qo‘shilmadi: {list}"},
   // V3120_I18N — сообщения сервера — END
   // TEST_DATA_WIPE_V1 — сообщения сервера (services/test-data-wipe.js)
   "Удаление тестовых данных нельзя начинать внутри другой транзакции — только отдельно, при запуске.": {"en":"Test data deletion cannot start inside another transaction — only on its own, at startup.","ru":"Удаление тестовых данных нельзя начинать внутри другой транзакции — только отдельно, при запуске.","uz":"Test ma’lumotlarini o‘chirishni boshqa tranzaksiya ichida boshlab bo‘lmaydi — faqat alohida, ishga tushishda."},   // TEST_DATA_WIPE_V1

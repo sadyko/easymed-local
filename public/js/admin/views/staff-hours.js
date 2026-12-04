@@ -635,25 +635,36 @@ function openExceptionDialog(list, { anchor = null, date = null, kind = 'vacatio
       saveBtn.disabled = true;
       const impact = await checkImpact({ user_ids: persons.map((p) => Number(p.id)), exception: x });
       if (!(await confirmImpact(impact))) { saveBtn.disabled = false; return; }
-      let done = 0;
+      // Ревью 3 — каждому выбранному своя попытка: отказ одному не останавливает остальных
+      // (прежде прерывал цикл, а тост отказа затирался тостом успеха). Итог — ОДИН тост;
+      // не добавленные остаются выбранными, добавленные из выбора уходят.
+      const done = []; const failed = [];
       for (const p of persons) {
         const own = impact.failed ? 0 : (persons.length === 1 ? (impact.count || 0) : (impact.items || []).filter((i) => Number(i.user_id) === Number(p.id)).length);
         try {
           await rpc('staff_hours_exception_add', { user_id: Number(p.id), ...x, ...(note.value.trim() ? { note: note.value.trim() } : {}), impact_count: own });
-          done++;
+          done.push(p);
         } catch (e) {
-          toast(trf('{name}: {msg}', { name: p.name, msg: tr(errText(e)) }), 'fail');
-          break;
+          failed.push({ p, reason: tr(errText(e)) });
         }
       }
       m.close();
-      if (done) { toast(done > 1 ? trf('Исключение добавлено сотрудникам: {n}.', { n: done }) : tr('Исключение добавлено.'), 'ok'); state.selected.clear(); }
+      for (const p of done) state.selected.delete(Number(p.id));
+      toast(exceptionSummary(persons.length, done, failed), failed.length ? (done.length ? 'warn' : 'fail') : 'ok');
       await reload();
     },
   }, Icon('Check', { size: 14 }), ' ', tr('Сохранить'));
   m.foot.appendChild(h('button', { class: 'btn', type: 'button', onclick: m.close }, 'Отмена'));
   m.foot.appendChild(h('span', { class: 'grow' }));
   m.foot.appendChild(saveBtn);
+}
+
+/** Итог «Исключения» нескольким: всем — «добавлено», одному не удалось — его имя и причина. */
+function exceptionSummary(total, done, failed) {
+  if (!failed.length) return done.length > 1 ? trf('Исключение добавлено сотрудникам: {n}.', { n: done.length }) : tr('Исключение добавлено.');
+  if (total === 1) return trf('{name}: {msg}', { name: failed[0].p.name, msg: failed[0].reason });
+  const list = failed.map((f) => `${f.p.name} — ${f.reason}`).join('; ');
+  return trf('Добавлено: {n} из {total}. Не добавлено: {list}', { n: done.length, total, list });
 }
 
 // ---------------------------------------------------------------------------
