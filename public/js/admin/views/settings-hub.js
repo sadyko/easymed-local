@@ -273,6 +273,8 @@ export const GROUPS = [   // ROLE_REPORTS_SETTINGS_V1 — экспорт рад�
             { label: 'Роли',       desc: 'Кто что видит: роли и разделы меню',       icon: 'Settings', live: true, action: () => openSection('roles'), section: 'roles' },
             // DEPARTMENTS_V1 — свой экран вместо таблицы из трёх колонок.
             { label: 'Отделы',     desc: 'Руководитель, команда, помещения и снабжение каждого отдела', icon: 'Building', live: true, action: nav('departments'), route: 'departments' },
+            // STAFF_HOURS_V1 — график всех сотрудников по отделам; видят право «Рабочие часы» и заведующие отделами.
+            { label: 'Рабочие часы', desc: 'График, отпуска и больничные сотрудников', icon: 'Clock', live: true, action: nav('staff-hours'), route: 'staff-hours' },
         ],
     },
     {

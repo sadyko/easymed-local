@@ -101,6 +101,9 @@ const FULL_ACCESS_ONLY = {
     'employees':          'EMPLOYEE_EDITOR — REST /api/users только для admin',
     // CLINIC_API_STEP7_V1 — подключения и ключи API: окно «API» в «Ролях» или администратор
     'api-settings':       'CLINIC_API_STEP7_V1 — подключения и ключи API: окно «API» в «Ролях» или администратор',
+    // STAFF_HOURS_V1 — строка «Рабочие часы» (adminDefault): ключом раздела не открывается — только
+    // уровнем окна в «Ролях», администратором и заведованием отделом (/api/auth/me, staff-hours.test.mjs).
+    'staff-hours':        'STAFF_HOURS_V1 — окно «Рабочие часы» в «Ролях», администратор или заведующий отделом (/me)',
     // META_LEADS_V1 — явное `return false`: токен Meta открывает заявки всей
     // страницы клиники; окно «Meta: заявки из рекламы» в «Ролях» или администратор.
     'meta-settings':      'META_LEADS_V1 — токен Meta: окно «Meta: заявки из рекламы» в «Ролях» или администратор',

@@ -53,8 +53,10 @@ export async function rehydrateUserFromSession() {
     // Ревью-2 — act_as_id: номер вкладки от ЭТОГО /me, по которому собирается
     // экран; admin.js boot() ставит его поверх раннего (act-as-client.js setTabActAs).
     const actAsId = Number.isInteger(data.act_as_id) && data.act_as_id > 0 ? data.act_as_id : 0;
-    if (data.act_as_ended) return { ...user, act_as_ended: data.act_as_ended, act_as_id: actAsId };
-    return { ...user, act_as_id: actAsId };
+    // STAFF_HOURS_V1 — «Рабочие часы» вошедшего едут рядом с пользователем (actorFromUser → state.user).
+    const extra = data.staff_hours ? { staff_hours: data.staff_hours } : {};
+    if (data.act_as_ended) return { ...user, act_as_ended: data.act_as_ended, act_as_id: actAsId, ...extra };
+    return { ...user, act_as_id: actAsId, ...extra };
 }
 
 // PASSWORD_CHANGE_V2 (2026-09-23) — здесь жили облачный сброс пароля при
@@ -162,6 +164,9 @@ export function actorFromUser(u) {
         acting_admin: (u.acting_admin && u.acting_admin.id != null)
             ? { id: u.acting_admin.id, full_name: u.acting_admin.full_name || '' }
             : null,
+        // STAFF_HOURS_V1 — «Рабочие часы»: { view, edit } из /api/auth/me (permissions.js staffHoursMe).
+        // Заведующий отделом открывает экран без строки в «Ролях», и оболочке это знать неоткуда, кроме /me.
+        staff_hours: { view: !!(u.staff_hours && u.staff_hours.view), edit: !!(u.staff_hours && u.staff_hours.edit) },
     };
 }
 

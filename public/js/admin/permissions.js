@@ -274,6 +274,23 @@ export function forgetOwnDepartment(departmentId) {
     return true;
 }
 
+/**
+ * STAFF_HOURS_V1 — «Рабочие часы» вошедшего: { view, edit } из /api/auth/me (staff_hours,
+ * server/routes/auth.js → rpc/staff-hours.js staffHoursAccess). view — право «Рабочие часы»
+ * или заведование работающим отделом; edit — менять хоть кого-то.
+ *
+ * Это ответ СЕРВЕРА о человеке, а не уровень роли: заведующий отделом видит и меняет свой
+ * отдел без всякой галочки в «Ролях» (решение владельца №2), и оболочке узнать об этом
+ * больше неоткуда. Предпросмотр роли («Настройки → Роли») о читателе ничего не наследует —
+ * как и отдел (ownDepartmentId выше): в предпросмотре — «нет», решает уровень роли.
+ */
+export function staffHoursMe() {
+    if (_preview) return { view: false, edit: false };
+    const u = (typeof window !== 'undefined' && window.easymed && window.easymed.state && window.easymed.state.user) || null;
+    const s = u && u.staff_hours;
+    return { view: !!(s && s.view), edit: !!(s && s.edit) };
+}
+
 function rememberRoles(names) {
     const out = [];
     for (const n of (names || [])) {
@@ -910,6 +927,7 @@ const SETTINGS_TILE_KEYS = [...SETTINGS_ROWS.values()].filter((r) => !r.locked).
 // Маршрут экрана → окно-плитка настроек, которой он принадлежит.
 const SETTINGS_ROUTE_TILE = {
     'employees': 'settings.employees',
+    'staff-hours': 'settings.staff_hours',   // STAFF_HOURS_V1 — заведующему отделом сверх того /me (isRouteAllowed)
     'services': 'settings.services',
     'settings:patients': 'settings.patients',
     'documents': 'settings.documents',
@@ -1213,6 +1231,9 @@ export function isRouteAllowed(view) {
     // решает само; ненастроенное — прежние строки ниже, как было. Ревью C1/I1:
     // администратор (в том числе администратор-врач) открывает любую плитку,
     // кроме закрытой его собственной ролью.
+    // STAFF_HOURS_V1 — «Рабочие часы»: заведующий отделом открывает экран без строки в «Ролях»
+    // (сервер отдаёт ему только его отделы — rpc/staff-hours.js); иначе — окно роли, как плитка.
+    if (view === 'staff-hours' && staffHoursMe().view) return true;
     const tileKey = view ? SETTINGS_ROUTE_TILE[view] : null;
     if (tileKey && (_effective == null || actorIsAdmin())) return settingsTileLevel(tileKey) !== 'none';
     // Ревью 3.22.0 M1 — ссылки для рекламы ушли из плиток (SETTINGS_ROUTE_TILE),

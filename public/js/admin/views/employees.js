@@ -25,6 +25,7 @@ import { isRouteAllowed } from '../permissions.js';   // DOCTOR_PROFILE_V1 — �
 // ADMIN_ACT_AS_V1 — «Войти как сотрудник» (строка и карточка), «Входы от имени» в карточке
 import { canStartActAs, actAsTargetOk, startActAs, isActingNow } from '../act-as-client.js';
 import { actAsHistoryPane } from './act-as-history.js';
+import { staffSectionTabs } from './staff-hours.js';   // STAFF_HOURS_V1 — вкладки «Список · Рабочие часы»
 
 const SPEC_TAKEN = 'Эта специальность уже выбрана.';   // DOCTOR_PROFILE_V1 — макет «Публичный профиль»
 
@@ -196,9 +197,11 @@ let branches = [];
 let services = [];
 let serviceTypes = [];       // RATES_FILTERS_V2 — the clinic's own types (service_types)
 let serviceCategories = [];  // and categories (service_categories)
+let navigateTo = null;       // STAFF_HOURS_V1 — переход оболочки (вкладка «Рабочие часы»)
 
-export async function renderEmployees(container) {
+export async function renderEmployees(container, { onNavigate = null } = {}) {
     clear(container);
+    navigateTo = onNavigate;
     showArchive = false;   // вход в раздел — всегда со списка работающих
     const root = h('div', { class: 'fade-in emp-page' });   // DOCTOR_PROFILE_V1 — .emp-page: шапка списка переносится на ширине телефона
     container.appendChild(root);
@@ -208,6 +211,9 @@ export async function renderEmployees(container) {
 async function paint(root) {
     clear(root);
     const acc = empAccess();   // ADMIN_ROWS_GRANTABLE_V1
+    // STAFF_HOURS_V1 — вкладки «Список · Рабочие часы»: «Список» — этот экран, как был; вторая
+    // ведёт на #staff-hours. Нет права на «Рабочие часы» — нет и полосы.
+    if (isRouteAllowed('staff-hours')) root.appendChild(staffSectionTabs('employees', navigateTo));
     // EMP_ARCHIVE_V1 — переключатель «Архив». Живёт в шапке рядом с «Новый
     // сотрудник»: это не фильтр таблицы, а другой список.
     const archiveBtn = h('button', { class: 'btn btn-outline btn-sm', type: 'button' }, 'Архив');

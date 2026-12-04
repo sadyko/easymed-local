@@ -42,8 +42,9 @@ const checkInput = (id, key) => h('input', { type: 'checkbox', id, 'data-sh': ke
  * @param {() => void} [o.onCancel] — есть: в подвале кнопка «Отмена»
  * @param {boolean} [o.weekdaysOption] — галочка «Применить ко всем будням (Пн–Пт)»
  * @param {boolean} [o.footer] — свой подвал с «Сохранить» (в окне поверх экрана подвал — у окна)
+ * @param {boolean} [o.workingToggle] — галочка «Рабочий день»; без неё день всегда рабочий («Другие часы» исключения)
  */
-export function dayEditor({ value = null, onSave = null, onCancel = null, weekdaysOption = false, footer = true, saveLabel = 'Сохранить' } = {}) {
+export function dayEditor({ value = null, onSave = null, onCancel = null, weekdaysOption = false, footer = true, saveLabel = 'Сохранить', workingToggle = true } = {}) {
   const v = normalizeDay(value && typeof value === 'object' ? value : { enabled: true });
   const id = 'sh-day-' + (++SEQ);
   const enabled = checkInput(id + '-on', 'enabled');
@@ -54,7 +55,7 @@ export function dayEditor({ value = null, onSave = null, onCancel = null, weekda
   const lunchFrom = timeInput(id + '-lf', 'lunchFrom', v.lunchFrom, 'Начало обеда');
   const lunchTo = timeInput(id + '-lt', 'lunchTo', v.lunchTo, 'Конец обеда');
   const weekdays = weekdaysOption ? checkInput(id + '-wd', 'weekdays') : null;
-  setOn(enabled, v.enabled); setOn(night, v.overnight); setOn(lunch, v.lunchEnabled);
+  setOn(enabled, workingToggle ? v.enabled : true); setOn(night, v.overnight); setOn(lunch, v.lunchEnabled);
   if (weekdays) setOn(weekdays, false);
   const alert = h('div', { class: 'sh-day-err', role: 'alert', 'data-sh': 'alert' });
   alert.hidden = true;
@@ -90,7 +91,7 @@ export function dayEditor({ value = null, onSave = null, onCancel = null, weekda
   const check = (input, inputId, label, extra = null) => h('div', { class: 'sh-check' }, input, h('label', { for: inputId }, label), extra);
   const saveBtn = footer ? h('button', { class: 'btn btn-primary btn-sm', type: 'button', 'data-sh': 'save', onclick: submit }, Icon('Check', { size: 14 }), ' ', tr(saveLabel)) : null;
   const node = h('div', { class: 'sh-day', 'data-sh': 'dayEditor' },
-    check(enabled, id + '-on', 'Рабочий день'),
+    workingToggle ? check(enabled, id + '-on', 'Рабочий день') : null,
     h('div', { class: 'sh-day-times' },
       h('div', { class: 'field sh-day-field' }, h('label', { for: id + '-from' }, 'С'), from),
       h('div', { class: 'field sh-day-field' }, h('label', { for: id + '-to' }, 'До'), to)),

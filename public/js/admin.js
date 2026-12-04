@@ -107,6 +107,7 @@ import { renderDoctorPay } from './admin/views/doctor-pay.js?v=rh2';   // DOCTOR
 import { renderCashierSettings } from './admin/views/cashier-settings.js?v=shiftmode1';   // CASHIER_SHIFT_MODE_V1
 import { renderRoomsSetup } from './admin/views/rooms-setup.js?v=jrn1';   // ROOMS_SETUP_V1 — кабинеты и палаты одним разделом; JOURNALS_V1_WARD_CLASS — класс палаты
 import { renderDepartments } from './admin/views/departments.js?v=dept1';   // DEPARTMENTS_V1 — отделы: руководитель, команда, помещения, снабжение
+import { renderStaffHours } from './admin/views/staff-hours.js';   // STAFF_HOURS_V1 — «Рабочие часы»: неделя по отделам, отпуска, ночные смены
 import { renderTelegramSettings } from './admin/views/telegram-settings.js?v=tg3';   // TELEGRAM_BOT_V1
 import { renderTelephonySettings } from './admin/views/telephony-settings.js?v=tel1';   // TELEPHONY_V1 — Binotel call-center integration
 import { renderReferrals, TABS as REFERRAL_TABS } from './admin/views/referrals.js?v=ref1';   // REFERRALS_RAIL_SUB_V2 — вкладки подпунктами в колонке   // REFERRALS_CRM_V1 — «Реферирование» под CRM
@@ -413,6 +414,7 @@ const CRUMBS = {
     'telegram-deeplinks': ['Insights', 'Settings', 'Ссылки для рекламы в Telegram'],   // TG_DEEPLINK_V1
     'sms-settings': ['Insights', 'Settings', 'SMS-информирование'],   // SMS_INFORM_V1
     'departments': ['Insights', 'Settings', 'Отделы'],   // DEPARTMENTS_V1
+    'staff-hours': ['Insights', 'Settings', 'Рабочие часы'],   // STAFF_HOURS_V1
     'crm-settings': ['Insights', 'Settings', 'CRM-канбан'],   // CRM_CONFIG_V1
     referrals:      ['Insights', 'Settings', 'Реферирование'],   // REFERRALS_NAV_V1; REFERRALS_TO_COMMERCE_V1 — инструмент витрины
     'visibility-settings': ['Insights', 'Settings', 'Видимость разделов'],   // NAV_VISIBILITY_V1
@@ -902,6 +904,7 @@ const PARENT_OF = {
     'inpatient-settings': 'settings',   // INPATIENT_REQUIRED_V1 — плитка «Помещений»
     'cashier-settings': 'settings', 'rooms-setup': 'settings', 'updates': 'settings',
     'departments': 'settings',   // DEPARTMENTS_V1
+    'staff-hours': 'settings',   // STAFF_HOURS_V1 — плитка «Управления пользователями и сотрудниками»
     'subscription': 'settings', 'clinic-data': 'settings',
     'lan-address': 'settings',   // LAN_ADDRESS_V1
     'reference-lists': 'settings',   // REFERENCE_LISTS_V1
@@ -1595,6 +1598,7 @@ async function renderViewInner(viewRoot, viewName, ctx) {
             case 'daily-report': return void await renderDailyReport(viewRoot);   // DAILY_REPORT_BOT_V1 — только администратор (permissions.js)
             case 'commerce-ai': return void await renderAiAssistant(viewRoot);   // AI_CHAT_V1 — инструмент «ИИ-помощник»
             case 'employees':     return void await renderEmployees(viewRoot, ctx);   // EMPLOYEE_EDITOR_V1 — Сотрудники
+            case 'staff-hours':   return void await renderStaffHours(viewRoot, ctx);   // STAFF_HOURS_V1 — Рабочие часы
             case 'documents-settings': return void await renderDocumentsSettings(viewRoot, ctx);   // DOCUMENTS_SETTINGS_V1
             // SETTINGS_SPLIT_V1 — ctx passed on purpose: it still carries
             // payload.sub, which is how the retired '#updates/subscription'
@@ -3649,6 +3653,14 @@ async function onAuthed(userRow, { fresh = false } = {}) {
     // boot() уже отработал с пустым window.CLINIC, строка осталась пустой до F5.
     paintClinicBrand();
     await initBranchContext(supabase, userRow);
+    // STAFF_HOURS_V1 — вход формой: ответ /login «Рабочих часов» не несёт (их отдаёт /me), а без
+    // них заведующему отделом экран «Рабочие часы» был бы закрыт до перезагрузки. Спросить один раз.
+    if (fresh && !userRow.staff_hours) {
+        try {
+            const { data } = await supabase.auth.getUser();
+            if (data && data.staff_hours) userRow = { ...userRow, staff_hours: data.staff_hours };
+        } catch (e) { /* не прочиталось — решает уровень роли, как без /me */ }
+    }
     state.user = actorFromUser(userRow);
     await applyActorPermissions(state.user);
     await loadNavVisibility();   // NAV_VISIBILITY_V1 — до первой отрисовки меню

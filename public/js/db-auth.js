@@ -54,7 +54,10 @@ export function makeAuthBridge({ fetch, base }) {
     // Ревью-2 — act_as_id: номер входа от имени, под который собирается экран
     // (номер вкладки, X-Em-Act-As; 0 — без входа от имени).
     const actAsId = Number.isInteger(json.act_as_id) && json.act_as_id > 0 ? json.act_as_id : 0;
-    return { data: { user: json.user, act_as_ended: json.act_as_ended || null, act_as_id: actAsId }, error: null };
+    // STAFF_HOURS_V1 — staff_hours: { view, edit } — «Рабочие часы» вошедшего (право или заведование
+    // отделом): по нему оболочка открывает заведующему экран (permissions.js staffHoursMe). Старый сервер — null.
+    const staffHours = json.staff_hours && typeof json.staff_hours === 'object' ? { view: !!json.staff_hours.view, edit: !!json.staff_hours.edit } : null;
+    return { data: { user: json.user, act_as_ended: json.act_as_ended || null, act_as_id: actAsId, staff_hours: staffHours }, error: null };
   }
 
   async function getSession() {
