@@ -397,10 +397,12 @@ const isDateOnly = (ms) => ms % 60000 === 0 && minutesOfLocal(ms) === 0;
  * визит, минута начала). Границы — с запасом в сутки, попадание — в миллисекундах
  * (та же оговорка про две формы ISO, что у loadBusy). Сбой чтения — пусто и
  * предупреждение в журнал: старая база без колонок не роняет календарь.
+ * Экспорт — STAFF_HOURS_V1 (ревью 3): «записи вне новых часов» (rpc/staff-hours.js
+ * staff_hours_impact) считают строки визитов этим же правилом, без копии.
  * @returns {Array<{doctor_id:number, visit_id:number, line_ids:number[], startMs:number, endMs:number,
  *   durationMin:number, status:string, patient_id:number, patient_name:string, visit_doctor_id:number|null, names:string[]}>}
  */
-function loadLineBusy(db, { doctorIds, fromMs, toMs, excludeVisitId = null }) {
+export function loadLineBusy(db, { doctorIds, fromMs, toMs, excludeVisitId = null }) {
   const ids = [...new Set((doctorIds || []).map(Number).filter(isPosInt))];
   if (!ids.length) return [];
   const pad = 24 * 3600 * 1000;

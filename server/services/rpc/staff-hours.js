@@ -22,7 +22,7 @@ import { readIdentity } from '../branch-sync/identity.js';
 import { bookableRole } from './branch-hours.js';
 import { normalizeDay, normalizeWeek, weekIsSet, weekProblemOf, exceptionProblem } from '../../../public/js/shared/staff-hours-format.js';
 import { windowSegments, BUSY_STATUSES, DEFAULT_DURATION_MIN } from './slot-engine.js';
-import { resourceDay, localMidnight, localDayIso } from './calendar.js';   // шаг 8 — окно по дате: то же, что у календаря, без копии
+import { resourceDay, localMidnight, localDayIso, loadLineBusy } from './calendar.js';   // шаг 8 — окно по дате: то же, что у календаря, без копии; ревью 3 — строки визитов
 import { patientDataRefusal } from '../../db/patient-data-gate.js';
 
 export class RpcError extends Error {
@@ -408,11 +408,66 @@ const VISITS_SQL = `
    ORDER BY v.visit_date, v.id
    LIMIT ${IMPACT_SCAN}`;
 
+// Ревью 3 — верхняя граница окна строк визитов (loadLineBusy ищет окном; у записей её нет).
+// Год 9000, а не «бесконечность»: граница уходит в запрос ISO-строкой, а год больше 9999
+// пишется '+010000-…' и в сравнении строк оказался бы РАНЬШЕ любой даты.
+const IMPACT_HORIZON_MS = Date.UTC(9000, 0, 1);
+
+/**
+ * Будущие записи одного человека r (строка personRows), которые не помещаются в окно
+ * при предлагаемой правке: days — дни недели, proposed — новое исключение (exceptionArg).
+ * Запись — это (1) визит, где он врач (visits.doctor_id), и (2) ревью 3 — строка чужого
+ * визита со СВОИМ врачом и временем (visit_services.doctor_id + scheduled_at: ЭКГ врача Б
+ * в визите пациента к врачу А). Строки — тем же правилом, что держит время в календаре
+ * (calendar.js loadLineBusy: визит в BUSY_STATUSES, строка не отменена, не товар, не
+ * возвращена, не «на дату», не врач самого визита; строки одной записи на одну минуту —
+ * одна запись, длительности складываются), без копии. Одна запись дважды не попадает.
+ */
+function impactItemsOf(db, r, { days = null, proposed = null, nowMs, showPatient = false }) {
+  const hours = days ? JSON.stringify(proposedWeek(r.working_hours, days)) : r.working_hours;
+  const exceptions = db.prepare(`SELECT id, kind, date_from, date_to, hours, cancelled_at, created_at FROM staff_hours_exceptions
+                                  WHERE user_id = ? AND cancelled_at IS NULL`).all(r.id);
+  // Новое исключение — младше всех («Другие часы»: последнее заведённое в силе).
+  if (proposed) exceptions.push({ id: Number.MAX_SAFE_INTEGER, ...proposed, cancelled_at: null, created_at: '9999-12-31T23:59:59Z' });
+  const byDay = new Map();
+  const seen = new Set();
+  const items = [];
+  const consider = ({ visitId, startMs, durationMin, service, patient }) => {
+    const key = `${visitId}:${startMs}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const dayIso = localDayIso(startMs);
+    if (!byDay.has(dayIso)) byDay.set(dayIso, windowSegments(personDayWindow(db, { branchId: r.branch_id, hours, exceptions, dayIso }).win));
+    // Минуты от местной полуночи и длина — как календарь держит запись (calendar.js loadBusy / absenceRefusal).
+    const s = (startMs - localMidnight(dayIso).getTime()) / 60000;
+    const e = s + durationMin;
+    if (byDay.get(dayIso).some((seg) => seg.from <= s && e <= seg.to)) return;
+    const t = new Date(startMs);
+    items.push({
+      visit_id: visitId, user_id: r.id, person: r.full_name || '', date: dayIso,
+      time: `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`,
+      service: service || '',
+      ...(showPatient ? { patient: patient || '' } : {}),
+    });
+  };
+  for (const v of db.prepare(VISITS_SQL).all(r.id, new Date(nowMs).toISOString(), ...BUSY_STATUSES)) {
+    const startMs = Date.parse(v.visit_date);
+    if (!Number.isFinite(startMs)) continue;
+    consider({ visitId: v.id, startMs, durationMin: Math.max(1, Number(v.duration_minutes) || DEFAULT_DURATION_MIN), service: v.service, patient: v.patient });
+  }
+  for (const g of loadLineBusy(db, { doctorIds: [r.id], fromMs: nowMs, toMs: IMPACT_HORIZON_MS })) {
+    if (g.startMs < nowMs) continue;   // как у записей: начало не раньше «сейчас»
+    consider({ visitId: g.visit_id, startMs: g.startMs, durationMin: g.durationMin, service: g.names.join(', '), patient: g.patient_name });
+  }
+  return items;
+}
+
 /**
  * staff_hours_impact({ user_ids, days?, exception? }) → { count, items }.
- * Будущие записи (BUSY_STATUSES, начало не раньше «сейчас», врач — этот человек),
- * которые НЕ помещаются в окно при предлагаемой правке: days — дни недели (как у
- * staff_hours_save), exception — новое исключение (как у staff_hours_exception_add).
+ * Будущие записи (BUSY_STATUSES, начало не раньше «сейчас», врач — этот человек: визит
+ * или строка чужого визита — impactItemsOf), которые НЕ помещаются в окно при
+ * предлагаемой правке: days — дни недели (как у staff_hours_save), exception — новое
+ * исключение (как у staff_hours_exception_add).
  * Без правки — записи вне нынешних часов. Записи, которые уже были вне часов, тоже
  * в списке: после сохранения они вне часов, которые будут в силе.
  * items: { visit_id, user_id, person, date, time, service, patient? } — patient только
@@ -428,33 +483,9 @@ export function staffHoursImpact(db, args, user) {
   const rows = personRows(db, ids);
   requireEditAll(db, access, rows);
   const showPatient = patientDataRefusal('patients', user, db) == null;
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
   const items = [];
-  for (const r of rows) {
-    const hours = days ? JSON.stringify(proposedWeek(r.working_hours, days)) : r.working_hours;
-    const exceptions = db.prepare(`SELECT id, kind, date_from, date_to, hours, cancelled_at, created_at FROM staff_hours_exceptions
-                                    WHERE user_id = ? AND cancelled_at IS NULL`).all(r.id);
-    // Новое исключение — младше всех («Другие часы»: последнее заведённое в силе).
-    if (proposed) exceptions.push({ id: Number.MAX_SAFE_INTEGER, ...proposed, cancelled_at: null, created_at: '9999-12-31T23:59:59Z' });
-    const byDay = new Map();
-    for (const v of db.prepare(VISITS_SQL).all(r.id, nowIso, ...BUSY_STATUSES)) {
-      const startMs = Date.parse(v.visit_date);
-      if (!Number.isFinite(startMs)) continue;
-      const dayIso = localDayIso(startMs);
-      if (!byDay.has(dayIso)) byDay.set(dayIso, windowSegments(personDayWindow(db, { branchId: r.branch_id, hours, exceptions, dayIso }).win));
-      // Минуты от местной полуночи и длина — как календарь держит запись (calendar.js loadBusy / absenceRefusal).
-      const s = (startMs - localMidnight(dayIso).getTime()) / 60000;
-      const e = s + Math.max(1, Number(v.duration_minutes) || DEFAULT_DURATION_MIN);
-      if (byDay.get(dayIso).some((seg) => seg.from <= s && e <= seg.to)) continue;
-      const t = new Date(startMs);
-      items.push({
-        visit_id: v.id, user_id: r.id, person: r.full_name || '', date: dayIso,
-        time: `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`,
-        service: v.service || '',
-        ...(showPatient ? { patient: v.patient || '' } : {}),
-      });
-    }
-  }
+  for (const r of rows) items.push(...impactItemsOf(db, r, { days, proposed, nowMs, showPatient }));
   items.sort((x, y) => x.date.localeCompare(y.date) || x.time.localeCompare(y.time) || x.visit_id - y.visit_id);
   return { count: items.length, items: items.slice(0, IMPACT_LIMIT) };
 }

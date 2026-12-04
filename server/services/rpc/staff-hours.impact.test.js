@@ -78,6 +78,42 @@ test('impact: запись в 16:00, новые часы до 14:00 — одна
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM staff_hours_exceptions').get().n, 0);
 });
 
+test('ревью 3: строка визита со своим врачом и временем — тоже запись этого врача (как занятость календаря)', () => {
+  const db = clinic();
+  db.prepare("INSERT INTO services (id, name, price, type, requires_doctor, duration_minutes) VALUES (31, 'ЭКГ', 50000, 'procedure', 1, 30), (32, 'Холтер', 50000, 'procedure', 1, 15)").run();
+  const visit = (doctor, when, status = 'scheduled') => Number(db.prepare(
+    "INSERT INTO visits (patient_id, doctor_id, visit_date, status, service_id, duration_minutes) VALUES (77, ?, ?, ?, 30, 30)").run(doctor, when, status).lastInsertRowid);
+  const line = (vid, doctor, when, { service = 31, status = 'added' } = {}) => db.prepare(
+    'INSERT INTO visit_services (visit_id, service_id, doctor_id, scheduled_at, unit_price, total, status) VALUES (?, ?, ?, ?, 50000, 50000, ?)').run(vid, service, doctor, when, status);
+  // Визит пациента к врачу 10 в 11:00; ЭКГ и Холтер в нём делает врач 11 в 15:00.
+  const vid = visit(10, at(D, 11));
+  line(vid, 11, at(D, 15));
+  line(vid, 11, at(D, 15), { service: 32 });                    // вторая услуга той же записи на ту же минуту — одна запись
+  line(vid, 11, at(D, 0));                                       // «на дату» (местная полночь) — время врача не держит
+  line(vid, 11, at(D, 17), { status: 'cancelled' });             // отменённая строка
+  line(vid, 10, at(D, 15));                                      // строка врача самого визита — его время и есть визит
+  line(visit(10, at(D, 12), 'cancelled'), 11, at(D, 16));        // визит отменён
+  line(visit(10, at(localDay(-1), 12)), 11, at(localDay(-1), 16)); // прошедшая
+
+  const vac = staffHoursImpact(db, { user_ids: [11], exception: { kind: 'vacation', date_from: D, date_to: D } }, ADMIN);
+  assert.deepEqual(vac.items.map((i) => i.time), ['10:00', '15:00'], 'своя запись врача 11 и строка в чужом визите');
+  assert.equal(vac.count, 2);
+  assert.deepEqual(vac.items[1], { visit_id: vid, user_id: 11, person: 'Врач Без Графика', date: D, time: '15:00', service: 'ЭКГ, Холтер', patient: 'Пациент Тестов' },
+    'та же форма, что у записи; две услуги одной минуты — одна запись');
+  // Новые часы до 14:00 — строка 15:00 вне их, запись 10:00 — в них.
+  assert.deepEqual(staffHoursImpact(db, { user_ids: [11], days: { [weekdayOf(D)]: { enabled: true, from: '09:00', to: '14:00' } } }, ADMIN)
+    .items.map((i) => [i.visit_id, i.time]), [[vid, '15:00']]);
+  // Строка держит 15:00–15:45 (ЭКГ 30 + Холтер 15 минут): конец смены 15:30 её задевает, 15:45 — нет.
+  assert.equal(staffHoursImpact(db, { user_ids: [11], days: { [weekdayOf(D)]: { enabled: true, from: '09:00', to: '15:30' } } }, ADMIN).count, 1);
+  assert.equal(staffHoursImpact(db, { user_ids: [11], days: { [weekdayOf(D)]: { enabled: true, from: '09:00', to: '15:45' } } }, ADMIN).count, 0);
+  // Врач визита: строка его же визита не задваивает запись.
+  const own = staffHoursImpact(db, { user_ids: [10], exception: { kind: 'vacation', date_from: D, date_to: D } }, ADMIN);
+  assert.deepEqual(own.items.map((i) => i.time), ['10:00', '11:00', '16:00']);
+  // Оба врача разом — у каждого своё.
+  const both = staffHoursImpact(db, { user_ids: [10, 11], exception: { kind: 'sick', date_from: D, date_to: D } }, ADMIN);
+  assert.deepEqual(both.items.map((i) => `${i.user_id} ${i.time}`), ['10 10:00', '11 10:00', '10 11:00', '11 15:00', '10 16:00']);
+});
+
 test('impact: ночная смена накануне — утро дня записи рабочее (хвост смены)', () => {
   const db = clinic();
   db.prepare("INSERT INTO visits (patient_id, doctor_id, visit_date, status, service_id, duration_minutes) VALUES (77, 10, ?, 'scheduled', 30, 30)").run(at(D, 7));
