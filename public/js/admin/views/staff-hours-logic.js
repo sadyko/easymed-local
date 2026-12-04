@@ -10,7 +10,7 @@
 // дырками ('{n} ч', 'обед {from}–{to}'). Функции принимают переводчик экрана t (i18n.js tr) и
 // по умолчанию отвечают по-русски: так их проверяет тест без DOM, а экран передаёт tr.
 // Спецификация: docs/specs/2026-11-30-staff-hours-design.md §5.
-import { normalizeDay, dayLabel, weekMinutes, WEEK_KEYS } from '../../shared/staff-hours-format.js';
+import { normalizeDay, normalizeWeek, dayLabel, weekMinutes, shiftMinutes, WEEK_KEYS } from '../../shared/staff-hours-format.js';
 import { monthWord, normalizeLang, dateWords } from '../../shared/date-words.js';
 import { pluralRu } from './lab-grouping.js';
 
@@ -167,6 +167,21 @@ export function hoursText(min, t = same, lang = 'ru') {
 /** Часы в неделю у человека (обеды вычтены). */
 export function personWeekMinutes(person) {
   return weekMinutes(person.week || {});
+}
+
+/**
+ * Ревью 3 — часы конкретной недели (режим «По датам»): на каждую дату — исключение
+ * (отпуск, больничный, выходной — 0; «Другие часы» — их часы) или день обычного графика.
+ * Правило дня — то же, что у weekMinutes (shiftMinutes, normalizeWeek).
+ */
+export function personDatesMinutes(person, dates, exceptions) {
+  const week = normalizeWeek(person.week || {});
+  return (dates || []).reduce((sum, ymd) => {
+    const x = exceptionOn(exceptions, person.id, ymd);
+    if (x) return sum + (x.kind === 'hours' ? shiftMinutes({ ...(x.hours || {}), enabled: true }) : 0);
+    const key = WEEK_KEYS[(new Date(utc(ymd)).getUTCDay() + 6) % 7];
+    return sum + shiftMinutes(week[key]);
+  }, 0);
 }
 
 /**

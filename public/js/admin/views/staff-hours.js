@@ -29,7 +29,7 @@ import { tr, trf, getLang } from '../i18n.js';
 import { WEEK_KEYS, WEEK_LABELS, EXCEPTION_KINDS, EXCEPTION_LABELS, exceptionProblem, problemText, dayLabel, normalizeDay } from '../../shared/staff-hours-format.js';
 import {
   KIND_KEYS, KIND_LABELS, KIND_ONE, NO_DEPARTMENT, filterPeople, groupByDepartment, weekDates, addDays, todayYmd,
-  weekTitle, dayMonth, cellModel, hoursText, impactTitle, personWeekMinutes, upcomingExceptions, exceptionDatesText, daysOf,
+  weekTitle, dayMonth, cellModel, hoursText, impactTitle, personWeekMinutes, personDatesMinutes, upcomingExceptions, exceptionDatesText, daysOf,
 } from './staff-hours-logic.js';
 import { dayEditor, openDayEditor, openShModal } from './staff-hours-day.js';
 import { isRouteAllowed } from '../permissions.js';
@@ -318,7 +318,8 @@ function personRow(p, dates) {
         h('span', { class: 'sh-person-main' }, h('span', { class: 'sh-person-name' }, p.name), meta),
         xBtn)));
   WEEK_KEYS.forEach((k, i) => row.appendChild(dayCell(p, k, dates ? dates[i] : null, locked, reason)));
-  const min = personWeekMinutes(p);
+  // Ревью 3 — «По датам» считает показанную неделю (отпуск — 0, «Другие часы» — свои часы).
+  const min = dates ? personDatesMinutes(p, dates, (state.data && state.data.exceptions) || []) : personWeekMinutes(p);
   row.appendChild(h('td', { class: 'sh-total' + (p.hours_set === false ? ' is-unset' : '') }, hoursText(min, tr, getLang())));
   return row;
 }

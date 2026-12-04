@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import {
   KIND_LABELS, KIND_KEYS, KIND_ONE, filterPeople, groupByDepartment, weekDates, addDays, todayYmd,
   weekTitle, cellModel, hoursText, impactTitle, exceptionOn, upcomingExceptions, exceptionDatesText,
-  daysOf, NO_DEPARTMENT,
+  daysOf, NO_DEPARTMENT, personWeekMinutes, personDatesMinutes,
 } from '../views/staff-hours-logic.js';
 
 const DAY = { enabled: true, from: '09:00', to: '18:00', lunchEnabled: false, lunchFrom: '13:00', lunchTo: '14:00', overnight: false };
@@ -173,4 +173,23 @@ test('daysOf: один день на выбранные ключи недели 
   assert.deepEqual(Object.keys(d), ['mon', 'fri']);
   assert.deepEqual(d.mon, DAY);
   assert.notEqual(d.mon, d.fri);
+});
+
+// Ревью 3 — «Часов в неделю» в режиме «По датам» считает конкретную неделю: отсутствие — 0,
+// «Другие часы» — свои часы, остальные дни — по графику.
+test('personDatesMinutes: отпуск — 0, «Другие часы» — свои, остальные дни — по графику; отменённое не в счёт', () => {
+  const p = P(12, 'Пробов Олег', 1, 'doctor');
+  const dates = weekDates('2026-12-03');
+  assert.equal(personDatesMinutes(p, dates, []), personWeekMinutes(p), 'без исключений — как обычный график');
+  assert.equal(personDatesMinutes(p, dates, [{ id: 1, user_id: 12, kind: 'vacation', date_from: '2026-11-30', date_to: '2026-12-06' }]), 0, 'неделя отпуска');
+  const x = [
+    { id: 2, user_id: 12, kind: 'sick', date_from: '2026-11-30', date_to: '2026-11-30' },                  // Пн — 0
+    { id: 3, user_id: 12, kind: 'hours', date_from: '2026-12-01', date_to: '2026-12-01',
+      hours: { enabled: true, from: '09:00', to: '13:00', lunchEnabled: false, lunchFrom: '13:00', lunchTo: '14:00', overnight: false } },  // Вт — 4 ч
+    { id: 4, user_id: 12, kind: 'hours', date_from: '2026-12-06', date_to: '2026-12-06',
+      hours: { enabled: true, from: '20:00', to: '08:00', overnight: true } },                              // Вс (выходной по графику) — 12 ч
+    { id: 5, user_id: 99, kind: 'vacation', date_from: '2026-11-30', date_to: '2026-12-06' },               // чужое
+    { id: 6, user_id: 12, kind: 'day_off', date_from: '2026-12-03', date_to: '2026-12-03', cancelled_at: '2026-12-01' },  // отменено
+  ];
+  assert.equal(personDatesMinutes(p, dates, x), (4 + 3 * 9 + 12) * 60, 'Пн 0 + Вт 4 + Ср–Пт 27 + Вс 12');
 });

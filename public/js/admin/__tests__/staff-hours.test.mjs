@@ -618,3 +618,16 @@ test('«Исключение» двоим, отказали обоим — то�
     assert.equal(textOf(by(root, 'bulkCount')), 'Выбрано: 2');
   } finally { SERVER.add = null; }
 });
+
+test('«По датам»: «Часов в неделю» — по датам недели (неделя отпуска — 0 ч), а не по обычному графику', async () => {
+  SERVER.list = () => ({ ...listData(), exceptions: [...listData().exceptions, { id: 9, user_id: 12, kind: 'vacation', date_from: '2026-11-30', date_to: '2026-12-06', hours: null, note: null }] });
+  const root = await mount();
+  const total = (id) => textOf(walk(rowOf(root, id)).find((e) => String(e.className).startsWith('sh-total')));
+  try {
+    assert.equal(total(12), '44 ч', 'обычный график');
+    datesMode(root).click(); await settle();
+    assert.ok(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].every((k) => textOf(cellOf(root, 12, k)) === 'Отпуск'));
+    assert.equal(total(12), '0 ч', 'неделя отпуска посчитана по обычному графику');
+    assert.equal(total(11), '30 ч', 'Анна: Пн ночь 12 + Вт 9 + Пт 9, Ср–Чт отпуск');
+  } finally { SERVER.list = () => listData(); weekMode(root).click(); }
+});
