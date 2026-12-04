@@ -20,7 +20,7 @@ import { grantAllowsAdminOr } from '../grants.js';
 import { rpcT } from '../server-message.js';
 import { readIdentity } from '../branch-sync/identity.js';
 import { bookableRole } from './branch-hours.js';
-import { normalizeDay, normalizeWeek, weekIsSet, weekProblem, exceptionProblem } from '../../../public/js/shared/staff-hours-format.js';
+import { normalizeDay, normalizeWeek, weekIsSet, weekProblemOf, exceptionProblem } from '../../../public/js/shared/staff-hours-format.js';
 import { windowSegments, BUSY_STATUSES, DEFAULT_DURATION_MIN } from './slot-engine.js';
 import { resourceDay, localMidnight, localDayIso } from './calendar.js';   // шаг 8 — окно по дате: то же, что у календаря, без копии
 import { patientDataRefusal } from '../../db/patient-data-gate.js';
@@ -236,8 +236,9 @@ function requireEditAll(db, access, rows) {
 function daysArg(v) {
   const days = v && typeof v === 'object' && !Array.isArray(v) ? v : null;
   if (!days || !Object.keys(days).length) throw new RpcError(STAFF_HOURS_MESSAGES.noDays, 400);
-  const bad = weekProblem(days);
-  if (bad) throw new RpcError(bad, 400);
+  // «Пт: …» — шаблон словаря, день и причина — ключи словаря: экран переводит отказ целиком (rpcT).
+  const bad = weekProblemOf(days);
+  if (bad) throw rpcT(RpcError, bad.template, bad.params, 400);
   return days;
 }
 

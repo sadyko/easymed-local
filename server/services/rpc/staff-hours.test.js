@@ -288,6 +288,12 @@ test('save: неверный день — 400 с названием дня; пу
   const db = clinic();
   assert.throws(() => staffHoursSave(db, { user_ids: [3], days: { fri: { enabled: true, from: '18:00', to: '09:00' } } }, as(1, 'admin')),
     (e) => e.status === 400 && /^Пт: /.test(e.message));
+  // ревью шагов 1–10: «Пт: …» — шаблон с ключами словаря, а не собранная фраза: экран переводит и день, и причину
+  assert.throws(() => staffHoursSave(db, { user_ids: [3], days: { fri: { enabled: true, from: '18:00', to: '09:00' } } }, as(1, 'admin')),
+    (e) => e.template === '{day}: {problem}' && e.params.day === 'Пт'
+      && e.params.problem === 'Конец смены раньше начала — отметьте «Ночная смена», если смена кончается на следующий день.');
+  assert.throws(() => staffHoursSave(db, { user_ids: [3], days: { monday: { enabled: false } } }, as(1, 'admin')),
+    (e) => e.template === 'Неизвестный день недели «{day}».' && e.params.day === 'monday' && e.message === 'Неизвестный день недели «monday».');
   assert.throws(() => staffHoursSave(db, { user_ids: [3], days: {} }, as(1, 'admin')), (e) => e.status === 400);
   assert.throws(() => staffHoursSave(db, { user_ids: [3], days: { monday: { enabled: false } } }, as(1, 'admin')), (e) => e.status === 400);
   assert.throws(() => staffHoursSave(db, { user_ids: [], days: { mon: { enabled: false } } }, as(1, 'admin')), (e) => e.status === 400);

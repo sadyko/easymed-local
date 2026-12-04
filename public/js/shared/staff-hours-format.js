@@ -8,12 +8,56 @@
 // Чистый модуль: ни DOM, ни базы. Его читают экран «Рабочие часы», карточка сотрудника,
 // RPC staff_hours_* и проверка PATCH /api/users. Сообщения — по-русски, называют поле: их
 // читает заведующая, а не программист. Спецификация: docs/specs/2026-11-30-staff-hours-design.md.
+//
+// ПЕРЕВОД (ревью шагов 1–10). Каждое сообщение проверок — ключ словаря
+// public/js/admin/i18n-strings.js (STAFF_HOURS_PROBLEMS); собранное «Пт: …» — шаблон
+// WEEK_PROBLEM_TEMPLATES.dayPrefix '{day}: {problem}', где день и причина — сами ключи словаря.
+// dayEntryProblem и exceptionProblem отдают ключ; weekProblemOf — { template, params },
+// weekProblem — ту же фразу по-русски. Сервер бросает шаблон (rpcT) — экран переводит отказ
+// слоем запросов; браузер переводит свою проверку problemText(problem, tr).
 export const WEEK_KEYS = Object.freeze(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']);
 export const WEEK_LABELS = Object.freeze({ mon: 'Пн', tue: 'Вт', wed: 'Ср', thu: 'Чт', fri: 'Пт', sat: 'Сб', sun: 'Вс' });
 export const EXCEPTION_KINDS = Object.freeze(['vacation', 'sick', 'day_off', 'hours']);
 export const EXCEPTION_LABELS = Object.freeze({ vacation: 'Отпуск', sick: 'Больничный', day_off: 'Выходной', hours: 'Другие часы' });
 export const MAX_EXCEPTION_DAYS = 366;
 const DAY_MIN = 24 * 60;
+
+/** Все сообщения, которые отдают проверки: каждое — ключ словаря (ru / uz / en). */
+export const STAFF_HOURS_PROBLEMS = Object.freeze({
+  badDay: 'День графика указан неверно.',
+  badTime: 'Укажите время в виде ЧЧ:ММ, например 09:00.',
+  reversed: 'Конец смены раньше начала — отметьте «Ночная смена», если смена кончается на следующий день.',
+  nightTooLong: 'Ночная смена длиннее суток: конец на следующий день должен быть не позже начала. Снимите «Ночная смена», если смена кончается в тот же день.',
+  badLunch: 'Обед: конец раньше начала или время указано неверно (обед не переходит через полночь).',
+  lunchOutside: 'Обед должен быть внутри смены.',
+  badWeek: 'Часы работы указаны неверно.',
+  badException: 'Исключение указано неверно.',
+  badKind: 'Вид исключения: отпуск, больничный, выходной или другие часы.',
+  noDates: 'Укажите даты «с» и «по».',
+  noDate: 'Такой даты нет — проверьте день и месяц.',
+  datesReversed: 'Дата «по» раньше даты «с».',
+  tooLong: 'Исключение не длиннее 366 дней.',   // = MAX_EXCEPTION_DAYS (тест сверяет)
+  noHours: 'Для «Другие часы» укажите часы.',
+});
+/** Собранные сообщения недели — шаблоны словаря; значения дыр day / problem — тоже ключи словаря (кроме чужого ключа дня). */
+export const WEEK_PROBLEM_TEMPLATES = Object.freeze({
+  unknownDay: 'Неизвестный день недели «{day}».',
+  dayPrefix: '{day}: {problem}',
+});
+const P = STAFF_HOURS_PROBLEMS;
+
+/**
+ * Сообщение проверки → текст на языке экрана. problem — ключ (строка) или { template, params };
+ * tr — переводчик экрана (public/js/admin/i18n.js tr), по умолчанию — русский как есть.
+ * Значения дыр, которые сами ключи словаря (день, причина), переводятся тоже.
+ */
+export function problemText(problem, tr = (x) => x) {
+  if (problem == null) return null;
+  if (typeof problem === 'string') return tr(problem);
+  let out = String(tr(problem.template));
+  for (const [k, v] of Object.entries(problem.params || {})) out = out.split('{' + k + '}').join(typeof v === 'string' ? tr(v) : String(v));
+  return out;
+}
 
 const HHMM = /^(\d{1,2}):(\d{2})$/;
 /** '09:30' → 570. Мусор → null (0 — это полночь, настоящее значение). То же правило, что parseHhmm движка. */
@@ -123,40 +167,48 @@ const sentTime = (v, dflt) => (v == null || v === '' ? dflt : minutesOf(v));
  * заведующей, называют поле.
  */
 export function dayEntryProblem(e) {
-  if (!e || typeof e !== 'object' || Array.isArray(e)) return 'День графика указан неверно.';
+  if (!e || typeof e !== 'object' || Array.isArray(e)) return P.badDay;
   if (!isOn(e)) return null;
   const f = sentTime(e.from, DEFAULT_FROM); const t = sentTime(e.to, DEFAULT_TO);
-  if (f == null || t == null) return 'Укажите время в виде ЧЧ:ММ, например 09:00.';
+  if (f == null || t == null) return P.badTime;
   const overnight = !!e.overnight;
-  if (!overnight && t <= f) return 'Конец смены раньше начала — отметьте «Ночная смена», если смена кончается на следующий день.';
+  if (!overnight && t <= f) return P.reversed;
   // Спецификация §1: ночная смена не длиннее суток. «09:00 → 18:00 следующего дня» — 33 часа:
   // это не смена, а забытая отметка «Ночная смена».
-  if (overnight && t > f) return 'Ночная смена длиннее суток: конец на следующий день должен быть не позже начала. Снимите «Ночная смена», если смена кончается в тот же день.';
+  if (overnight && t > f) return P.nightTooLong;
   if (e.lunchEnabled) {
     // Обед отмечен — нужны оба времени (пустые больше не подменяются 13:00–14:00: движок такого
     // обеда не видит, и врача записывали бы на «обед» с экрана).
     const lf = minutesOf(e.lunchFrom); const lt = minutesOf(e.lunchTo);
-    if (lf == null || lt == null || lt <= lf) return 'Обед: конец раньше начала или время указано неверно (обед не переходит через полночь).';
+    if (lf == null || lt == null || lt <= lf) return P.badLunch;
     // Ночью смена — два куска: вечер [from, 24:00) и утро следующего дня [00:00, to)
     // (у «Суток» утро кончается в начале смены). Обед целиком в одном из них.
     const inside = overnight
       ? (lf >= f && lt <= DAY_MIN) || lt <= t
       : lf >= f && lt <= t;
-    if (!inside) return 'Обед должен быть внутри смены.';
+    if (!inside) return P.lunchOutside;
   }
   return null;
 }
 
-/** Неделя целиком: первая ошибка с названием дня («Пт: …») или null. */
-export function weekProblem(raw) {
+/**
+ * Неделя целиком: первая ошибка — { template, params } (ключ словаря и значения дыр) или null.
+ * «Пт: …» — шаблон '{day}: {problem}': день (WEEK_LABELS) и причина (dayEntryProblem) — ключи словаря.
+ */
+export function weekProblemOf(raw) {
   const w = parseWeek(raw);
-  if (w == null) return 'Часы работы указаны неверно.';
+  if (w == null) return { template: P.badWeek, params: {} };
   for (const [k, v] of Object.entries(w)) {
-    if (!WEEK_KEYS.includes(k)) return `Неизвестный день недели «${k}».`;
+    if (!WEEK_KEYS.includes(k)) return { template: WEEK_PROBLEM_TEMPLATES.unknownDay, params: { day: k } };
     const p = dayEntryProblem(v);
-    if (p) return `${WEEK_LABELS[k]}: ${p}`;
+    if (p) return { template: WEEK_PROBLEM_TEMPLATES.dayPrefix, params: { day: WEEK_LABELS[k], problem: p } };
   }
   return null;
+}
+
+/** Неделя целиком: первая ошибка по-русски с названием дня («Пт: …») или null. Перевод — problemText(weekProblemOf(raw), tr). */
+export function weekProblem(raw) {
+  return problemText(weekProblemOf(raw));
 }
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
@@ -170,16 +222,16 @@ export function daysBetweenYmd(a, b) {
 
 /** Исключение { kind, date_from, date_to, hours? }: текст ошибки или null. */
 export function exceptionProblem(x) {
-  if (!x || typeof x !== 'object') return 'Исключение указано неверно.';
-  if (!EXCEPTION_KINDS.includes(x.kind)) return 'Вид исключения: отпуск, больничный, выходной или другие часы.';
-  if (!YMD.test(String(x.date_from || '')) || !YMD.test(String(x.date_to || ''))) return 'Укажите даты «с» и «по».';
-  if (!realYmd(x.date_from) || !realYmd(x.date_to)) return 'Такой даты нет — проверьте день и месяц.';
-  if (x.date_to < x.date_from) return 'Дата «по» раньше даты «с».';
-  if (daysBetweenYmd(x.date_from, x.date_to) + 1 > MAX_EXCEPTION_DAYS) return `Исключение не длиннее ${MAX_EXCEPTION_DAYS} дней.`;
+  if (!x || typeof x !== 'object') return P.badException;
+  if (!EXCEPTION_KINDS.includes(x.kind)) return P.badKind;
+  if (!YMD.test(String(x.date_from || '')) || !YMD.test(String(x.date_to || ''))) return P.noDates;
+  if (!realYmd(x.date_from) || !realYmd(x.date_to)) return P.noDate;
+  if (x.date_to < x.date_from) return P.datesReversed;
+  if (daysBetweenYmd(x.date_from, x.date_to) + 1 > MAX_EXCEPTION_DAYS) return P.tooLong;
   if (x.kind === 'hours') {
     // Часы приезжают объектом (экран) или строкой JSON (колонка staff_hours_exceptions.hours).
     const hours = typeof x.hours === 'string' ? parseWeek(x.hours) : x.hours;
-    if (!hours || typeof hours !== 'object' || !Object.keys(hours).length) return 'Для «Другие часы» укажите часы.';
+    if (!hours || typeof hours !== 'object' || !Object.keys(hours).length) return P.noHours;
     const p = dayEntryProblem({ ...hours, enabled: true });
     if (p) return p;
   }
