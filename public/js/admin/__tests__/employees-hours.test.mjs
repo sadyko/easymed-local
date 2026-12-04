@@ -82,10 +82,18 @@ const LISTED = { ...base, id: 5, username: 'nurse.old', full_name: 'Юсупов
   phone: '+998901110003', working_hours: OLD_SHAPE };
 
 const writes = [];
+// Ревью 3 — «база»: что отдаёт GET /api/users сейчас (другой экран мог её поменять), и
+// отказ чтения. Тест меняет SERVER.users между загрузкой списка и сохранением карточки.
+const SERVER = { users: () => [UNSET, LISTED], listFails: false };
+let listReads = 0;
 globalThis.fetch = async (url, opts = {}) => {
   const u = String(url);
   const method = opts.method || 'GET';
-  if (u === '/api/users' && method === 'GET') return { ok: true, status: 200, json: async () => ({ users: [UNSET, LISTED] }) };
+  if (u === '/api/users' && method === 'GET') {
+    listReads++;
+    if (SERVER.listFails) return { ok: false, status: 500, json: async () => ({ error: { message: 'Нет связи с сервером.' } }) };
+    return { ok: true, status: 200, json: async () => ({ users: SERVER.users() }) };
+  }
   if (u.startsWith('/api/users')) {
     writes.push({ u, method, body: opts.body ? JSON.parse(opts.body) : undefined });
     return { ok: true, status: 200, json: async () => ({ user: {} }) };
@@ -222,4 +230,85 @@ test('новые строки карточки — статьи словаря r
     if (/[Ѐ-ӿ]/.test(e.uz + e.en)) bad.push(k + ' — кириллица');
   }
   assert.deepEqual(bad, []);
+});
+
+// ─── Ревью 3: УСТАРЕВШИЙ СПИСОК НЕ ПЕРЕПИСЫВАЕТ ЧАСЫ ────────────────────────
+// Оболочка держит панели в кэше и показывает их снова без перерисовки (admin.js navigate):
+// «Список» → «Рабочие часы» (сохранили вторник) → «Список» показывал строку, загруженную ДО
+// сохранения, и карточка строилась из неё. Изменённый день уходил ВСЕЙ неделей
+// (ed.getWeek()) — и устаревшие дни молча затирали сохранённое на «Рабочих часах».
+// Теперь: раздел «Рабочее время» перечитывает сотрудника, а сохранение — только изменённые
+// в карточке дни поверх недели, перечитанной прямо перед отправкой.
+const TUE_SAVED = canonical({ from: '07:00', to: '15:00' });
+const withDays = (row, days) => ({ ...row, working_hours: JSON.stringify({ ...JSON.parse(row.working_hours), ...days }) });
+
+test('карточка из устаревшего списка: «Рабочее время» перечитано, уходят изменённые дни поверх хранимой недели', async () => {
+  try {
+    document.body.children.length = 0; writes.length = 0;
+    container = mk('div');
+    await renderEmployees(container);
+    await flush();
+    // «Рабочие часы» сохранили вторник 07:00–15:00 — база изменилась, список на экране — нет.
+    SERVER.users = () => [UNSET, withDays(LISTED, { tue: TUE_SAVED })];
+    const row = tags(container, 'tr').find((r) => textOf(r).includes('@nurse.old'));
+    row.dispatchEvent({ type: 'click', currentTarget: null, preventDefault() {}, stopPropagation() {} });
+    await flush();
+    const card = document.body.children.find((c) => c.className === 'modal');
+    await tab(card, 'Рабочее время');
+    assert.match(textOf(sh(card, 'row')[1]), /07:00–15:00/, 'вторник показан по устаревшей строке списка');
+    editDay(card, 2, { to: '16:00' });
+    await save(card);
+    assert.equal(writes.length, 1);
+    const wh = JSON.parse(writes[0].body.working_hours);
+    assert.deepEqual(wh.tue, TUE_SAVED, 'вторник, сохранённый «Рабочими часами», затёрт устаревшим');
+    assert.deepEqual(wh.wed, canonical({ to: '16:00' }), 'изменённая среда не ушла');
+    assert.deepEqual(wh.mon, canonical({ from: '08:00', to: '17:00' }));
+    assert.deepEqual(wh.thu, canonical({ enabled: false }));
+  } finally { SERVER.users = () => [UNSET, LISTED]; }
+});
+
+test('день поменяли в базе, пока карточка открыта: уходит только изменённый в карточке день', async () => {
+  try {
+    const card = await openCard('nurse.old');
+    await tab(card, 'Рабочее время');
+    editDay(card, 2, { from: '10:00' });
+    SERVER.users = () => [UNSET, withDays(LISTED, { thu: canonical({ from: '10:00', to: '12:00' }) })];
+    await save(card);
+    const wh = JSON.parse(writes[0].body.working_hours);
+    assert.deepEqual(wh.thu, canonical({ from: '10:00', to: '12:00' }), 'четверг из базы затёрт неделей, открытой раньше');
+    assert.deepEqual(wh.wed, canonical({ from: '10:00' }));
+  } finally { SERVER.users = () => [UNSET, LISTED]; }
+});
+
+test('перечитать неделю перед сохранением не удалось — часы не уходят, отказ тостом', async () => {
+  const card = await openCard('nurse.old');
+  await tab(card, 'Рабочее время');
+  editDay(card, 2, { from: '10:00' });
+  SERVER.listFails = true;
+  try {
+    await save(card);
+    assert.equal(writes.length, 0, 'часы ушли без хранимой недели');
+    assert.ok(toasts.includes('Нет связи с сервером.'), 'отказ не показан: ' + toasts.join(' | '));
+  } finally { SERVER.listFails = false; }
+});
+
+test('панель «Сотрудников» показали снова (ctx.onShow) — список перечитан, фильтры на месте', async () => {
+  try {
+    document.body.children.length = 0;
+    container = mk('div');
+    let shown = null;
+    await renderEmployees(container, { onShow: (fn) => { shown = fn; } });
+    await flush();
+    assert.equal(typeof shown, 'function', 'экран не подписался на показ панели');
+    const nameFilter = tags(container, 'input').find((i) => i.attrs.placeholder === 'Имя или @логин');
+    nameFilter.value = 'nurse.old'; nameFilter.dispatchEvent({ type: 'input', target: nameFilter });
+    SERVER.users = () => [UNSET, { ...LISTED, phone: '+998901119999' }];
+    const before = listReads;
+    shown();
+    await flush();
+    assert.equal(listReads, before + 1, 'список не перечитан');
+    const row = tags(container, 'tr').find((r) => textOf(r).includes('@nurse.old'));
+    assert.match(textOf(row), /\+998901119999/, 'строка списка — устаревшая');
+    assert.equal(tags(container, 'tr').some((r) => textOf(r).includes('@nurse.unset')), false, 'фильтр «Имя» сброшен перечитыванием');
+  } finally { SERVER.users = () => [UNSET, LISTED]; }
 });

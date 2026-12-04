@@ -201,13 +201,20 @@ let services = [];
 let serviceTypes = [];       // RATES_FILTERS_V2 — the clinic's own types (service_types)
 let serviceCategories = [];  // and categories (service_categories)
 let navigateTo = null;       // STAFF_HOURS_V1 — переход оболочки (вкладка «Рабочие часы»)
+// STAFF_HOURS_V1 (ревью 3) — перечитать список на месте (фильтры и архив остаются); ставит paint().
+let reloadList = null;
 
-export async function renderEmployees(container, { onNavigate = null } = {}) {
+export async function renderEmployees(container, { onNavigate = null, onShow = null } = {}) {
     clear(container);
     navigateTo = onNavigate;
     showArchive = false;   // вход в раздел — всегда со списка работающих
     const root = h('div', { class: 'fade-in emp-page' });   // DOCTOR_PROFILE_V1 — .emp-page: шапка списка переносится на ширине телефона
     container.appendChild(root);
+    // STAFF_HOURS_V1 (ревью 3) — панель из кэша оболочки показывается снова без перерисовки
+    // (admin.js navigate): «Список» → «Рабочие часы» (сохранили часы) → «Список» показывал
+    // строки, загруженные раньше, и карточка строилась из них. Показ панели — список
+    // перечитывается (ctx.onShow, как у кабинета врача).
+    if (typeof onShow === 'function') onShow(() => { if (typeof reloadList === 'function') reloadList(); });
     await paint(root);
 }
 
@@ -397,6 +404,15 @@ async function paint(root) {
     }
 
     archiveBtn.addEventListener('click', () => { showArchive = !showArchive; renderRows(); });
+    // STAFF_HOURS_V1 (ревью 3) — показ панели из кэша: строки — заново с сервера, фильтры на месте.
+    // Не прочиталось — остаётся показанное (сообщения нет: экран сам ничего не просил).
+    reloadList = async () => {
+        try {
+            const { users } = await api('');
+            allUsers = users || [];
+            renderRows();
+        } catch (e) { /* показанное остаётся */ }
+    };
 
     tbody.appendChild(h('tr', null, h('td', { colspan: '9', style: { textAlign: 'center', padding: '20px', color: 'var(--ink-500)' } }, 'Загрузка…')));   // DOCTOR_PROFILE_V1 — девять колонок
     try {
@@ -633,6 +649,19 @@ function openEditor(user, root) {
         openedPayload.branch_id = user.branch_id != null && user.branch_id !== '' ? Number(user.branch_id) : null;
         openedPayload.staff_type = user.staff_type || '';
     }
+    // STAFF_HOURS_V1 (ревью 3) — ЧАСЫ: ТОЛЬКО ИЗМЕНЁННЫЕ ДНИ ПОВЕРХ ХРАНИМОЙ НЕДЕЛИ.
+    // Карточка строится из строки списка, а список мог быть загружен до того, как «Рабочие
+    // часы» сохранили этому сотруднику другие часы. Прежде изменённый день уходил всей
+    // неделей карточки — и устаревшие дни молча затирали сохранённое. Теперь раздел
+    // «Рабочее время» перечитывает сотрудника, а save() шлёт дни, изменённые В ЭТОЙ
+    // карточке (hoursEdits), поверх недели, перечитанной прямо перед отправкой.
+    const hoursEdits = {};
+    const readStoredHours = isEdit ? async () => {
+        const { users } = await api('');
+        const row = (users || []).find((x) => Number(x.id) === Number(user.id));
+        if (!row) throw new Error(tr('Сотрудник не найден.'));
+        return row.working_hours;
+    } : null;
     let refusal = null;
     let statusBox = null;
     const ctrls = {};
@@ -1010,7 +1039,7 @@ function openEditor(user, root) {
                 grid(field('Тип занятости', sel('employment_type', EMPLOYMENT_TYPES)), field('Тип зарплаты', sel('salary_type', SALARY_TYPES)), field('Оклад (сум)', numf('salary_fixed', '0')), field('Процент (%)', numf('salary_percent', '0'))),
                 hint('Оклад — для «Оклад» / «Оклад + KPI». Процент — для «Процент» / «Оклад + KPI».'));
         } else if (active === 'schedule') {
-            body.append(head('Рабочее время', 'Дни и часы работы сотрудника.'), buildHours(emp, markDirty, readOnly));
+            body.append(head('Рабочее время', 'Дни и часы работы сотрудника.'), buildHours(emp, { markDirty, readOnly, edits: hoursEdits, readStored: readStoredHours }));
         } else if (active === 'services') {
             // RATES_MODE_TYPED_V1 (m12) — доля берётся после скидки И налога.
             body.append(ratesSection(emp, 'service_rates', { icon: sec.icon, title: 'Услуги и ставки', sub: 'Сколько врач получает за оказанную услугу: процент от суммы после скидки и налога либо фиксированная сумма за единицу. Своя цена — если этот врач берёт за услугу не как в каталоге; пусто = цена каталога.', rateLabel: 'Ставка врача', allowFix: true, ownPrice: true }, touch));
@@ -1293,9 +1322,13 @@ function openEditor(user, root) {
         // ADMIN_ROWS_GRANTABLE_V1 — без «Цены и проценты» деньги не уходят вовсе:
         // экран их не показывал, и сервер отказал бы всей записи.
         if (!acc.money) for (const k of MONEY_KEYS) delete payload[k];
+        // STAFF_HOURS_V1 (ревью 3) — часы существующего сотрудника уходят, только если день
+        // изменили в этой карточке, и тогда — поверх недели, перечитанной ниже.
+        if (isEdit) delete payload.working_hours;
 
         saveBtn.disabled = true; const prev = saveBtn.textContent; saveBtn.textContent = tr('Сохранение…');
         try {
+            if (isEdit && Object.keys(hoursEdits).length) payload.working_hours = hoursPayload(hoursView(await readStoredHours(), hoursEdits));
             let saved = null;   // STAFF_EDIT_V1 — ответ PATCH: password_inactive
             if (isEdit) saved = await api('/' + user.id, { method: 'PATCH', body: JSON.stringify(payload) });
             else await api('', { method: 'POST', body: JSON.stringify({ ...payload, username: emp.username.trim() }) });
@@ -1824,15 +1857,34 @@ function inpatientSection(emp, touch) {
     return wrap;
 }
 
-function buildHours(emp, markDirty, readOnly = false) {
+/**
+ * STAFF_HOURS_V1 (ревью 3) — что показывает «Рабочее время»: хранимая неделя (как её читает
+ * движок) и поверх — дни, изменённые в карточке. Ничего не меняли — хранимое как есть
+ * (не заданный график остаётся не заданным, {}).
+ */
+function hoursView(raw, edits) {
+    return Object.keys(edits || {}).length ? { ...normalizeWeek(raw), ...edits } : parseHours(raw);
+}
+
+function buildHours(emp, { markDirty, readOnly = false, edits = {}, readStored = null } = {}) {
     // STAFF_HOURS_V1 (шаг 14) — то же окно, что на экране «Рабочие часы» (staff-hours-day.js):
-    // смена, «Ночная смена (до следующего дня)», обед. Изменение дня кладёт в карточку всю
-    // неделю одной формой; не заданный график показан «09:00–18:00 · не задано» и в карточку
-    // не попадает, пока день не изменили (save() шлёт только изменённое — changedOnly).
+    // смена, «Ночная смена (до следующего дня)», обед. Не заданный график показан
+    // «09:00–18:00 · не задано» и в карточку не попадает, пока день не изменили.
+    // Ревью 3: изменённый день запоминается в edits (save() шлёт только их поверх хранимой
+    // недели); при открытии раздела сотрудник перечитывается — показ строки списка мог
+    // устареть. Пока читается, «Изменить» закрыто: правка не потеряется под свежей неделей.
     const ed = weekEditor({
-        week: emp.working_hours, unset: !weekIsSet(emp.working_hours), disabled: readOnly,
-        onChange: () => markDirty({ working_hours: ed.getWeek() }),
+        week: emp.working_hours, unset: !weekIsSet(emp.working_hours), disabled: readOnly || !!readStored,
+        onChange: (key, entry) => { edits[key] = { ...entry }; markDirty({ working_hours: ed.getWeek() }); },
     });
+    if (readStored) {
+        readStored().then((raw) => {
+            const view = hoursView(raw, edits);
+            emp.working_hours = view;   // не правка: «Есть несохранённые изменения» не загорается
+            ed.setWeek(view, { unset: !weekIsSet(view) });
+        }, () => { /* не прочиталось — показана строка списка; сохранение перечитает ещё раз */ })
+            .finally(() => ed.setDisabled(readOnly));
+    }
     return ed.node;
 }
 
