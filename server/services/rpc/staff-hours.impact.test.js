@@ -159,6 +159,26 @@ test('impact и календарь не расходятся: окно на ка
   }
 });
 
+test('ревью шагов 1–10: окно impact — сам calendar.js resourceDay (подставленные неделя и исключения), своей копии нет', async () => {
+  const cal = await import('./calendar.js');
+  assert.equal(typeof cal.resourceDay, 'function', 'resourceDay экспортирован');
+  assert.equal(typeof cal.localMidnight, 'function', 'местная полночь — одна на сервер');
+  assert.equal(typeof cal.localDayIso, 'function', 'местный день — один на сервер');
+  const db = clinic();
+  db.prepare("INSERT INTO branches (id, name, working_hours) VALUES (5, 'Юнусабад', ?)").run(JSON.stringify(Object.fromEntries(
+    KEYS.map((k) => [k, { enabled: true, from: '10:00', to: '17:00' }]))));
+  db.prepare('UPDATE users SET branch_id = 5 WHERE id = 10').run();
+  // хранимое у врача — отпуск на D; подставленные неделя и исключения его заменяют
+  db.prepare("INSERT INTO staff_hours_exceptions (uid, user_id, kind, date_from, date_to) VALUES ('st', 10, 'vacation', ?, ?)").run(D, D);
+  const hours = JSON.stringify({ [weekdayOf(D)]: { enabled: true, from: '08:00', to: '20:00', lunchEnabled: true, lunchFrom: '13:00', lunchTo: '14:00' } });
+  const doctor = { id: 10, working_hours: allWeek, branch_id: 5 };
+  const viaCal = cal.resourceDay(db, { doctor, room: null, dayIso: D, hours, exceptions: [] });
+  assert.deepEqual(viaCal, { win: { from: 600, to: 1020, breaks: [{ from: 780, to: 840 }] }, absence: null }, 'подстановка сильнее хранимого, часы здания сужают');
+  assert.deepEqual(personDayWindow(db, { branchId: 5, hours, exceptions: [], dayIso: D }), viaCal);
+  assert.equal(cal.resourceDay(db, { doctor, room: null, dayIso: D }).absence, 'vacation', 'без подстановки — хранимые исключения');
+  assert.equal(cal.localDayIso(cal.localMidnight(D).getTime()), D);
+});
+
 test('RPC: staff_hours_impact зарегистрирован и только читает', () => {
   assert.equal(typeof RPC.staff_hours_impact, 'function');
   assert.equal(isReadOnlyRpc('staff_hours_impact'), true);

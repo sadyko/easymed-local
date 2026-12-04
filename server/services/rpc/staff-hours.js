@@ -22,7 +22,8 @@ import { readIdentity } from '../branch-sync/identity.js';
 import { bookableRole } from './branch-hours.js';
 import { normalizeDay, weekProblem, exceptionProblem, WEEK_KEYS } from '../../../public/js/shared/staff-hours-format.js';
 import { parseWorkingHours, parseHhmm, formatHhmm, DEFAULT_FROM_MIN, DEFAULT_TO_MIN } from './slot-engine.js';
-import { dateWindow, clampWindow, clinicWindow, windowSegments, BUSY_STATUSES, DEFAULT_DURATION_MIN } from './slot-engine.js';   // шаг 8 — окно по дате, как календарь
+import { windowSegments, BUSY_STATUSES, DEFAULT_DURATION_MIN } from './slot-engine.js';
+import { resourceDay, localMidnight, localDayIso } from './calendar.js';   // шаг 8 — окно по дате: то же, что у календаря, без копии
 import { patientDataRefusal } from '../../db/patient-data-gate.js';
 
 export class RpcError extends Error {
@@ -407,22 +408,12 @@ export function staffHoursExceptionCancel(db, args, user) {
 // календарь: окно на дату — slot-engine.js dateWindow (неделя, исключения,
 // утро ночной смены накануне), суженное часами здания (clinicWindow →
 // clampWindow), минус обеды (windowSegments); запись — минуты от местной
-// полуночи её дня и длина, как её держит календарь (loadBusy). personDayWindow
-// повторяет calendar.js resourceDay для врача строка в строку, а тест сверяет
-// его с calendar_windows день в день — расхождение будет красным тестом.
+// полуночи её дня и длина, как её держит календарь (loadBusy). Окно — сам
+// calendar.js resourceDay с подставленными неделей и исключениями (ревью шагов
+// 1–10: копия правила убрана), а тест сверяет его с calendar_windows день в день.
 //
-// Время — как в calendar.js («ВРЕМЯ»): местное время процесса — время клиники.
-
-/** 'YYYY-MM-DD' → Date местной полуночи (calendar.js localMidnight, без отказа на мусоре). */
-function localMidnightOf(ymd) {
-  const [y, m, d] = String(ymd).split('-').map(Number);
-  return new Date(y, m - 1, d, 0, 0, 0, 0);
-}
-/** Момент → 'YYYY-MM-DD' местного дня (calendar.js localDayIso). */
-function localYmd(ms) {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
+// Время — как в calendar.js («ВРЕМЯ»): местное время процесса — время клиники;
+// местная полночь и местный день — его же функции.
 
 /**
  * Окно сотрудника на дату — calendar.js resourceDay для врача: dateWindow, затем часы
@@ -430,12 +421,7 @@ function localYmd(ms) {
  * @returns {{win: {from:number,to:number,breaks:object[]}|null, absence: string|null}}
  */
 export function personDayWindow(db, { branchId, hours, exceptions = [], dayIso }) {
-  const midnight = localMidnightOf(dayIso);
-  const d = dateWindow({ hours, exceptions, dayIso: localYmd(midnight.getTime()) });
-  const absence = (d && d.absence) || null;
-  const win = d && d.to > d.from ? { from: d.from, to: d.to, breaks: d.breaks } : null;
-  const branch = branchId ? db.prepare('SELECT id, working_hours, is_24_7 FROM branches WHERE id = ?').get(branchId) : null;
-  return { win: clampWindow(win, clinicWindow(branch, midnight.getDay())), absence };
+  return resourceDay(db, { doctor: { id: null, branch_id: branchId ?? null }, room: null, dayIso, hours, exceptions });
 }
 
 const IMPACT_LIMIT = 200;
@@ -489,10 +475,10 @@ export function staffHoursImpact(db, args, user) {
     for (const v of db.prepare(VISITS_SQL).all(r.id, nowIso, ...BUSY_STATUSES)) {
       const startMs = Date.parse(v.visit_date);
       if (!Number.isFinite(startMs)) continue;
-      const dayIso = localYmd(startMs);
+      const dayIso = localDayIso(startMs);
       if (!byDay.has(dayIso)) byDay.set(dayIso, windowSegments(personDayWindow(db, { branchId: r.branch_id, hours, exceptions, dayIso }).win));
       // Минуты от местной полуночи и длина — как календарь держит запись (calendar.js loadBusy / absenceRefusal).
-      const s = (startMs - localMidnightOf(dayIso).getTime()) / 60000;
+      const s = (startMs - localMidnight(dayIso).getTime()) / 60000;
       const e = s + Math.max(1, Number(v.duration_minutes) || DEFAULT_DURATION_MIN);
       if (byDay.get(dayIso).some((seg) => seg.from <= s && e <= seg.to)) continue;
       const t = new Date(startMs);

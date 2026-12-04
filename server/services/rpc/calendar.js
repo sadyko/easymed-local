@@ -221,8 +221,8 @@ function optId(v, name) {
 //
 // Внутрь движка слотов уходят МИНУТЫ ДНЯ, наружу в базу — ISO в UTC.
 
-/** 'YYYY-MM-DD' → Date локальной полуночи этого дня. Бросает на мусоре. */
-function localMidnight(dayIso) {
+/** 'YYYY-MM-DD' → Date локальной полуночи этого дня. Бросает на мусоре. Экспорт — STAFF_HOURS_V1 (rpc/staff-hours.js). */
+export function localMidnight(dayIso) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dayIso || '').trim());
   if (!m) throw new RpcError('Дата указана неверно (нужно ГГГГ-ММ-ДД).', 400);
   const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
@@ -233,8 +233,8 @@ function localMidnight(dayIso) {
 /** Момент времени → минуты от местной полуночи. */
 const minutesOfLocal = (ms) => { const d = new Date(ms); return d.getHours() * 60 + d.getMinutes(); };
 
-/** Момент времени → 'YYYY-MM-DD' местного дня. */
-function localDayIso(ms) {
+/** Момент времени → 'YYYY-MM-DD' местного дня. Экспорт — STAFF_HOURS_V1 (rpc/staff-hours.js). */
+export function localDayIso(ms) {
   const d = new Date(ms);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
@@ -598,11 +598,16 @@ function staffExceptions(db, userId, midnight) {
 
 /**
  * Окно ресурса на день, уже суженное часами клиники, и отсутствие врача.
+ *
+ * hours / exceptions — ПОДСТАВИТЬ вместо хранимых (только врачу): «Рабочие часы» спрашивают
+ * окно при ПРЕДЛАГАЕМОЙ неделе или исключении (rpc/staff-hours.js staff_hours_impact) — тем
+ * же правилом, без своей копии. Не переданы — хранимые: users.working_hours и
+ * staff_hours_exceptions врача.
  * @returns {{win: {from:number,to:number,breaks:object[]}|null, absence: string|null}}
  *          absence — 'vacation' | 'sick' | 'day_off', если врач в эту дату отсутствует;
  *          окно при этом может остаться — утро ночной смены накануне.
  */
-function resourceDay(db, { doctor, room, dayIso }) {
+export function resourceDay(db, { doctor, room, dayIso, hours, exceptions }) {
   const midnight = localMidnight(dayIso);
   const weekday = midnight.getDay();
   const res = doctor || room;
@@ -610,7 +615,11 @@ function resourceDay(db, { doctor, room, dayIso }) {
   let win;
   let absence = null;
   if (doctor) {
-    const d = dateWindow({ hours: doctor.working_hours, exceptions: staffExceptions(db, doctor.id, midnight), dayIso: localDayIso(midnight.getTime()) });
+    const d = dateWindow({
+      hours: hours === undefined ? doctor.working_hours : hours,
+      exceptions: exceptions === undefined ? staffExceptions(db, doctor.id, midnight) : exceptions,
+      dayIso: localDayIso(midnight.getTime()),
+    });
     absence = (d && d.absence) || null;
     // Отсутствие без утреннего хвоста — окно нулевой длины: для записи это «не принимает».
     win = d && d.to > d.from ? { from: d.from, to: d.to, breaks: d.breaks } : null;
