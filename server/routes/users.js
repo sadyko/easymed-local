@@ -14,6 +14,7 @@ import { cleanProfileFields, publicProfileOf, specialtyCountOf } from '../servic
 // CLINIC_API_FIX_V1 — канон специальностей (тот же, что у профиля врача и отчётов).
 import { SPECIALTY_ROWS, specialtyGroupName } from '../../public/js/shared/specialty-list.js';
 import { parseWeek } from '../../public/js/shared/staff-hours-format.js';   // STAFF_HOURS_V1 — working_hours — JSON-объект
+import { logCardWeekChange } from '../services/rpc/staff-hours.js';         // STAFF_HOURS_V1 (ревью 7) — часы карточки в «Кто менял»
 import { BOOKING_DAYS, DEFAULT_BOOKING_DAYS, DOCTOR_PUBLIC_MESSAGES, publicationProblem, withExperience } from '../../public/js/shared/doctor-public.js';   // DOCTOR_PROFILE_V1
 
 export { VALID_ROLES, PRIMARY_ROLES };
@@ -988,6 +989,8 @@ export function userRoutes(db, { dataDir } = {}) {
       db.transaction(() => {
         db.prepare(`UPDATE users SET ${setClauses.join(', ')} WHERE id = ?`).run(...values, user.id);
         if (specs.list) writeSpecialties(db, user.id, specs.list);
+        // STAFF_HOURS_V1 (ревью 7) — часы, изменённые карточкой, — строка «Кто менял» той же записью.
+        if ('working_hours' in ef) logCardWeekChange(db, { userId: user.id, actorId: req.user && req.user.id, beforeRaw: user.working_hours });
       })();
     } catch (e) {
       // STAFF_EDIT_V1 — логин заняли между проверкой и записью (два администратора разом).

@@ -293,6 +293,24 @@ export function staffHoursSave(db, args, user) {
   return run();
 }
 
+/**
+ * Ревью безопасности 7 — неделя, изменённая КАРТОЧКОЙ сотрудника (PATCH /api/users/:id,
+ * routes/users.js), тоже строка «Кто менял»: action 'week', было и стало — в одной форме
+ * (normalizeWeek, как у staff_hours_save), кто менял — actorId, impact — сервер (записи
+ * вне часов, которые теперь в силе). Звать ВНУТРИ транзакции правки, ПОСЛЕ UPDATE:
+ * «стало» и здание человека читаются из базы. Неделя по смыслу та же — строки нет.
+ * @returns {boolean} записана ли строка
+ */
+export function logCardWeekChange(db, { userId, actorId = null, beforeRaw }) {
+  const r = db.prepare('SELECT id, full_name, working_hours, branch_id FROM users WHERE id = ?').get(userId);
+  if (!r) return false;
+  const before = normalizeWeek(beforeRaw);
+  const after = normalizeWeek(r.working_hours);
+  if (JSON.stringify(before) === JSON.stringify(after)) return false;
+  logRow(db, { userId: r.id, actorId, action: 'week', before, after, impact: impactItemsOf(db, r, { nowMs: Date.now() }).length });
+  return true;
+}
+
 // ─── ИСКЛЮЧЕНИЯ ПО ДАТАМ ────────────────────────────────────────────────────
 //
 // Отпуск, больничный, выходной, «Другие часы» на отрезок дат (включительно, местные
