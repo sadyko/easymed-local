@@ -121,6 +121,38 @@ test('неверная дата и «Easy-Med не узнаёт» названы
   assert.match(textOf(b), /Введите новый ключ или код разблокировки/);
 });
 
+test('клиника вышла на связь — экран блокировки открывает программу сам, без F5; запертая продолжает ждать', async () => {
+  let reloads = 0;
+  const was = globalThis.location;
+  Object.defineProperty(globalThis, 'location', { value: { reload() { reloads += 1; } }, configurable: true, writable: true });
+  try {
+    let locked = true;
+    statusRespond = () => jsonOk({ state: locked ? 'locked' : 'ok', locked, challenge: locked ? 'AB3CD9' : null });
+    const root = mk('div');
+    await renderActivation(root, { reason: 'offline', days_left: 0, locked: true, state: 'locked' }, { recheckMs: 10 });
+    assert.match(textOf(root), /долго был выключен/);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(reloads, 0);
+    assert.doesNotMatch(textOf(root), /Система разблокирована/);
+    statusRespond = () => { throw new Error('сервер перезапускается'); };
+    await new Promise((r) => setTimeout(r, 40));
+    locked = false;
+    statusRespond = () => jsonOk({ state: 'ok', locked: false, challenge: null });
+    await new Promise((r) => setTimeout(r, 1400));
+    assert.match(textOf(root), /Система разблокирована/);
+    assert.equal(reloads, 1, 'обновить страницу надо один раз');
+
+    // Экран, открытый по ссылке в рабочей клинике, страницу не обновляет.
+    const open = mk('div');
+    await renderActivation(open, { reason: 'offline', days_left: 14, locked: false, state: 'ok' }, { recheckMs: 10 });
+    await new Promise((r) => setTimeout(r, 1300));
+    assert.equal(reloads, 1);
+  } finally {
+    Object.defineProperty(globalThis, 'location', { value: was, configurable: true, writable: true });
+    statusRespond = () => jsonOk({ challenge: null });
+  }
+});
+
 test('новый ключ EM-… на экране блокировки: у неузнанной установки — активация, у остальных — объяснение, а не «Код неверный»', async () => {
   enrollCalls = 0; unlockCalls = 0;
   enrollRespond = () => jsonOk({ ok: true, clinic_id: 'c-000051', clinic_name: 'Нурафшон Мед' });

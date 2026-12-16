@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { verifyLicence } from './licence.js';
-import { invalidateControlCache, CHECKIN_PROBLEM_KEY } from './state.js';   // LOCAL_SPEED_V1, LICENCE_SELF_HEAL_V1
+import { controlState, invalidateControlCache, CHECKIN_PROBLEM_KEY } from './state.js';   // LOCAL_SPEED_V1, LICENCE_SELF_HEAL_V1
 import { trustVendorTime } from './clock.js';   // LICENCE_SELF_HEAL_V1
 import { buildStatsPayload as defaultBuildStatsPayload } from './metrics.js';
 import { assertControlUrlIsTestSafe } from './prod-guard.js';   // PROD_GUARD_V1
@@ -61,6 +61,13 @@ const CHECKIN_PATH = '/cp/v1/checkin';
 // completely independent of this number: polling more often does not touch
 // it either way, and polling less would only shrink it for no benefit.
 const INITIAL_DELAY_MS = 60_000;
+// LICENCE_SELF_HEAL_V1 — a LOCKED clinic calls sooner and more often. A main
+// computer that was off for longer than the 14-day licence (a holiday, a
+// repair) comes back locked although nothing is wrong, and one call fixes it:
+// waiting a minute for that call — or an hour, when the internet came up later
+// than Easy-Med — only made people phone the manager.
+const LOCKED_INITIAL_DELAY_MS = 5_000;
+const LOCKED_INTERVAL_MS = 5 * 60_000;
 const INTERVAL_MS = 60 * 60 * 1000;
 // Absolute ceiling for an EASYMED_CHECKIN_INTERVAL_MS override — see
 // checkinIntervalMs()'s own comment for why this can no longer just be
@@ -679,22 +686,39 @@ async function performCheckin(db, dataDir, {
  * (so it can never slow startup or delay listen()) and then every hour by
  * default — or every EASYMED_CHECKIN_INTERVAL_MS (60s floor, 24h ceiling),
  * see checkinIntervalMs() above.
- * .unref() on both timers so neither can hold the process open — a clinic
+ * .unref() on every timer so none can hold the process open — a clinic
  * shutting down must not wait on a licensing timer that has nothing urgent
  * to do.
+ *
+ * LICENCE_SELF_HEAL_V1 — while this install is locked (and has a key), the
+ * first call comes after 5 s and is repeated every 5 minutes; an unlocked
+ * clinic keeps the ordinary minute and hour.
  */
 export function scheduleCheckin(db, dataDir, opts = {}) {
-  const { initialDelayMs = INITIAL_DELAY_MS, intervalMs = checkinIntervalMs(), ...runOpts } = opts;
+  const lockedNow = () => {
+    try { const s = controlState(db, dataDir); return s.locked && s.reason !== 'not_enrolled'; } catch { return false; }
+  };
+  const {
+    initialDelayMs = lockedNow() ? LOCKED_INITIAL_DELAY_MS : INITIAL_DELAY_MS,
+    intervalMs = checkinIntervalMs(), lockedIntervalMs = LOCKED_INTERVAL_MS, ...runOpts
+  } = opts;
+  let busy = false;   // the hourly and the locked timer may come due together
   const run = () => {
+    if (busy) return;
+    busy = true;
     // runCheckin() is documented never to reject, but a scheduled timer
     // callback has no caller to hand a rejection to anyway — an uncaught
     // rejection here would surface as a process-level warning at best and a
     // crash at worst, neither of which this feature is allowed to cause.
-    runCheckin(db, dataDir, runOpts).catch((e) => console.warn('[checkin] scheduled run failed:', e && e.message));
+    runCheckin(db, dataDir, runOpts)
+      .catch((e) => console.warn('[checkin] scheduled run failed:', e && e.message))
+      .finally(() => { busy = false; });
   };
   const initial = setTimeout(run, initialDelayMs);
   initial.unref();
   const interval = setInterval(run, intervalMs);
   interval.unref();
-  return { initial, interval };
+  const locked = setInterval(() => { if (lockedNow()) run(); }, lockedIntervalMs);
+  locked.unref();
+  return { initial, interval, locked };
 }

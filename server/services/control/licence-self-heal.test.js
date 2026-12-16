@@ -18,7 +18,7 @@ import { openDb } from '../../db/connection.js';
 import { migrate } from '../../db/migrate.js';
 import { canonical } from './canonical.js';
 import { controlState, __setPublicKeyForTests as setStateKey } from './state.js';
-import { runCheckin, __setPublicKeyForTests as setCheckinKey } from './checkin.js';
+import { runCheckin, scheduleCheckin, __setPublicKeyForTests as setCheckinKey } from './checkin.js';
 import { clockAnomaly } from './clock.js';
 
 const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -106,6 +106,45 @@ test('неоплата остаётся неоплатой: слово про д
   fs.writeFileSync(id, JSON.stringify({ ...JSON.parse(fs.readFileSync(id, 'utf8')), subscription: 'unpaid' }));
   await failing(c, async () => new Response('{}', { status: 401 }), at(20));
   assert.equal(controlState(c.db, c.dir, at(20)).reason, 'unpaid');
+});
+
+// Владелец, 2026-12-16: копия Easy-Med, выключенная три недели, встретила экраном
+// «Нет связи», хотя всё было в порядке и лицензия пришла через минуту.
+test('компьютер долго был выключен: запертая клиника зовёт Easy-Med почти сразу и повторяет, пока не откроется', async () => {
+  const day = (n) => new Date(Date.now() + n * DAY);
+  const c = clinic(day(-20));
+  assert.equal(controlState(c.db, c.dir).locked, true, 'лицензия 20-дневной давности кончилась');
+  let calls = 0;
+  const timers = scheduleCheckin(c.db, c.dir, {
+    endpoint: 'http://127.0.0.1:9', lockedIntervalMs: 30, initialDelayMs: 5,
+    // Интернет поднялся позже Easy-Med: первая попытка впустую.
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError('fetch failed');
+      return new Response(JSON.stringify({ subscription: 'active', licence: licence(new Date()) }), { status: 200 });
+    },
+  });
+  try {
+    for (let i = 0; i < 200 && controlState(c.db, c.dir).locked; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(controlState(c.db, c.dir).locked, false, 'осталась запертой до следующего часа');
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(calls, 2, 'открытая клиника зовёт раз в час, а не каждые пять минут');
+  } finally { clearTimeout(timers.initial); clearInterval(timers.interval); clearInterval(timers.locked); }
+});
+
+test('первый звонок: у запертой — через 5 секунд, у открытой — через минуту; без ключа не частим', () => {
+  const delayOf = (c) => {
+    const t = scheduleCheckin(c.db, c.dir, { fetchImpl: async () => { throw new Error('не должно вызываться'); } });
+    const ms = t.initial._idleTimeout;
+    clearTimeout(t.initial); clearInterval(t.interval); clearInterval(t.locked);
+    return ms;
+  };
+  const ago = (n) => new Date(Date.now() - n * DAY);
+  assert.equal(delayOf(clinic(ago(20))), 5_000);
+  assert.equal(delayOf(clinic(ago(1))), 60_000);
+  const bare = clinic(ago(20));
+  fs.rmSync(path.join(bare.dir, 'control.json'));
+  assert.equal(delayOf(bare), 60_000);
 });
 
 test('перевести часы назад по-прежнему нельзя: старая лицензия отметку не опускает', async () => {

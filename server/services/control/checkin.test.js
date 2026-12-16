@@ -580,7 +580,7 @@ test('checkinIntervalMs clamps a pathological below-one-minute override (1ms) up
 test('scheduleCheckin arms unref\'d timers and never calls run before the delay elapses', () => {
   const { dir, db } = workspace();
   let calls = 0;
-  const { initial, interval } = scheduleCheckin(db, dir, {
+  const { initial, interval, locked } = scheduleCheckin(db, dir, {
     initialDelayMs: 10_000_000,
     intervalMs: 10_000_000,
     fetchImpl: async () => { calls += 1; throw new Error('should never be called in this test'); },
@@ -588,10 +588,12 @@ test('scheduleCheckin arms unref\'d timers and never calls run before the delay 
   try {
     assert.equal(initial.hasRef(), false, 'the initial delay timer must not hold the process open');
     assert.equal(interval.hasRef(), false, 'the 24h interval timer must not hold the process open');
+    assert.equal(locked.hasRef(), false, 'the locked-clinic timer must not hold the process open');
     assert.equal(calls, 0);
   } finally {
     clearTimeout(initial);
     clearInterval(interval);
+    clearInterval(locked);
   }
 });
 

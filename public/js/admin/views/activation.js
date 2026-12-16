@@ -22,7 +22,12 @@ import { supabase } from '../../supabase.js';
 //
 // No emojis, per the house rule — the lock icon comes from icons.js.
 
-export async function renderActivation(root, lic) {
+// LICENCE_SELF_HEAL_V1 — лицензия продлевается сама, как только главный компьютер
+// вышел на связь, а этот экран раньше висел, пока его не обновят руками, и звал
+// звонить менеджеру. Теперь он сам спрашивает состояние и открывает программу.
+const RECHECK_MS = 10_000;
+
+export async function renderActivation(root, lic, { recheckMs = RECHECK_MS } = {}) {
     clear(root);
 
     const reason = lic && lic.reason;
@@ -38,10 +43,10 @@ export async function renderActivation(root, lic) {
     // всё, что не деньги, называлось «Нет связи», и клиника искала поломку в интернете.
     const WHY = {
         unpaid:   ['Подписка не активна', ''],
-        clock:    ['Неверная дата на компьютере', 'На главном компьютере клиники сбились дата или время. Исправьте их в Windows, перезапустите Easy-Med и через минуту обновите эту страницу. Ключ и код не нужны.'],
+        clock:    ['Неверная дата на компьютере', 'На главном компьютере клиники сбились дата или время. Исправьте их в Windows: через несколько минут эта страница откроется сама. Ключ и код не нужны.'],
         rejected: ['Easy-Med не узнаёт эту установку', 'Клинику отключили в Easy-Med или ей выдали новый ключ. Позвоните менеджеру Easy-Med. Если он дал новый ключ, введите его здесь.'],
     };
-    const [heading, whatToDo] = WHY[reason] || ['Нет связи с Easy-Med', ''];
+    const [heading, whatToDo] = WHY[reason] || ['Нет связи с Easy-Med', 'Если главный компьютер клиники долго был выключен, подождите несколько минут: при работающем интернете эта страница откроется сама. Если не открылась, проверьте на нём интернет.'];
 
     // Populated below, once (if) the licence_status RPC answers with a
     // challenge. Starts empty rather than absent so the layout doesn't jump
@@ -111,7 +116,7 @@ export async function renderActivation(root, lic) {
     // without depending on browser form-submission machinery.
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault?.(); doUnlock(); } });
 
-    root.appendChild(h('div', { class: 'card activation-screen' },
+    const card = h('div', { class: 'card activation-screen' },
         h('div', { class: 'act-icon' }, Icon('Lock', { size: 26 })),
         h('h1', { class: 'act-title' }, heading),
         whatToDo ? h('p', { class: 'act-reassure', 'data-act-why': reason }, whatToDo) : null,   // LICENCE_SELF_HEAL_V1
@@ -124,7 +129,10 @@ export async function renderActivation(root, lic) {
         field(reason === 'rejected' ? 'Введите новый ключ или код разблокировки' : 'Введите код разблокировки', input),   // LICENCE_SELF_HEAL_V1
         btn,
         statusEl,
-    ));
+    );
+    root.appendChild(card);
+    // Только у ЗАПЕРТОЙ: экран, открытый по ссылке в рабочей клинике, иначе обновлялся бы по кругу.
+    if (lic && lic.locked) watchUnlocked(card, statusEl, recheckMs);
 
     // A locked clinic is very often offline — that may be WHY it locked — so a
     // failed fetch here is a normal, expected state, not an error to surface.
@@ -143,6 +151,26 @@ export async function renderActivation(root, lic) {
         // may already have the code from an earlier call, or the manager may
         // read it out from their own panel.
     }
+}
+
+// LICENCE_SELF_HEAL_V1 — спрашивать, пока экран на месте; открылась — обновить страницу.
+function watchUnlocked(card, statusEl, everyMs) {
+    let asking = false;
+    const timer = setInterval(async () => {
+        if (!card.isConnected) { clearInterval(timer); return; }
+        if (asking) return;
+        asking = true;
+        try {
+            const { data, error } = await supabase.rpc('licence_status', {});
+            if (!error && data && data.locked === false) {
+                clearInterval(timer);
+                statusEl.className = 'act-status ok';
+                statusEl.textContent = tr('Система разблокирована.');
+                setTimeout(() => { try { location.reload(); } catch (e) {} }, 1200);
+            }
+        } catch (e) { /* главный компьютер ещё не отвечает — спросим снова */ } finally { asking = false; }
+    }, everyMs);
+    timer?.unref?.();   // node-тесты: таймер не держит процесс
 }
 
 // ENROLLMENT_SCREEN_V1 — first run: the admin types the EM- code the vendor
