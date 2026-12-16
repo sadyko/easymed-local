@@ -35,6 +35,7 @@ import { RpcError } from './crm-config.js';
 import { telegramPatientStatus } from './telegram.js';   // TELEGRAM_PATIENT_BADGE_V1
 import { hasRates } from '../../../public/js/admin/discount-rates.js';   // ревью S5 L-3 — группа со ставками
 import { patientVisitSummary } from '../domain/visit-summary.js';   // LAST_VISIT_TRUE_V1
+import { walletParts, walletDebt, outstandingCashback } from '../domain/wallet.js';   // CASHBACK_LIMIT_V1
 // PATIENT_FILE_ATTACH_V1
 import fs from 'node:fs';
 import path from 'node:path';
@@ -271,6 +272,7 @@ export function patientCard(db, args, user) {
     debt: null,
     visits: null, services: null, lab_orders: null, lab_results: null,
     invoices: null, invoice_items: null, payments: null,
+    wallet: null,   // CASHBACK_LIMIT_V1 — баланс и кэшбэк для плиток шапки; null — вкладка «Счёт» закрыта
     docs: null, doc_notes: null,
     history: null,   // PATIENT_HISTORY_TAB_V1 — { admissions, case_files }
     visit_count: null, last_visit_date: null,
@@ -432,6 +434,12 @@ export function patientCard(db, args, user) {
       out.payments = db.prepare('SELECT ' + cols('payments', 'pay') + ' FROM payments pay'
         + ' WHERE pay.invoice_id IN (' + inClause(invIds.length) + ') LIMIT 1000').all(...invIds);
     }
+  }
+
+  // CASHBACK_LIMIT_V1 — деньги на балансе и кэшбэк: та же вкладка «Счёт», то же
+  // правило, что у deposit_balance (patient-data-gate: patient_deposits → billing).
+  if (tabs.billing !== 'none' && canRead('patient_deposits', roles)) {
+    out.wallet = { ...walletParts(db, id), debt: walletDebt(db, id), cashback_earned: outstandingCashback(db, id) };
   }
 
   if (tabs.docs !== 'none' && canRead('visit_documents', roles)) {

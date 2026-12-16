@@ -965,14 +965,29 @@ export const LOOKUP_CONFIG = {   // DISCOUNT_V2 — экспорт ради те
         intro: 'Пациент группы, у которой есть своё правило, получает только правила своей группы (наибольший процент). Пациенты без группы и группы без своего правила получают правила «для всех». Правило группы с 0 % — этой группе кэшбэка нет.',
         columns: [
             { key: 'name', label: 'Правило' }, { key: 'percent', label: 'Кэшбэк, %' },
+            // CASHBACK_LIMIT_V1 — сколько кэшбэка можно потратить (мигр. 304).
+            { key: 'spend_percent', label: 'Оплата кэшбэком, % счёта', format: (row) => cashbackSpendText(row && row.spend_percent, (v) => v + '%') },
+            { key: 'spend_max', label: 'Оплата кэшбэком за визит', format: (row) => cashbackSpendText(row && row.spend_max, (v) => trf('{sum} сум', { sum: v.toLocaleString('ru-RU') })) },
             { key: 'patient_categories', label: 'Группа', embed: true, format: (row) => cashbackGroupText(row) },
         ],
         fields: [
             { key: 'name', label: 'Название правила (например, «Самоплательщик 3%»)', type: 'text', required: true },
             { key: 'percent', label: 'Кэшбэк, % (возвращается пациенту)', type: 'number' },
+            { key: 'spend_percent', label: 'Сколько % счёта можно оплатить кэшбэком (пусто — без ограничения)', type: 'number' },
+            { key: 'spend_max', label: 'Сколько кэшбэка можно потратить за один визит, сум (пусто — без ограничения)', type: 'number' },
             { key: 'category_id', label: 'Группа пациентов (пусто — для всех)', type: 'fk', fkTable: 'patient_categories', fkLabel: 'name',
               noneLabel: '— все —' },   // DISCOUNT_RATES_NEW_FORM_V1 — пусто здесь значит «для всех»
         ],
+        // CASHBACK_LIMIT_V1 — пустое поле и ноль — одно и то же: ограничения нет.
+        beforeSave: (p) => {
+            const pct = Number(p.spend_percent) || 0, max = Number(p.spend_max) || 0;
+            if (!(Number(p.percent || 0) >= 0 && Number(p.percent || 0) <= 100)) return tr('Процент кэшбэка должен быть от 0 до 100.');
+            if (pct < 0 || pct > 100) return tr('Процент счёта, который можно оплатить кэшбэком, — от 0 до 100.');
+            if (max < 0) return tr('Сумма кэшбэка за визит не может быть меньше нуля.');
+            p.spend_percent = pct || null;
+            p.spend_max = max || null;
+            return undefined;
+        },
     },
 
     // ---- Кабинеты и этажи / Rooms & floors -------------------------------
@@ -1254,6 +1269,10 @@ function ruDate(iso) {
 export function cashbackGroupText(row) {
     const g = row && row.patient_categories && row.patient_categories.name;
     return g ? String(g) : tr('для всех');
+}
+// CASHBACK_LIMIT_V1 — ограничение траты кэшбэка в списке правил; пусто или 0 — его нет.
+export function cashbackSpendText(v, fmt) {
+    return Number(v) > 0 ? fmt(Number(v)) : tr('без ограничения');
 }
 // CARD_SALE_V1 — «CARD-A-26-00001» у проданной в кассе карты, «без оплаты» —
 // у заведённой в настройках; у промокода — прочерк.

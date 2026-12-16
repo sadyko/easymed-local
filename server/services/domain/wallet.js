@@ -15,6 +15,8 @@
 // журнала либо появляются обе, либо ни одной.
 
 import { withTemplate } from '../server-message.js';   // V3120_I18N — собранные фразы переводятся на экране
+import { cashbackRuleFor } from './cashback-rule.js';   // CASHBACK_LIMIT_V1
+import { cashbackCap, cashbackLimits, walletSpendable, planWallet } from '../../../public/js/shared/cashback-limit.js';
 
 export class WalletError extends Error {
   constructor(msg, status = 400) { super(msg); this.status = status; }
@@ -84,6 +86,74 @@ export function walletBalance(db, patientId) {
   return round2(Math.max(0, Number(r.b) || 0));
 }
 
+// CASHBACK_LIMIT_V1 (владелец, 2026-12-16) — КЭШБЭК НА БАЛАНСЕ, миграция 304.
+// Каждая строка журнала помнит, на сколько она изменила кэшбэк (cashback_delta);
+// сумма этих чисел и есть кэшбэк, который сейчас лежит на балансе. Остальное на
+// балансе — свои деньги пациента: они тратятся первыми и ограничением кэшбэка не
+// связаны.
+//
+// Это НЕ outstandingCashback: та величина отвечает «сколько можно выдать
+// наличными» и нарочно осторожна (потраченный кэшбэк всё ещё держит наличные).
+// Здесь вопрос другой — «сколько из этой траты кэшбэк», и осторожность в ту же
+// сторону запретила бы пациенту тратить собственный депозит.
+export function cashbackLeft(db, patientId) {
+  const s = db.prepare('SELECT COALESCE(SUM(cashback_delta), 0) s FROM patient_deposits WHERE patient_id = ?').get(patientId).s;
+  return round2(Math.max(0, Math.min(Number(s) || 0, walletBalance(db, patientId))));
+}
+
+// Кэшбэк, уже потраченный на счёт и на весь визит (у стационара — на всю
+// госпитализацию); возвращённое на баланс не считается.
+function cashbackSpent(db, invoice) {
+  const sum = (where, ...args) => round2(Math.max(0, Number(db.prepare(`
+    SELECT COALESCE(SUM(-d.cashback_delta), 0) s FROM patient_deposits d JOIN invoices i ON i.id = d.invoice_id
+     WHERE d.kind IN ('spend', 'credit') AND d.patient_id = ? AND ${where}`).get(invoice.patient_id, ...args).s) || 0));
+  const own = sum('i.id = ?', invoice.id);
+  const visit = invoice.visit_id ? sum('i.visit_id = ?', invoice.visit_id)
+    : invoice.admission_id ? sum('i.admission_id = ?', invoice.admission_id) : own;
+  return { invoice: own, visit };
+}
+
+/**
+ * Сколько с баланса можно списать на этот счёт прямо сейчас.
+ * { balance, cashback, own, rule, cap, spendable }; cap = Infinity — без ограничения.
+ */
+export function walletForInvoice(db, invoice) {
+  const balance = walletBalance(db, invoice.patient_id);
+  const cashback = cashbackLeft(db, invoice.patient_id);
+  const rule = cashbackRuleFor(db, invoice.patient_id);
+  const spent = cashbackSpent(db, invoice);
+  const cap = cashbackCap({ total: invoice.total_amount, rule, spentInvoice: spent.invoice, spentVisit: spent.visit });
+  return { balance, cashback, own: round2(balance - cashback), rule, spent, cap, spendable: walletSpendable({ balance, cashback, cap }) };
+}
+
+/**
+ * Раскладка баланса по неоплаченным счетам одной госпитализации (визита), по
+ * порядку: свои деньги целиком, кэшбэк — в пределах ограничения правила.
+ */
+export function walletPlanFor(db, patientId, invoices) {
+  const { balance, cashback } = walletParts(db, patientId);
+  if (!(balance > 0)) return [];
+  let rule = null; let spentVisit = 0;
+  const list = invoices.map((i) => {
+    const w = walletForInvoice(db, { ...i, patient_id: patientId });
+    rule = w.rule; spentVisit = Math.max(spentVisit, w.spent.visit);
+    return { id: i.id, total: i.total_amount, due: round2(i.total_amount - i.paid_amount), spentInvoice: w.spent.invoice };
+  });
+  return planWallet(list, { balance, cashback, rule, spentVisit });
+}
+
+/** Ограничения и состав баланса пациента — для экранов (deposit_balance). */
+export function walletParts(db, patientId) {
+  const balance = walletBalance(db, patientId);
+  const cashback = cashbackLeft(db, patientId);
+  const rule = cashbackRuleFor(db, patientId);
+  const limits = cashbackLimits(rule);
+  return {
+    balance, cashback, own: round2(balance - cashback),
+    cashback_rule: rule ? { id: rule.id, name: rule.name, percent: Number(rule.percent) || 0, spend_percent: limits.percent, spend_max: limits.max } : null,
+  };
+}
+
 // Счёт, созданный приёмом депозита (DEP-…). Оплачивать его балансом или
 // возвращать его платёж «на баланс» бессмысленно — это и есть сам баланс.
 //
@@ -144,16 +214,23 @@ export function spendWallet(db, { patientId, invoice, paymentId, amount, user })
   if (amount > balance) {
     throw withTemplate(new WalletError(''), 'На балансе пациента только {have} — списать {amount} нельзя.', { have: balance, amount });
   }
+  // CASHBACK_LIMIT_V1 — свои деньги тратятся первыми; остаток траты — кэшбэк, и
+  // он не больше ограничения правила (процент счёта, сумма за визит).
+  const w = walletForInvoice(db, { ...invoice, patient_id: patientId });
+  const fromCashback = round2(Math.max(0, amount - w.own));
+  if (fromCashback > w.cap + 0.001) {
+    throw withTemplate(new WalletError(''), 'Кэшбэком по этому счёту можно оплатить не больше {cap} сум — с баланса можно списать {sum} сум. Ограничение задано в «Настройки → Кэшбэк».', { cap: w.cap, sum: w.spendable });
+  }
   // V3120_FIX (владелец) — сколько из этой траты — «новые деньги» (миграция 195).
   const newMoney = round2(Math.max(0, Math.min(amount, newMoneyPool(db, patientId), realMoney(db, patientId))));
   withLedgerToken(db, () => db.prepare(`
     INSERT INTO patient_deposits
       (patient_id, branch_id, amount, method, status, kind, invoice_id, payment_id, notes,
-       created_by, created_by_name, closed_at, new_money)
-    VALUES (?, ?, ?, 'wallet', 'spent', 'spend', ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'), ?)
+       created_by, created_by_name, closed_at, new_money, cashback_delta)
+    VALUES (?, ?, ?, 'wallet', 'spent', 'spend', ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'), ?, ?)
   `).run(patientId, invoice.branch_id || null, amount, invoice.id, paymentId,
     'Оплата счёта ' + (invoice.invoice_number || ('#' + invoice.id)) + ' с баланса',
-    user.id, actorName(user), newMoney));
+    user.id, actorName(user), newMoney, -fromCashback));
   return round2(balance - amount);
 }
 
@@ -188,18 +265,37 @@ function creditNewMoney(db, paymentId, amount) {
   return NEW_MONEY_METHODS.includes(p.method) ? round2(amount) : 0;
 }
 
+// CASHBACK_LIMIT_V1 — сколько кэшбэка возвращает на баланс возврат ЭТОГО платежа
+// «с баланса». Возвращаются сначала свои деньги (как и new_money выше), кэшбэк —
+// последним; что уже вернули раньше (и деньгами тоже), второй раз не считается.
+// Долг по кэшбэку вернувшееся закрывает первым — закрытое на баланс не ложится.
+function creditCashback(db, patientId, paymentId, amount) {
+  const p = paymentId ? db.prepare('SELECT id, method FROM payments WHERE id = ?').get(paymentId) : null;
+  if (!p || p.method !== 'wallet') return 0;
+  const t = db.prepare("SELECT COALESCE(SUM(amount), 0) a, COALESCE(SUM(-cashback_delta), 0) c FROM patient_deposits WHERE kind = 'spend' AND payment_id = ?").get(p.id);
+  if (!(Number(t.c) > 0)) return 0;
+  const own = round2(Number(t.a) - Number(t.c));
+  const tag = 'REFUND#' + p.id;
+  // Строка этого возврата уже записана (issueRefund) — она входит в сумму.
+  const back = Math.max(amount, round2(Number(db.prepare("SELECT COALESCE(SUM(-amount), 0) s FROM payments WHERE amount < 0 AND (notes = ? OR notes LIKE ?)").get(tag, tag + ' %').s) || 0));
+  const share = Math.max(0, back - own) - Math.max(0, back - amount - own);
+  const debtLeft = Math.max(0, walletDebt(db, patientId) - (amount - share));
+  return round2(Math.max(0, share - debtLeft));
+}
+
 // Зачисление на баланс при возврате платежа. paymentId — ВОЗВРАЩЁННЫЙ платёж
 // (не строка возврата): по нему видно, откуда пришли деньги.
 export function creditWallet(db, { patientId, invoice, paymentId, amount, reason, user }) {
   if (!patientId) throw new WalletError('У счёта нет пациента — зачислить на баланс некому.');
   const newMoney = creditNewMoney(db, paymentId, amount);   // V3120_FIX (владелец)
+  const backCashback = creditCashback(db, patientId, paymentId, amount);   // CASHBACK_LIMIT_V1
   withLedgerToken(db, () => db.prepare(`
     INSERT INTO patient_deposits
       (patient_id, branch_id, amount, method, status, kind, invoice_id, payment_id, reason, notes,
-       created_by, created_by_name, received_by, received_by_name, received_at, new_money)
-    VALUES (?, ?, ?, 'wallet', 'received', 'credit', ?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'), ?)
+       created_by, created_by_name, received_by, received_by_name, received_at, new_money, cashback_delta)
+    VALUES (?, ?, ?, 'wallet', 'received', 'credit', ?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'), ?, ?)
   `).run(patientId, invoice.branch_id || null, amount, invoice.id, paymentId, reason || null,
     'Возврат по счёту ' + (invoice.invoice_number || ('#' + invoice.id)) + ' зачислен на баланс',
-    user.id, actorName(user), user.id, actorName(user), newMoney));
+    user.id, actorName(user), user.id, actorName(user), newMoney, backCashback));
   return walletBalance(db, patientId);
 }

@@ -44,9 +44,9 @@ globalThis.fetch = async (url, opts) => {
   return { ok: false, status: 404, json: async () => ({ error: { message: 'no route ' + u } }) };
 };
 
-const { planStoredValue, payFromStoredValue, loadPatientBalance, canSpendStoredValue } = await import('../stored-value-pay.js');
+const { planStoredValue, payFromStoredValue, loadPatientBalance, loadPatientWallet, walletAvailable, canSpendStoredValue } = await import('../stored-value-pay.js');
 
-function seed() {
+function seed({ credit = 150000 } = {}) {
   const db = openDb(':memory:');
   migrate(db);
   db.prepare("INSERT INTO users (id, username, password_hash, full_name, role) VALUES (9,'c','x','Касса','cashier')").run();
@@ -55,7 +55,7 @@ function seed() {
   // Баланс 150 000 — зачисленный возврат (как после «не мой пациент»).
   // Строки с деньгами пишет только сервер (мигр. 160): посев — под его разрешением.
   const tok = db.prepare('INSERT INTO ledger_write_token DEFAULT VALUES').run().lastInsertRowid;
-  db.prepare("INSERT INTO patient_deposits (patient_id, amount, status, kind) VALUES (3, 150000, 'received', 'credit')").run();
+  if (credit) db.prepare("INSERT INTO patient_deposits (patient_id, amount, status, kind) VALUES (3, ?, 'received', 'credit')").run(credit);
   db.prepare('DELETE FROM ledger_write_token WHERE id = ?').run(tok);
   for (const id of [1, 2]) {
     db.prepare("INSERT INTO invoices (id, invoice_number, patient_id, subtotal, discount_amount, total_amount, paid_amount, status) VALUES (?, ?, 3, 100000, 0, 100000, 0, 'unpaid')")
@@ -162,4 +162,33 @@ test('касса: картой и балансом через сервер — �
   assert.equal(await loadPatientBalance(3), 70000);
   assert.deepEqual(INVOICES().map((i) => i.status), ['paid', 'paid']);
   assert.ok(!DBWRITES.some((t) => ['invoices', 'payments', 'patient_discounts', 'card_ledger'].includes(t)));
+});
+
+// ---- CASHBACK_LIMIT_V1 — кэшбэк с ограничением --------------------------------
+function cashbackOnly(amount, rule) {
+  seed({ credit: 0 });
+  const tok = DB.prepare('INSERT INTO ledger_write_token DEFAULT VALUES').run().lastInsertRowid;
+  DB.prepare("INSERT INTO patient_deposits (patient_id, amount, status, kind, cashback_delta) VALUES (3, ?, 'received', 'cashback', ?)").run(amount, amount);
+  DB.prepare('DELETE FROM ledger_write_token WHERE id = ?').run(tok);
+  DB.prepare("INSERT INTO cashback_rules (name, percent, active, spend_percent, spend_max) VALUES ('Кэшбэк', 1, 1, ?, ?)").run(rule.spend_percent ?? null, rule.spend_max ?? null);
+}
+
+test('CASHBACK_LIMIT_V1: мастер списывает не больше ограничения и не получает отказа всей оплаты', async () => {
+  cashbackOnly(90000, { spend_percent: 30 });
+  const w = await loadPatientWallet(3);
+  assert.equal(w.balance, 90000);
+  assert.equal(walletAvailable(w, 200000), 60000, 'смета на 200 000 — доступно 30 %');
+  const res = await payFromStoredValue(INVOICES(), { wallet: w.balance, source: { ...w, patientId: 3 } });
+  assert.deepEqual(res.errors, []);
+  assert.equal(res.wallet, 60000, '90 000 на балансе; на каждый счёт по 100 000 — не больше 30 %');
+  assert.deepEqual(DB.prepare("SELECT invoice_id, amount FROM payments WHERE method = 'wallet' ORDER BY invoice_id").all(), [{ invoice_id: 1, amount: 30000 }, { invoice_id: 2, amount: 30000 }]);
+});
+
+test('CASHBACK_LIMIT_V1: без ограничения лишних запросов к серверу нет', async () => {
+  cashbackOnly(90000, {});
+  const w = await loadPatientWallet(3);
+  RPC.length = 0;
+  const res = await payFromStoredValue(INVOICES(), { wallet: w.balance, source: { ...w, patientId: 3 } });
+  assert.equal(res.wallet, 90000);
+  assert.deepEqual(RPC.map((r) => r.name), ['record_payment']);
 });

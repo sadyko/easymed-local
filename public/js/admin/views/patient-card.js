@@ -10,7 +10,7 @@
 // lab_results); booking reuses openBookVisitModal (visits.js) and a visit row
 // opens openVisitBillModal (visit-bill.js).
 //
-// Local-schema notes: КЭШБЭК shows 0 (no per-patient cashback ledger yet);
+// Local-schema notes: КЭШБЭК and the balance come from patient_card.wallet (CASHBACK_LIMIT_V1);
 // «Особые отметки» surfaces allergies + chronic conditions; «Последняя заметка»
 // is patients.notes (edited via the «Отметки» modal). Production-only tabs
 // (Рекомендации, Назначения, Документы, Лояльность, Чат) are not ported.
@@ -24,6 +24,7 @@ import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, Tag, StatusTag, fmtDate, fmtDateTime, field, Avatar, avColor, initials } from '../ui.js';
 import { payerPolicyField } from './payer-policy-field.js';   // INSURANCE_POLICY_V1 — «Программа» в окне «Страховка»
 import { defaultPolicyId, NO_POLICY } from '../../shared/payer-policy-rule.js';
+import { walletEvents, cashbackEvents, cashbackLimitText } from '../wallet-history.js';   // CASHBACK_LIMIT_V1
 import { tr, trf } from '../i18n.js';   // I18N_COVERAGE_V1 — перевод СНАЧАЛА, подстановка ПОТОМ
 import { labFlagCell, labPosCell, fmtDMY, labSexRu, labRefLines, labRefText, matchResultsToAnalytes, labAccession, labIssueDates, labMaxDate,
          namedRangeCell, ageYears } from './lab-doc.js?v=labshared1';
@@ -274,6 +275,7 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
     let tabAccess = {};
     let invoiceItems = [];   // строки счетов (с врачом) — приезжают вместе с картой
     let payRows = [];        // оплаты по счетам пациента — для «Баланса счёта»
+    let wallet = null;       // CASHBACK_LIMIT_V1 — баланс и кэшбэк; null — вкладка «Счёт» закрыта
     // I18N_COVERAGE_V1 — сервер шлёт ШАБЛОН и значения отдельно; переводим
     // сначала шаблон, потом подставляем (и сами значения тоже переводим —
     // название вкладки приезжает по-русски).
@@ -370,6 +372,7 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
         invoices  = data.invoices || [];
         invoiceItems = data.invoice_items || [];
         payRows      = data.payments || [];
+        wallet       = data.wallet || null;   // CASHBACK_LIMIT_V1
         payloadServices   = data.services || [];
         payloadLabOrders  = data.lab_orders || [];
         payloadLabResults = data.lab_results || [];
@@ -811,11 +814,14 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
                 allergiesText || 'Нет данных', null,
                 allergiesText ? 'var(--crit-600, #dc2626)' : 'var(--ok-700, #047857)',
                 () => { if (tabEdit('details')) openNotesModal(); }),
-            statCell('Coins',    '#2563eb', 'Кэшбэк', '0 сум', 'нет начислений', null, () => openCashbackModal()),
+            // CASHBACK_LIMIT_V1 — обе плитки показывают деньги пациента, а не прочерк
+            // прежней заготовки: кэшбэк стоял нулём всегда, баланс знал только долг.
+            tabOpen('billing')
+                ? statCell('Coins', '#2563eb', 'Кэшбэк', cashbackFact().value, cashbackFact().sub, null, () => openCashbackModal())
+                : statCell('Lock', 'var(--ink-500)', 'Кэшбэк', '—', 'вкладка закрыта', 'var(--ink-500)', () => gotoTab('billing')),
             tabOpen('billing')
                 ? statCell('Wallet', outstanding > 0 ? 'var(--crit-600, #dc2626)' : 'var(--ok-600, #16a34a)', 'Баланс счёта',
-                    fmtPrice(outstanding) + ' ' + tr('сум'),
-                    outstanding > 0 ? 'долг' : 'оплачено',
+                    balanceFact(outstanding).value, balanceFact(outstanding).sub,
                     outstanding > 0 ? 'var(--crit-600, #dc2626)' : 'var(--ok-700, #047857)',
                     () => openBalanceModal())
                 : statCell('Lock', 'var(--ink-500)', 'Баланс счёта', '—', 'вкладка закрыта',
@@ -825,6 +831,26 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
         headerEl.appendChild(h('div', { class: 'card', style: { overflow: 'hidden', marginBottom: '14px', padding: 0 } },
             cover, nameRow, flagsStrip, statRow,
         ));
+    }
+
+    // CASHBACK_LIMIT_V1 — что показать в плитках «Кэшбэк» и «Баланс счёта» (шапка
+    // и «Сводка» — одни слова). Долг важнее денег на балансе и стоит первым; без
+    // долга плитка показывает, сколько у пациента лежит.
+    function cashbackFact() {
+        const w = wallet || {};
+        const left = Number(w.cashback) || 0;
+        return {
+            value: trf('{sum} сум', { sum: fmtPrice(left) }),
+            sub: left > 0 ? tr('на балансе') : Number(w.cashback_earned) > 0 ? tr('потрачен') : tr('нет начислений'),
+        };
+    }
+    function balanceFact(outstanding) {
+        const have = Number(wallet && wallet.balance) || 0;
+        if (outstanding > 0) {
+            return { value: trf('{sum} сум', { sum: fmtPrice(outstanding) }),
+                sub: have > 0 ? trf('долг; на балансе {sum} сум', { sum: fmtPrice(have) }) : tr('долг') };
+        }
+        return { value: trf('{sum} сум', { sum: fmtPrice(have) }), sub: have > 0 ? tr('на балансе, долгов нет') : tr('оплачено') };
     }
 
     // ---------------------------------------------------------------------
@@ -978,8 +1004,8 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
             h('div', { class: 'card-header' }, h('h3', null, Icon('Chart', { size: 15 }), ' Сводка')),
             h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', padding: '14px 18px 18px' } },
                 miniTile('Stethoscope', 'Визитов', String(visits.length)),
-                miniTile('Wallet', 'Баланс счёта', fmtPrice(outstanding) + ' ' + tr('сум'), outstanding > 0 ? 'var(--crit-600)' : 'var(--ok-700)'),
-                miniTile('Coins', 'Кэшбэк', '0 сум'),
+                miniTile('Wallet', 'Баланс счёта', tabOpen('billing') ? balanceFact(outstanding).value : '—', outstanding > 0 ? 'var(--crit-600)' : 'var(--ok-700)'),
+                miniTile('Coins', 'Кэшбэк', tabOpen('billing') ? cashbackFact().value : '—'),
                 miniTile('ID', 'Полис', payerName || '—'),
                 miniTile('Warning', 'Аллергий', String(countList(p.allergies))),
                 miniTile('Activity', 'Состояний', String(countList(p.chronic_conditions))),
@@ -2217,11 +2243,11 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
     // ---------------------------------------------------------------------
     // STAT_CELLS_CLICK_V1 — shared info-modal chrome for the cell histories.
     // ---------------------------------------------------------------------
-    function infoModal(title, icon, bodyEls, footEls) {
+    function infoModal(title, icon, bodyEls, footEls, width = 640) {
         const overlay = h('div', { class: 'modal' });
         const close = () => overlay.remove();
         overlay.appendChild(h('div', { class: 'modal-backdrop', onclick: close }));
-        overlay.appendChild(h('div', { class: 'modal-card modal-compact', style: { width: '640px', maxWidth: 'calc(100vw - 32px)' } },
+        overlay.appendChild(h('div', { class: 'modal-card modal-compact', style: { width: width + 'px', maxWidth: 'calc(100vw - 32px)' } },
             h('header', { class: 'modal-head' },
                 h('h2', null, Icon(icon, { size: 16 }), ' ', title),
                 h('button', { class: 'modal-close', onclick: close }, '×')),
@@ -2302,32 +2328,60 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
         });
     }
 
-    // ---- Кэшбэк: accrual history (empty until a ledger exists) + rules ----
+    // CASHBACK_LIMIT_V1 — строка ведомости: дата, что, сумма со знаком, остаток.
+    const ledgerRow = (t, label, amountText, color, rest, voided) => h('div', { class: 'pc-ledger' },
+        h('span', { class: 'muted num' }, t ? fmtDateTime(t) : '—'),
+        h('span', { class: 'pc-ledger-what' + (voided ? ' voided' : '') }, label),
+        h('span', { class: 'num pc-ledger-sum', style: { color } }, amountText),
+        h('span', { class: 'num muted pc-ledger-rest' }, rest || ''));
+    const signed = (v) => (v < 0 ? '−' : '+') + fmtPrice(Math.abs(v));
+    const ledgerTitle = (text) => h('div', { class: 'pc-ledger-title' }, text);
+
+    // Баланс пациента одним ответом сервера. Отказ не рисуется нулём (V3120_FIX).
+    async function loadWallet() {
+        try { return { bal: (await rpcDeposits('deposit_balance', { patient_id: patient.id })) || {}, refused: null }; }
+        catch (e) { return { bal: {}, refused: (e && (e.code === 'forbidden' || e.status === 403)) ? 'forbidden' : 'failed' }; }
+    }
+    const refusedText = (why) => [Icon('Lock', { size: 12 }), ' ', why === 'forbidden' ? tr('нет доступа') : tr('не удалось загрузить')];
+
+    // ---- Кэшбэк: сколько на балансе, откуда и куда ушёл, по какому правилу ----
+    // CASHBACK_LIMIT_V1 — окно всегда писало «0 сум» и «начислений нет»: его
+    // сделали до серверного начисления и к журналу баланса не подключили.
     async function openCashbackModal() {
-        let rules = [];
-        try {
-            const { data } = await supabase.from('cashback_rules').select('name, percent').eq('active', true).order('name');
-            rules = data || [];
-        } catch (e) { /* rules stay empty */ }
+        const { bal, refused } = await loadWallet();
+        if (refused) {
+            infoModal('Кэшбэк · история', 'Coins', [h('div', { class: 'empty' }, ...refusedText(refused))]);
+            return;
+        }
+        const events = cashbackEvents(bal.rows);
+        const rule = bal.cashback_rule;
+        const limit = cashbackLimitText(rule, fmtPrice);
+        const left = Number(bal.cashback) || 0;
 
         infoModal('Кэшбэк · история', 'Coins', [
-            h('div', {
-                style: { background: 'var(--ink-25, #f8fafa)', borderRadius: '10px', padding: '22px 14px', textAlign: 'center' },
-            },
-                h('div', { class: 'num', style: { fontSize: '24px', fontWeight: 800 } }, '0 сум'),
-                h('div', { class: 'muted', style: { fontSize: '12.5px', marginTop: '4px' } },
-                    'Начислений пока нет — история кэшбэка появится здесь после первых начислений.'),
-            ),
-            rules.length
-                ? h('div', { style: { marginTop: '14px' } },
-                    h('div', { style: { fontWeight: 700, fontSize: '12.5px', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ink-500)', marginBottom: '6px' } }, 'Действующие правила'),
-                    ...rules.map(r => h('div', { class: 'row', style: { padding: '6px 0', borderBottom: '1px solid var(--ink-50)', gap: '10px', fontSize: '12.5px' } },
-                        h('span', { style: { flex: 1, color: 'var(--ink-800)' } }, r.name),
-                        h('span', { class: 'num', style: { fontWeight: 700, color: 'var(--primary-700)' } }, r.percent + '%'))),
-                )
-                : h('div', { class: 'muted', style: { fontSize: '12.5px', marginTop: '12px' } },
+            h('div', { class: 'pc-wallet-top' },
+                h('div', { class: 'num pc-wallet-big' }, trf('{sum} сум', { sum: fmtPrice(left) })),
+                h('div', { class: 'muted' }, events.length
+                    ? (left > 0 ? 'Кэшбэк на балансе — им можно оплатить услуги.' : 'Кэшбэка на балансе нет: он потрачен или снят.')
+                    : 'Начислений пока нет — история кэшбэка появится здесь после первых начислений.'),
+                Number(bal.debt) > 0
+                    ? h('div', { style: { fontWeight: 700, color: 'var(--crit-600)' } }, trf('Долг по кэшбэку: {sum} сум', { sum: fmtPrice(bal.debt) }))
+                    : null),
+            events.length
+                ? h('div', { class: 'pc-ledger-list' }, ...events.map((e) =>
+                    ledgerRow(e.t, e.label, signed(e.amount), e.amount < 0 ? 'var(--ink-900)' : 'var(--ok-700)')))
+                : null,
+            // Правило одно — то, которое действует для этого пациента (группа → «для всех»).
+            ledgerTitle('Правило для этого пациента'),
+            rule
+                ? h('div', { class: 'pc-rule' },
+                    h('div', null, h('b', null, rule.name || ''), ' ', trf('— возвращается {p}% от оплаты', { p: rule.percent })),
+                    h('div', { class: 'muted' }, limit
+                        ? trf('Кэшбэком можно оплатить {limit}.', { limit })
+                        : tr('Трата кэшбэка не ограничена.')))
+                : h('div', { class: 'muted', style: { fontSize: '12.5px' } },
                     'Правила кэшбэка не настроены (Настройки → Кэшбэк).'),
-        ]);
+        ].filter(Boolean), [], 760);
     }
 
     // ---- Баланс счёта: the full invoice/payment ledger with running debt ----
@@ -2335,7 +2389,8 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
         // PATIENT_TAB_ACCESS_V1 — оплаты приезжают вместе с картой, через дверь
         // вкладки «Счёт»; отдельного запроса в /api/db у ведомости больше нет.
         const numById = new Map(invoices.map(i => [i.id, i.invoice_number || ('#' + i.id)]));
-        const METHOD_RU = { cash: 'наличные', card: 'карта', transfer: 'перевод', acquiring: 'эквайринг' };
+        // CASHBACK_LIMIT_V1 — оплата с баланса и картой называлась кодом («wallet»).
+        const METHOD_RU = { cash: 'наличные', card: 'карта', transfer: 'перевод', acquiring: 'эквайринг', wallet: 'с баланса', gift_card: 'подарочная карта' };
 
         const events = [];
         for (const inv of invoices) {
@@ -2349,7 +2404,9 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
         for (const pay of payRows) {
             events.push({
                 t: pay.paid_at, kind: 'payment',
-                label: trf('Оплата · {method}', { method: tr(METHOD_RU[pay.method] || pay.method) }) + ' · ' + (numById.get(pay.invoice_id) || ''),
+                label: (Number(pay.amount) < 0
+                    ? trf('Возврат · {method}', { method: pay.method === 'wallet' ? tr('на баланс') : tr(METHOD_RU[pay.method] || pay.method) })
+                    : trf('Оплата · {method}', { method: tr(METHOD_RU[pay.method] || pay.method) })) + ' · ' + (numById.get(pay.invoice_id) || ''),
                 amount: Number(pay.amount || 0),
             });
         }
@@ -2365,14 +2422,9 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
                 running -= ev.amount;
                 totalPaid += ev.amount;
             }
-            rows.push(h('div', { class: 'row', style: { padding: '7px 0', borderBottom: '1px solid var(--ink-50)', gap: '10px', fontSize: '12.5px' } },
-                h('span', { class: 'muted num', style: { flex: '0 0 118px', fontSize: '12.5px' } }, ev.t ? fmtDateTime(ev.t) : '—'),
-                h('span', { style: { flex: 1, minWidth: 0, color: ev.voided ? 'var(--ink-400)' : 'var(--ink-800)', textDecoration: ev.voided ? 'line-through' : 'none' } }, ev.label),
-                h('span', { class: 'num', style: { fontWeight: 700, color: ev.kind === 'payment' ? 'var(--ok-700)' : (ev.voided ? 'var(--ink-400)' : 'var(--ink-900)') } },
-                    (ev.kind === 'payment' ? '−' : '+') + fmtPrice(ev.amount)),
-                h('span', { class: 'num muted', style: { flex: '0 0 96px', textAlign: 'right', fontSize: '12.5px' } },
-                    trf('долг {sum}', { sum: fmtPrice(Math.max(running, 0)) })),
-            ));
+            rows.push(ledgerRow(ev.t, ev.label, signed(ev.kind === 'payment' ? -ev.amount : ev.amount),
+                ev.kind === 'payment' ? 'var(--ok-700)' : (ev.voided ? 'var(--ink-400)' : 'var(--ink-900)'),
+                trf('долг {sum}', { sum: fmtPrice(Math.max(running, 0)) }), ev.voided));
         }
         const debt = Math.max(totalBilled - totalPaid, 0);
 
@@ -2385,14 +2437,12 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
         // DEPOSIT_V1 — депозит живёт здесь же. «Баланс счёта» — то место, куда
         // идут за вопросом «сколько денег у этого пациента», и предоплата — часть
         // ответа: счета показывают, сколько он ДОЛЖЕН, депозит — сколько уже внёс.
-        let bal = { balance: 0, rows: [] };
+        //
         // V3120_FIX — ОТКАЗ НЕ РИСУЕТСЯ НУЛЁМ. Здесь стоял пустой catch, и
         // роль, которой сервер депозиты не показывает, видела «Депозит 0 сум» —
         // ответ «денег нет», хотя правда «вам не видно». Регистратура повторила
         // бы этот ноль пациенту. Теперь отказ назван, а взнос не предлагается.
-        let balRefused = null;   // null | 'forbidden' | 'failed'
-        try { bal = (await rpcDeposits('deposit_balance', { patient_id: patient.id })) || bal; }
-        catch (e) { balRefused = (e && (e.code === 'forbidden' || e.status === 403)) ? 'forbidden' : 'failed'; }
+        const { bal, refused: balRefused } = await loadWallet();
         const pending = balRefused ? [] : (bal.rows || []).filter(d => d.status === 'pending');
 
         const depLine = h('div', {
@@ -2402,11 +2452,16 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
                 background: 'var(--primary-25, #f2faf8)', border: '1px solid var(--primary-200, #b6e2d6)',
             },
         },
-            h('span', { style: { fontSize: '12.5px', color: 'var(--ink-700)' } }, 'Депозит (предоплата):'),
+            // CASHBACK_LIMIT_V1 — на балансе лежит не только депозит: кэшбэк и
+            // возвращённые оплаты тоже. «Депозит (предоплата)» называл их чужим именем.
+            h('span', { style: { fontSize: '12.5px', color: 'var(--ink-700)' } }, 'На балансе пациента:'),
             balRefused
-                ? h('span', { class: 'muted', style: { fontSize: '12.5px' } },
-                    Icon('Lock', { size: 12 }), ' ', balRefused === 'forbidden' ? 'нет доступа' : 'не удалось загрузить')
+                ? h('span', { class: 'muted', style: { fontSize: '12.5px' } }, ...refusedText(balRefused))
                 : h('b', { class: 'num', style: { fontSize: '15px', color: 'var(--primary-700)' } }, fmtPrice(bal.balance), ' сум'),
+            !balRefused && Number(bal.cashback) > 0
+                ? h('span', { class: 'muted', style: { fontSize: '12.5px' } },
+                    trf('из них кэшбэк: {sum} сум', { sum: fmtPrice(bal.cashback) }))
+                : null,
             // Заведённый, но не принятый кассой депозит — не деньги. Показываем
             // отдельно, иначе регистратура ждала бы, что баланс уже вырос.
             pending.length
@@ -2423,13 +2478,19 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
         const depBtn = balRefused ? null : h('button', { class: 'btn btn-primary btn-sm', type: 'button' },
             Icon('Wallet', { size: 13 }), ' Внести депозит');
 
+        // CASHBACK_LIMIT_V1 — движение баланса: кэшбэк, депозиты, возвраты и траты.
+        // Прежде окно называло сумму на балансе, но не говорило, откуда она.
+        const moves = balRefused ? [] : walletEvents(bal.rows);
         const modal = infoModal('Баланс счёта · история расчётов', 'Wallet', [
             sums,
             depLine,
-            rows.length
-                ? h('div', { style: { maxHeight: '52vh', overflow: 'auto' } }, ...rows)
-                : h('div', { class: 'empty' }, 'Счетов и оплат пока нет.'),
-        ], depBtn ? [depBtn] : []);
+            h('div', { style: { maxHeight: '52vh', overflow: 'auto' } },
+                moves.length ? ledgerTitle('Движение баланса') : null,
+                ...moves.map((e) => ledgerRow(e.t, e.label, signed(e.amount), e.amount < 0 ? 'var(--ink-900)' : 'var(--ok-700)',
+                    trf('на балансе {sum}', { sum: fmtPrice(e.left) }))),
+                moves.length && rows.length ? ledgerTitle('Счета и оплаты') : null,
+                ...(rows.length ? rows : [h('div', { class: 'empty' }, 'Счетов и оплат пока нет.')])),
+        ], depBtn ? [depBtn] : [], 760);
         if (depBtn) depBtn.addEventListener('click', () => { modal.close(); openDepositModal(); });
     }
 

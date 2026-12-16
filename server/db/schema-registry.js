@@ -879,8 +879,9 @@ export const REGISTRY = {
     filters:['id','active'], embed:{} },
   // CASHBACK_BY_GROUP_V1 (mig 165) — category_id: группа пациентов правила
   // (NULL — «для всех»). Какое правило действует — rpc/cashback.js cashbackRuleFor.
-  cashback_rules: { read:{roles:ALL_STAFF,columns:['id','name','percent','active','created_at','category_id']},
-    write:{ grant:'settings.cashback_rules',insert:{roles:['admin'],columns:['name','percent','active','category_id']},update:{roles:['admin'],columns:['name','percent','active','category_id']},delete:{roles:[]}},
+  // CASHBACK_LIMIT_V1 (mig 304) — spend_percent / spend_max: сколько кэшбэка можно потратить (пусто или 0 — без ограничения).
+  cashback_rules: { read:{roles:ALL_STAFF,columns:['id','name','percent','active','created_at','category_id','spend_percent','spend_max']},
+    write:{ grant:'settings.cashback_rules',insert:{roles:['admin'],columns:['name','percent','active','category_id','spend_percent','spend_max']},update:{roles:['admin'],columns:['name','percent','active','category_id','spend_percent','spend_max']},delete:{roles:[]}},
     filters:['id','active','category_id'], embed:{ patient_categories:{table:'patient_categories',fk:'category_id',columns:['id','name']} } },
   // REFERRAL_CATEGORY_RATES_V1 (mig 115) — the category carries the STANDARD
   // reward: a percent for everything, plus per-service-group rows in `rates`

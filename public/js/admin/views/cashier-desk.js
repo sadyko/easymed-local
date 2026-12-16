@@ -35,6 +35,7 @@ import { discountNoteText } from '../discount-note.js';   // DISCOUNT_V2 (рев
 import { newPayerBillsState, loadPayerBillsChip, ensurePayerBills, payerBillsView, paintPayerBills, payerBillsAoa } from './payer-bills.js';   // PAYER_BILLS_V1 — «Страховые и компании»: счета плательщиков и отметка оплаты многих сразу
 import { printInvoiceAct } from './payer-act.js?v=act1';   // REFERRAL_BILL_V1 — акт по счёту плательщику, та же сборка, что у мастера визита
 import { canCloseOtherShifts, canSwapPaidLines } from '../permissions.js';
+import { cashbackLimitText } from '../wallet-history.js';   // CASHBACK_LIMIT_V1 — чем ограничен кэшбэк, словами
 import { canCashierDiscount, canChangePaidDiscount } from '../permissions.js';   // CASHIER_DISCOUNT_V1 — «Кассир может давать скидку»; DISCOUNT_CHANGE_PAID_V1 — и денежная роль   // REFUND_SWAP_V1 — canSwapPaidLines: право строк и денежная роль; CASHIER_HEAD_V1 — «Старший кассир: Изменение» (явное) закрывает чужую смену
 import { watchScreen } from '../live.js';   // LIVE_REFRESH_V1 — касса обновляется сама (без ?v=: один клиент потока на вкладку)
 import { tierChipNodes, loadLineTiers } from './tier-chip.js';   // VISIT_TIER_SHOWN_CASHIER_V1 — «Второй визит» / «Повторный визит» у строк кассы
@@ -1999,6 +2000,14 @@ function payModal(root, inv, balance, opts = {}) {   // CASHIER_PAID_SWAP_V1 —
     // списывает сервер (record_payment), и больше баланса он не спишет.
     let walletBal = 0;
     let walletDebt = 0;   // четвёртая проверка, I1 — долг по кэшбэку
+    // CASHBACK_LIMIT_V1 — walletBal — сколько МОЖНО списать на этот счёт (свои
+    // деньги и кэшбэк в пределах правила); walletAll — сколько на балансе всего.
+    let walletAll = 0;
+    let walletRule = null;
+    const limitNote = () => {
+        const text = walletAll > walletBal + 0.001 ? cashbackLimitText(walletRule, fmtPrice) : null;
+        return text ? trf('На балансе {all} сум, списать можно {sum} сум: кэшбэком — {limit}.', { all: fmtPrice(walletAll), sum: fmtPrice(walletBal), limit: text }) : null;
+    };
     const walletSum = () => tenders.filter((t) => t.method === 'wallet').reduce((s2, t) => s2 + (Number(t.amount) || 0), 0);
     // CARD_BALANCE_V1 — действующие карты/сертификаты с остатком. Остаток,
     // срок, группу и услуги окончательно проверяет сервер (domain/cards.js).
@@ -2256,7 +2265,7 @@ function payModal(root, inv, balance, opts = {}) {   // CASHIER_PAID_SWAP_V1 —
             row.appendChild(h('div', { style: { display: 'flex', gap: '6px', marginTop: '7px' } }, amtInp, rmBtn));
             if (t.method === 'wallet') {
                 row.appendChild(h('div', { class: 'muted', style: { fontSize: '12.5px', marginTop: '6px' } },
-                    trf('На балансе пациента: {sum} сум', { sum: fmtPrice(walletBal) })));
+                    limitNote() || trf('На балансе пациента: {sum} сум', { sum: fmtPrice(walletBal) })));
             }
             if (t.method === 'gift_card') {
                 const cardSel = h('select', { style: { width: '100%', marginTop: '7px', padding: '8px 10px', border: '1px solid var(--ink-200)', borderRadius: '9px', fontFamily: 'inherit', fontSize: '12.5px' },
@@ -2293,6 +2302,8 @@ function payModal(root, inv, balance, opts = {}) {   // CASHIER_PAID_SWAP_V1 —
                 },
             }, '+ Разделить оплату (второй способ)'));
         }
+        // CASHBACK_LIMIT_V1 — списать нельзя ничего: способа «С баланса» нет, но причина названа.
+        if (!(walletBal > 0) && limitNote()) bodyEl.appendChild(h('div', { class: 'muted', style: { fontSize: '12.5px', margin: '4px 0' } }, limitNote()));
         if (walletDebt > 0) bodyEl.appendChild(h('div', { style: { fontSize: '12.5px', fontWeight: 700, color: 'var(--crit-600)', margin: '4px 0' } },
             trf('Долг по кэшбэку: {sum} сум', { sum: fmtPrice(walletDebt) })));
         bodyEl.appendChild(hintEl);
@@ -2315,10 +2326,12 @@ function payModal(root, inv, balance, opts = {}) {   // CASHIER_PAID_SWAP_V1 —
             }).catch(() => {});
     }
     if (inv.patient_id && !String(inv.invoice_number || '').startsWith('DEP-')) {
-        supabase.rpc('deposit_balance', { patient_id: inv.patient_id }).then(({ data }) => {
-            walletBal = Math.max(0, Number(data && data.balance) || 0);
+        supabase.rpc('deposit_balance', { patient_id: inv.patient_id, invoice_id: inv.id }).then(({ data }) => {
+            walletAll = Math.max(0, Number(data && data.balance) || 0);
+            walletRule = (data && data.cashback_rule) || null;
+            walletBal = data && data.spendable != null ? Math.max(0, Number(data.spendable) || 0) : walletAll;   // CASHBACK_LIMIT_V1
             walletDebt = Math.max(0, Number(data && data.debt) || 0);   // четвёртая проверка, I1
-            if (walletBal > 0 || walletDebt > 0) render();
+            if (walletAll > 0 || walletDebt > 0) render();
         }).catch(() => {});
     }
     render();

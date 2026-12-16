@@ -26,7 +26,7 @@ import { ensureOpenShift } from './cashier.js';
 // уникальности у них обязано быть буквально одно.
 import { branchLetter, assertOwnBuilding } from './billing.js';
 // DEPOSIT_WALLET_V1 — формула баланса одна на весь сервер.
-import { walletBalance, walletDebt, realMoney, withLedgerToken } from '../domain/wallet.js';
+import { walletBalance, walletDebt, realMoney, withLedgerToken, walletParts, walletForInvoice } from '../domain/wallet.js';
 import { idemReplay, idemRemember } from '../domain/money.js';   // V3120_FIX — ключ повтора
 import { patientDataRefusal } from '../../db/patient-data-gate.js';   // V3120_FINAL (I1)
 
@@ -407,9 +407,21 @@ export function depositBalance(db, args, user) {
   if (!isPositiveInt(a.patient_id)) throw new RpcError('Пациент указан неверно.', 400);
   const rows = db.prepare(`
     SELECT d.id, d.deposit_number, d.amount, d.refund_amount, d.status, d.kind, d.method, d.invoice_id,
-           d.payment_id, d.reason, d.notes, d.created_at, d.created_by_name, i.invoice_number
+           d.payment_id, d.reason, d.notes, d.created_at, d.received_at, d.closed_at, d.cashback_delta,
+           d.created_by_name, i.invoice_number
       FROM patient_deposits d LEFT JOIN invoices i ON i.id = d.invoice_id
      WHERE d.patient_id = ? ORDER BY d.id DESC`).all(a.patient_id);
   // Четвёртая проверка, I1 — debt: долг по кэшбэку (0, если его нет).
-  return { balance: walletBalance(db, a.patient_id), debt: walletDebt(db, a.patient_id), rows };
+  // CASHBACK_LIMIT_V1 — cashback / own: сколько на балансе кэшбэка и своих денег;
+  // cashback_rule — правило пациента с ограничениями траты. С invoice_id —
+  // spendable: сколько можно списать на этот счёт (cashback_cap: null — без ограничения).
+  const out = { ...walletParts(db, a.patient_id), debt: walletDebt(db, a.patient_id), rows };
+  if (a.invoice_id !== undefined && a.invoice_id !== null) {
+    const inv = isPositiveInt(a.invoice_id) ? db.prepare('SELECT * FROM invoices WHERE id = ? AND patient_id = ?').get(a.invoice_id, a.patient_id) : null;
+    if (!inv) throw new RpcError('Счёт не найден.', 400);
+    const w = walletForInvoice(db, inv);
+    out.spendable = w.spendable;
+    out.cashback_cap = Number.isFinite(w.cap) ? w.cap : null;
+  }
+  return out;
 }

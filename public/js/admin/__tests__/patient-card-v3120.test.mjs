@@ -201,9 +201,9 @@ test('V3120_FIX: отказ в депозите не рисуется нулём
   cell.click();
   await tick();
   const t = modalText();
-  assert.ok(t.includes('Депозит'), 'окно баланса не открылось или строки депозита нет');
+  assert.ok(t.includes('На балансе пациента'), 'окно баланса не открылось или строки баланса нет');   // CASHBACK_LIMIT_V1 — прежде «Депозит (предоплата)»
   assert.ok(t.includes('нет доступа'), 'отказ сервера не назван: ' + t.slice(0, 300));
-  assert.ok(!/Депозит \(предоплата\):\s*0/.test(t), 'отказ нарисован как «Депозит 0 сум»');
+  assert.ok(!/На балансе пациента:\s*0/.test(t), 'отказ нарисован как «0 сум»');
   assert.ok(!findBtnByText(document.body, 'Внести депозит'), 'кнопка взноса предлагается тому, кому депозиты закрыты');
   rpcErrors = {};
 });
@@ -219,6 +219,78 @@ test('V3120_FIX: читаемый депозит показывается как
   assert.ok(t.includes('150 000') || t.includes('150 000') || t.includes('150,000'), 'сумма депозита не видна: ' + t.slice(0, 300));
   assert.ok(findBtnByText(document.body, 'Внести депозит'), 'кнопка взноса пропала у того, кому депозит открыт');
   rpcAnswers = {};
+});
+
+// CASHBACK_LIMIT_V1 (владелец, 2026-12-16) — «после кэшбэка баланс всё ещё 0»:
+// плитки «Кэшбэк» и «Баланс счёта» стояли нулём, окно кэшбэка писало «начислений нет».
+const CB_RULE = { id: 1, name: 'Кэшбэк 1%', percent: 1, spend_percent: 30, spend_max: 50000 };
+const CB_ROWS = [
+  { id: 1, patient_id: 1, amount: 4250, status: 'received', kind: 'cashback', cashback_delta: 4250, invoice_id: 41, invoice_number: 'INV-A-26-00001', created_at: '2026-12-16T09:00:00Z', received_at: '2026-12-16T09:00:00Z' },
+  { id: 2, patient_id: 1, amount: 1250, status: 'spent', kind: 'spend', cashback_delta: -1250, invoice_id: 42, invoice_number: 'INV-A-26-00002', created_at: '2026-12-16T10:00:00Z' },
+];
+const paidCard = (wallet) => { const p = fullPayload(); p.invoices = [{ ...INVOICE, total_amount: 425000, paid_amount: 425000, status: 'paid' }]; p.payments = [{ invoice_id: 41, amount: 425000, method: 'cash', paid_at: '2026-12-16T09:00:00Z' }]; p.wallet = wallet; return p; };
+const tileText = (box, label) => textOf(buttons(box).find((b) => textOf(b).includes(label))).replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ');
+
+test('CASHBACK_LIMIT_V1: плитки «Кэшбэк» и «Баланс счёта» показывают деньги на балансе, а не ноль', async () => {
+  document.body.children.length = 0;
+  const box = await render(paidCard({ balance: 4250, cashback: 4250, own: 0, debt: 0, cashback_earned: 4250, cashback_rule: CB_RULE }));
+  assert.match(tileText(box, 'Кэшбэк'), /4 250 сум/);
+  assert.match(tileText(box, 'Кэшбэк'), /на балансе/);
+  assert.match(tileText(box, 'Баланс счёта'), /4 250 сум/);
+  assert.match(tileText(box, 'Баланс счёта'), /на балансе, долгов нет/);
+});
+
+test('CASHBACK_LIMIT_V1: долг стоит в плитке первым, деньги на балансе — рядом; пустой баланс — по-прежнему «оплачено»', async () => {
+  const debtor = fullPayload(); debtor.wallet = { balance: 4250, cashback: 4250, own: 0, debt: 0, cashback_earned: 4250, cashback_rule: null };
+  const t = tileText(await render(debtor), 'Баланс счёта');
+  assert.match(t, /30 000 сум/);
+  assert.match(t, /долг; на балансе 4 250 сум/);
+  const none = await render(paidCard({ balance: 0, cashback: 0, own: 0, debt: 0, cashback_earned: 0, cashback_rule: null }));
+  assert.match(tileText(none, 'Баланс счёта'), /оплачено/);
+  assert.match(tileText(none, 'Кэшбэк'), /нет начислений/);
+  const spent = await render(paidCard({ balance: 0, cashback: 0, own: 0, debt: 0, cashback_earned: 4250, cashback_rule: null }));
+  assert.match(tileText(spent, 'Кэшбэк'), /потрачен/);
+});
+
+test('CASHBACK_LIMIT_V1: окно кэшбэка — остаток, начисления и траты, правило пациента и его ограничение', async () => {
+  document.body.children.length = 0;
+  rpcAnswers = { deposit_balance: { balance: 3000, cashback: 3000, own: 0, debt: 0, cashback_rule: CB_RULE, rows: CB_ROWS } };
+  const box = await render(paidCard({ balance: 3000, cashback: 3000, own: 0, debt: 0, cashback_earned: 4250, cashback_rule: CB_RULE }));
+  findBtnByText(box, 'Кэшбэк').click();
+  await tick();
+  const t = modalText().replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ');
+  assert.match(t, /3 000 сум/);
+  assert.ok(!t.includes('Начислений пока нет'), 'окно по-прежнему говорит, что начислений нет');
+  assert.match(t, /Начислен · INV-A-26-00001/);
+  assert.match(t, /Потрачен · INV-A-26-00002/);
+  assert.match(t, /Кэшбэк 1%/);
+  assert.match(t, /не больше 30% счёта и не больше 50 000 сум за визит/);
+  rpcAnswers = {};
+});
+
+test('CASHBACK_LIMIT_V1: в окне баланса видно, сколько из него кэшбэка и откуда он взялся', async () => {
+  document.body.children.length = 0;
+  rpcAnswers = { deposit_balance: { balance: 3000, cashback: 3000, own: 0, debt: 0, cashback_rule: CB_RULE, rows: CB_ROWS } };
+  const box = await render(paidCard({ balance: 3000, cashback: 3000, own: 0, debt: 0, cashback_earned: 4250, cashback_rule: CB_RULE }));
+  findBtnByText(box, 'Баланс счёта').click();
+  await tick();
+  const t = modalText().replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ');
+  assert.match(t, /из них кэшбэк: 3 000 сум/);
+  assert.match(t, /Движение баланса/);
+  assert.match(t, /Оплата с баланса · INV-A-26-00002/);
+  assert.ok(!t.includes('[object'), 'узел нарисован текстом');
+  rpcAnswers = {};
+});
+
+test('CASHBACK_LIMIT_V1: отказ в балансе в окне кэшбэка назван, а не нарисован нулём', async () => {
+  document.body.children.length = 0;
+  rpcErrors = { deposit_balance: { status: 403, error: { code: 'forbidden', message: 'x' } } };
+  const box = await render(fullPayload());
+  findBtnByText(box, 'Кэшбэк').click();
+  await tick();
+  assert.ok(modalText().includes('нет доступа'));
+  assert.ok(!modalText().includes('Начислений пока нет'));
+  rpcErrors = {};
 });
 
 test('V3120_FIX: «Госпитализация» в шапке карты — только тем, кому сервер оформит заявку', async () => {

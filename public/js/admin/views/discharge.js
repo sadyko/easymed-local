@@ -571,8 +571,14 @@ export async function renderDischarge(root, ctx = {}) {
       toast((prep.error && prep.error.message) || tr('Не удалось подготовить оплату с баланса.'), 'fail');
       return;
     }
-    const plan = walletPlan(prep.data.invoices, prep.data.deposit_balance);
-    if (!plan.length) { toast(tr('Оплачивать с баланса нечего.'), 'info'); return; }
+    // CASHBACK_LIMIT_V1 — раскладку даёт сервер: он знает, сколько на балансе кэшбэка и сколько его можно потратить.
+    const plan = prep.data.wallet_plan || walletPlan(prep.data.invoices, prep.data.deposit_balance);
+    if (!plan.length) {
+      toast(Number(prep.data.deposit_balance) > 0.005 && (prep.data.invoices || []).length
+        ? tr('С баланса сейчас ничего списать нельзя: на нём только кэшбэк, а его предел по этой госпитализации исчерпан.')
+        : tr('Оплачивать с баланса нечего.'), 'info');
+      return;
+    }
     let paid = 0;
     for (const step of plan) {
       const { error } = await supabase.rpc('record_payment', { invoice_id: step.invoice_id, amount: step.amount, method: 'wallet' });

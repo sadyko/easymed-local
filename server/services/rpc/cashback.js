@@ -29,8 +29,11 @@
 //   • задним числом не начисляется: счета, оплаченные до этой версии,
 //     кэшбэка не получают.
 
-import { walletBalance, withLedgerToken } from '../domain/wallet.js';
+import { walletBalance, walletDebt, cashbackLeft, withLedgerToken } from '../domain/wallet.js';
+import { cashbackRuleFor } from '../domain/cashback-rule.js';   // CASHBACK_LIMIT_V1 — правило пациента одно для начисления и траты
 import { NON_CASH_INFLOW } from '../../../public/js/shared/payment-methods.js';
+
+export { cashbackRuleFor };
 
 const round2 = (n) => Math.round(n * 100) / 100;
 
@@ -60,22 +63,6 @@ export function cashbackBase(db, invoice) {
   return round2(Math.max(0, Math.min(base, Number(invoice.total_amount) || 0)));
 }
 
-// CASHBACK_BY_GROUP_V1 — какое правило действует для пациента.
-//   • у пациента есть группа, и у группы есть ДЕЙСТВУЮЩЕЕ правило — только
-//     правила группы (наибольший процент). Правило группы с 0 % — явное «этой
-//     группе кэшбэка нет»: общее правило его не перебивает;
-//   • иначе (группы нет или у неё нет правил) — правила «для всех»
-//     (category_id IS NULL), наибольший процент. Старые правила — «для всех».
-export function cashbackRuleFor(db, patientId) {
-  const p = patientId ? db.prepare('SELECT category_id FROM patients WHERE id = ?').get(patientId) : null;
-  const cat = p && p.category_id != null ? p.category_id : null;
-  if (cat != null) {
-    const own = db.prepare('SELECT * FROM cashback_rules WHERE active = 1 AND category_id = ? ORDER BY percent DESC, id LIMIT 1').get(cat);
-    if (own) return own;
-  }
-  return db.prepare('SELECT * FROM cashback_rules WHERE active = 1 AND category_id IS NULL ORDER BY percent DESC, id LIMIT 1').get() || null;
-}
-
 function anyCashback(db, invoiceId) {
   return db.prepare("SELECT * FROM patient_deposits WHERE kind = 'cashback' AND invoice_id = ? ORDER BY id LIMIT 1").get(invoiceId);
 }
@@ -97,13 +84,15 @@ export function creditCashbackOnPaid(db, invoice, user) {
   // Третья проверка, M1 — начисление вниз, откат вверх: округление не дарит.
   const amount = Math.floor(base * Math.min(100, Number(rule.percent)) / 100 + 1e-9);
   if (amount <= 0) return 0;
+  // CASHBACK_LIMIT_V1 — на баланс ложится то, что осталось после долга по кэшбэку.
+  const onBalance = round2(Math.max(0, amount - walletDebt(db, invoice.patient_id)));
   withLedgerToken(db, () => db.prepare(`INSERT INTO patient_deposits
       (patient_id, branch_id, amount, method, status, kind, invoice_id, cashback_base, notes,
-       created_by, created_by_name, received_by, received_by_name, received_at)
-    VALUES (?, ?, ?, 'cashback', 'received', 'cashback', ?, ?, ?, ?, 'Cashback', ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))`)
+       created_by, created_by_name, received_by, received_by_name, received_at, cashback_delta)
+    VALUES (?, ?, ?, 'cashback', 'received', 'cashback', ?, ?, ?, ?, 'Cashback', ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'), ?)`)
     .run(invoice.patient_id, invoice.branch_id || null, amount, invoice.id, base,
       `Кэшбэк ${rule.percent}% («${rule.name || ''}») со счёта ${invoice.invoice_number || invoice.id} · cashback:${invoice.id}`,
-      user.id, user.id, String(user.full_name || user.username || '')));
+      user.id, user.id, String(user.full_name || user.username || ''), onBalance));
   return amount;
 }
 
@@ -122,9 +111,11 @@ export function adjustCashbackAfterRefund(db, invoice) {
   const extra = round2(clawTotal - (Number(cb.refund_amount) || 0));
   if (extra <= 0) return 0;
   const owed = round2(Math.max(0, extra - walletBalance(db, cb.patient_id)));
+  const taken = Math.min(extra, cashbackLeft(db, cb.patient_id));   // CASHBACK_LIMIT_V1 — остальное уже потрачено: это долг, а не кэшбэк
   withLedgerToken(db, () => db.prepare(`UPDATE patient_deposits SET status = 'refunded', refund_amount = ?, reason = ?,
+                cashback_delta = ROUND(COALESCE(cashback_delta, 0) - ?, 2),
                 closed_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`)
     .run(clawTotal, 'Возврат по счёту ' + (invoice.invoice_number || invoice.id)
-      + (owed > 0 ? ` — ${owed} кэшбэка уже потрачено: долг баланса, закроется будущими зачислениями` : ''), cb.id));
+      + (owed > 0 ? ` — ${owed} кэшбэка уже потрачено: долг баланса, закроется будущими зачислениями` : ''), taken, cb.id));
   return extra;
 }

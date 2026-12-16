@@ -53,7 +53,7 @@ import { isOn } from '../../shared/flags.js';   // CLINIC_API_FIX_V1 — фла�
 import { packedDayStarts, dayStartFits } from '../../shared/slot-pack.js';   // SLOT_PACK_V1 — начала вплотную, то же правило, что у сервера
 import { consultPrice, consultOffered, consultMinutes } from '../../shared/consultation-price.js';   // DOCTOR_PROFILE_V1
 import { discountBlockReason, eligibleDiscounts, discountValue, discountOptionParts, localYmd, isStoredValueCard, cardRemaining } from '../discount-rules.js';   // DISCOUNT_RULES_V1 · CARD_BALANCE_V1
-import { canSpendStoredValue, loadPatientWallet, payFromStoredValue } from '../stored-value-pay.js';   // DEPOSIT_WALLET_V1
+import { canSpendStoredValue, loadPatientWallet, payFromStoredValue, walletAvailable } from '../stored-value-pay.js';   // DEPOSIT_WALLET_V1, CASHBACK_LIMIT_V1
 // CRM_LINKS_V1 — и чтение «что ждёт пациента в этот день», и правило закрытия
 // строк живут в одном модуле на все окна: копии этого кода уже разъезжались.
 // CRM_REAL_BOOKING_V1 (2026-09-21) — закрытия строк здесь больше нет: приход
@@ -2837,7 +2837,7 @@ export function openServicePickerModal({
                         const balChk = h('input', { type: 'checkbox', checked: wiz.useBalance ? true : null });
                         balChk.addEventListener('change', () => { wiz.useBalance = !!balChk.checked; refresh(); });
                         box.appendChild(h('label', { style: { display: 'flex', gap: '8px', alignItems: 'center', marginTop: '8px', fontSize: '12.5px', cursor: 'pointer' } },
-                            balChk, trf('Баланс: использовать (доступно {sum})', { sum: formatMoney(balNow) })));
+                            balChk, trf('Баланс: использовать (доступно {sum})', { sum: formatMoney(wizWalletFor(wizTotals().payable)) })));   // CASHBACK_LIMIT_V1
                     } else {
                         box.appendChild(h('div', { class: 'muted', style: { fontSize: '12.5px', marginTop: '8px' } },
                             trf('На балансе пациента {sum} — списать его можно в кассе.', { sum: formatMoney(balNow) })));
@@ -3022,7 +3022,7 @@ export function openServicePickerModal({
         const card = wizCard();
         const cards = (card && canSpendStoredValue()) ? Math.max(0, Math.min(cardRemaining(card), d.payable)) : 0;
         const bal = (wiz.useBalance && canSpendStoredValue())
-            ? Math.max(0, Math.min(Number(wiz.depositBalance) || 0, d.payable - cards)) : 0;
+            ? Math.max(0, Math.min(wizWalletFor(d.payable), d.payable - cards)) : 0;
         return { full, afterDisc: full - d.loyalty, promoOff: d.promoOff, packageOff: d.packageOff, categoryOff: d.categoryOff,
             payable: d.payable, cards, bal, due: Math.max(0, d.payable - cards - bal) };
     }
@@ -3085,7 +3085,9 @@ export function openServicePickerModal({
     // DEPOSIT_WALLET_V1 — баланс считает сервер (domain/wallet.js): та же цифра,
     // что в карточке пациента и в кассе, с зачисленными возвратами.
     // Четвёртая проверка денег, I1 — и долг по кэшбэку (показывается в смете).
-    async function loadWizDeposit(pid) { const w = await loadPatientWallet(pid); wiz.walletDebt = w.debt; return w.balance; }
+    async function loadWizDeposit(pid) { const w = await loadPatientWallet(pid); wiz.walletDebt = w.debt; wiz.wallet = { ...w, patientId: pid }; return w.balance; }
+    // CASHBACK_LIMIT_V1 — сколько из баланса можно списать на смету: кэшбэк — в пределах правила.
+    function wizWalletFor(total) { return walletAvailable(wiz.wallet || { balance: wiz.depositBalance }, total); }
 
     async function ensureWizData() {
         if (wiz.payers === null) {
@@ -3669,7 +3671,7 @@ export function openServicePickerModal({
                     const cardCap = cardRow && canSpendStoredValue() ? { id: cardRow.id, remaining: Math.min(cardRemaining(cardRow), invTotal) } : null;
                     if (cardRow && !canSpendStoredValue()) note += ' · ' + tr('картой оплатит касса');
                     if ((walletCap > 0 || cardCap) && invTotal > 0) {
-                        const paidRes = await payFromStoredValue([inv], { wallet: walletCap, card: cardCap });
+                        const paidRes = await payFromStoredValue([inv], { wallet: walletCap, card: cardCap, source: wiz.wallet });   // CASHBACK_LIMIT_V1
                         if (paidRes.invoices[inv.id]) Object.assign(inv, paidRes.invoices[inv.id]);
                         if (paidRes.card > 0) note += ' · ' + trf('картой −{sum}', { sum: formatMoney(paidRes.card) });
                         if (paidRes.wallet > 0) note += ' · ' + trf('с баланса −{sum}', { sum: formatMoney(paidRes.wallet) });

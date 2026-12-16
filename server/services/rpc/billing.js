@@ -1321,6 +1321,8 @@ export function recordPaymentSplit(db, args, user) {
       if (!invoice.patient_id) throw new RpcError('У счёта нет пациента — оплатить с баланса нельзя.', 400);
       const have = walletBalance(db, invoice.patient_id);
       if (walletTotal > have) throw rpcT(RpcError, 'На балансе пациента только {have} — списать {amount} нельзя.', { have, amount: walletTotal }, 400);
+      // CASHBACK_LIMIT_V1 — ограничение кэшбэка проверяет spendWallet на каждой
+      // части: сумма кэшбэка по счёту копится, отказ откатывает всю оплату.
     }
 
     const shiftId = ensureOpenShift(db, user).id;

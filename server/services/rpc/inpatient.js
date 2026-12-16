@@ -35,7 +35,7 @@ import { ACCOMMODATION_NOTE_PREFIX } from '../../../public/js/shared/accommodati
 // V3120_FIX — выписка с долгом доначисляет проживание до времени выписки, а
 // окно выписки видит баланс депозита пациента.
 import { billAccommodationCore, accommodationGapOf, computeAccommodation } from './accommodation.js';
-import { walletBalance } from '../domain/wallet.js';
+import { walletBalance, walletPlanFor } from '../domain/wallet.js';
 import { notRefundReleasedSql } from '../domain/pay-releases.js';   // V3120_FINAL — возвращённое не «к оплате»
 import { loadInpatientSettings } from './inpatient-settings.js';   // INPATIENT_REQUIRED_V1
 
@@ -1622,15 +1622,17 @@ export function admissionPrepareWalletPayment(db, args, user) {
          AND ${notRefundReleasedSql('admission_services')}   -- V3120_FINAL
        ORDER BY id`).all(admissionId).map((r) => r.id);
     if (ids.length) buildAdmissionInvoice(db, admissionId, ids, user);
-    const invoices = db.prepare(`
-      SELECT id, invoice_number, total_amount, paid_amount, status FROM invoices
-       WHERE admission_id = ? AND ${outstandingWhere('status')} ORDER BY id`).all(admissionId)
+    const open = db.prepare(`
+      SELECT id, invoice_number, total_amount, paid_amount, status, visit_id, admission_id FROM invoices
+       WHERE admission_id = ? AND ${outstandingWhere('status')} ORDER BY id`).all(admissionId);
+    const invoices = open
       .map((i) => ({ id: i.id, invoice_number: i.invoice_number, status: i.status,
         balance: round2(i.total_amount - i.paid_amount) }))
       .filter((i) => i.balance > 0.005);
     return {
       invoices,
       deposit_balance: walletBalance(db, adm.patient_id),
+      wallet_plan: walletPlanFor(db, adm.patient_id, open),   // CASHBACK_LIMIT_V1 — сколько на какой счёт, с ограничением кэшбэка
       balance: admissionBalance(db, admissionId),
     };
   })();
