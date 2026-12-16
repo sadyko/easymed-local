@@ -50,6 +50,21 @@ export function walletAvailable(wallet, visits) {
     return walletOverVisits(visits, { balance: w.balance, cashback: w.cashback, rule: w.rule, spentDays: w.spentDays });
 }
 
+/**
+ * CASHBACK_LIMIT_V1 — строка «Баланс» в смете. Пока платить не за что — сколько
+ * на балансе (а не «доступно 0»); если правило кэшбэка режет списание — сколько
+ * из скольких.
+ */
+export function walletUseText(wallet, visits, money) {
+    const balance = Math.max(0, Number(wallet && wallet.balance) || 0);
+    const due = (visits || []).reduce((s, v) => s + Math.max(0, Number(v.due == null ? v.total : v.due) || 0), 0);
+    if (!(due > 0)) return trf('Баланс: использовать (на балансе {sum})', { sum: money(balance) });
+    const free = walletAvailable(wallet, visits);
+    return free < Math.min(balance, due)
+        ? trf('Баланс: использовать (доступно {sum} из {total})', { sum: money(free), total: money(balance) })
+        : trf('Баланс: использовать (доступно {sum})', { sum: money(balance) });
+}
+
 export async function loadPatientBalance(patientId) {
     if (!patientId) return 0;
     try {

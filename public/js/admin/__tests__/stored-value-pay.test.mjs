@@ -44,7 +44,7 @@ globalThis.fetch = async (url, opts) => {
   return { ok: false, status: 404, json: async () => ({ error: { message: 'no route ' + u } }) };
 };
 
-const { planStoredValue, payFromStoredValue, loadPatientBalance, loadPatientWallet, walletAvailable, walletKeptText, canSpendStoredValue } = await import('../stored-value-pay.js');
+const { planStoredValue, payFromStoredValue, loadPatientBalance, loadPatientWallet, walletAvailable, walletUseText, walletKeptText, canSpendStoredValue } = await import('../stored-value-pay.js');
 
 function seed({ credit = 150000 } = {}) {
   const db = openDb(':memory:');
@@ -202,6 +202,17 @@ test('CASHBACK_LIMIT_V1: предел исчерпан — списано 0, и 
   const two = await payFromStoredValue([b], { wallet: w.balance, source: { ...w, patientId: 3 } });
   assert.deepEqual([two.wallet, two.kept, two.errors], [0, 70000, []]);
   assert.ok(walletKeptText(two, String));
+});
+
+test('CASHBACK_LIMIT_V1: строка «Баланс» — пустая смета показывает баланс, а не «доступно 0»', () => {
+  const w = { balance: 4250, cashback: 4250, rule: { spend_max: 3000 } };
+  assert.equal(walletUseText(w, [], String), 'Баланс: использовать (на балансе 4250)');
+  assert.equal(walletUseText(w, [{ day: 'd', total: 0 }], String), 'Баланс: использовать (на балансе 4250)');
+  assert.equal(walletUseText(w, [{ day: 'd', total: 60000 }], String), 'Баланс: использовать (доступно 3000 из 4250)');
+  assert.equal(walletUseText(w, [{ day: 'd', total: 2000 }], String), 'Баланс: использовать (доступно 4250)', 'счёт меньше предела — режет не правило');
+  assert.equal(walletUseText({ ...w, spentDays: { d: 3000 } }, [{ day: 'd', total: 60000 }], String), 'Баланс: использовать (доступно 0 из 4250)', 'предел визита исчерпан — видно, что деньги на месте');
+  assert.equal(walletUseText({ balance: 90000, cashback: 0 }, [{ day: 'd', total: 60000 }], String), 'Баланс: использовать (доступно 90000)');
+  assert.equal(walletUseText({ balance: 500 }, [{ day: 'd', total: 60000 }], String), 'Баланс: использовать (доступно 500)');
 });
 
 test('CASHBACK_LIMIT_V1: без ограничения лишних запросов к серверу нет', async () => {

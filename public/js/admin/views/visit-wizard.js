@@ -51,7 +51,7 @@ import { primeSlotDays, slotDayCached, freeStartMinutes, loadSlotDay, hhmmToMin,
 import { surgeryBedRefusal } from './visit-line-row.js';   // LIVE_AUDIT_FIX_V1 (A5) — хирургия без койки: отказ до визита
 import { loadVisitOrders, orderedMatch, orderedLabel, precheckOrders, withRepeatReason } from './dup-order-check.js';   // DUP_STOP_V1 — уже назначено в визите дня
 import { hasActorRole, canWriteServiceTemplates, VISIT_LINE_ROLES, canAddVisitLines, canNameVisitSource, PATIENT_PAYER_ROLES } from '../permissions.js';   // INVOICE_ROLE_HONEST_V1 · LIVE_AUDIT_FIX_V1 — шаблоны сметы
-import { canSpendStoredValue, loadPatientWallet, payFromStoredValue, walletAvailable, walletKeptText } from '../stored-value-pay.js';   // DEPOSIT_WALLET_V1, CASHBACK_LIMIT_V1
+import { canSpendStoredValue, loadPatientWallet, payFromStoredValue, walletUseText, walletKeptText } from '../stored-value-pay.js';   // DEPOSIT_WALLET_V1, CASHBACK_LIMIT_V1
 // CRM_LINKS_V1 — и чтение «что ждёт пациента в этот день», и правило закрытия
 // строк живут в одном модуле на все окна: копии этого кода уже разъезжались.
 // CRM_REAL_BOOKING_V1 (2026-09-21) — закрытия строк здесь больше нет: приход
@@ -3056,7 +3056,7 @@ export async function openVisitWizard(onSaved, patient, opts = {}) {
         });
         chk.addEventListener('change', () => { wiz.useBalance = !!chk.checked; });
         return h('label', { style: { display: 'flex', alignItems: 'center', gap: '7px', cursor: 'pointer', fontSize: '12.5px', color: 'var(--ink-600)' } },
-            chk, trf('Баланс: использовать (доступно {sum})', { sum: fmtPrice(walletAvailable(wiz.wallet || { balance: bal }, patientDays())) }));   // CASHBACK_LIMIT_V1 — с ограничением кэшбэка
+            chk, walletUseText(wiz.wallet || { balance: bal }, patientDays(), fmtPrice));   // CASHBACK_LIMIT_V1 — с ограничением кэшбэка
     }
 
     // DOCTOR_REFERRAL_DESK_V1 — группа «Направления врача» над сметой: выставленные (ждут кассу)

@@ -53,7 +53,7 @@ import { isOn } from '../../shared/flags.js';   // CLINIC_API_FIX_V1 — фла�
 import { packedDayStarts, dayStartFits } from '../../shared/slot-pack.js';   // SLOT_PACK_V1 — начала вплотную, то же правило, что у сервера
 import { consultPrice, consultOffered, consultMinutes } from '../../shared/consultation-price.js';   // DOCTOR_PROFILE_V1
 import { discountBlockReason, eligibleDiscounts, discountValue, discountOptionParts, localYmd, isStoredValueCard, cardRemaining } from '../discount-rules.js';   // DISCOUNT_RULES_V1 · CARD_BALANCE_V1
-import { canSpendStoredValue, loadPatientWallet, payFromStoredValue, walletAvailable, walletKeptText } from '../stored-value-pay.js';   // DEPOSIT_WALLET_V1, CASHBACK_LIMIT_V1
+import { canSpendStoredValue, loadPatientWallet, payFromStoredValue, walletAvailable, walletUseText, walletKeptText } from '../stored-value-pay.js';   // DEPOSIT_WALLET_V1, CASHBACK_LIMIT_V1
 // CRM_LINKS_V1 — и чтение «что ждёт пациента в этот день», и правило закрытия
 // строк живут в одном модуле на все окна: копии этого кода уже разъезжались.
 // CRM_REAL_BOOKING_V1 (2026-09-21) — закрытия строк здесь больше нет: приход
@@ -2837,7 +2837,7 @@ export function openServicePickerModal({
                         const balChk = h('input', { type: 'checkbox', checked: wiz.useBalance ? true : null });
                         balChk.addEventListener('change', () => { wiz.useBalance = !!balChk.checked; refresh(); });
                         box.appendChild(h('label', { style: { display: 'flex', gap: '8px', alignItems: 'center', marginTop: '8px', fontSize: '12.5px', cursor: 'pointer' } },
-                            balChk, trf('Баланс: использовать (доступно {sum})', { sum: formatMoney(wizWalletFor(wizTotals().payable)) })));   // CASHBACK_LIMIT_V1
+                            balChk, walletUseText(wizWallet(), wizVisits(wizTotals().payable), formatMoney)));   // CASHBACK_LIMIT_V1
                     } else {
                         box.appendChild(h('div', { class: 'muted', style: { fontSize: '12.5px', marginTop: '8px' } },
                             trf('На балансе пациента {sum} — списать его можно в кассе.', { sum: formatMoney(balNow) })));
@@ -3087,9 +3087,9 @@ export function openServicePickerModal({
     // Четвёртая проверка денег, I1 — и долг по кэшбэку (показывается в смете).
     async function loadWizDeposit(pid) { const w = await loadPatientWallet(pid); wiz.walletDebt = w.debt; wiz.wallet = { ...w, patientId: pid }; return w.balance; }
     // CASHBACK_LIMIT_V1 — сколько из баланса можно списать на смету: кэшбэк — в пределах правила.
-    function wizWalletFor(total, due = total) {
-        return walletAvailable(wiz.wallet || { balance: wiz.depositBalance }, [{ day: localDayOf(cartVisitDateIso()), total, due }]);
-    }
+    function wizWallet() { return wiz.wallet || { balance: wiz.depositBalance }; }
+    function wizVisits(total, due = total) { return [{ day: localDayOf(cartVisitDateIso()), total, due }]; }
+    function wizWalletFor(total, due = total) { return walletAvailable(wizWallet(), wizVisits(total, due)); }
 
     async function ensureWizData() {
         if (wiz.payers === null) {

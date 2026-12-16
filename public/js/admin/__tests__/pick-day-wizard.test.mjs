@@ -611,7 +611,7 @@ test('CASHBACK_LIMIT_V1: мастер обещает и списывает од�
   const was = USER;
   USER = { id: 1, role: 'admin', extra_roles: [] };
   const balanceLine = () => walk(overlay()).find((n) => n.tagName === 'LABEL' && textOf(n).includes('Баланс: использовать'));
-  const promised = () => Number(textOf(balanceLine()).replace(/\D/g, ''));
+  const promised = () => Number(/доступно (.+?)(?: из |\))/.exec(textOf(balanceLine()))[1].replace(/\D/g, ''));
   const tick = () => { const chk = balanceLine().children.find((n) => n.tagName === 'INPUT'); chk.checked = true; chk.dispatchEvent({ type: 'change', target: chk, currentTarget: chk }); };
   const paid = () => DB.prepare("SELECT amount FROM payments WHERE method = 'wallet' ORDER BY id").all().map((r) => r.amount);
   try {
