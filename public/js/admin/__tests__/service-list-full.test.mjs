@@ -57,6 +57,29 @@ test('ни один список услуг не обрывается: у чте
     assert.deepEqual(cut.map((r) => r.f + ': ' + r.c.replace(/\s+/g, ' ')), [], 'список услуг снова обрывается');
 });
 
+// Владелец, 2026-12-16: «check the registrator adding visit window, there too it was limited».
+// Календарь, калькулятор и «+Услуги» читают каталог через safeSelect — мимо проверки выше.
+test('окна записи регистратуры: каталог в окне выбора услуги читается без предела', () => {
+    const src = bare(fs.readFileSync(path.join(ROOT, 'admin/views/service-picker-modal.js'), 'utf8'));
+    const calls = src.match(/safeSelect\('services',[\s\S]*?ROUTE_SELECT\)/g) || [];
+    assert.equal(calls.length, 1, 'чтение каталога в окне выбора услуги не найдено — проверка его пропустила');
+    assert.doesNotMatch(calls[0], /limit\(/);
+    const fn = /async function safeSelect[\s\S]*?\n}/.exec(src);
+    assert.ok(fn && !/limit\(/.test(fn[0]), 'safeSelect снова обрывает список');
+});
+
+test('лаборатория: бланки анализов читаются целиком — у услуги за пятисотым бланком он есть', () => {
+    const src = bare(fs.readFileSync(path.join(ROOT, 'admin/views/laboratory.js'), 'utf8'));
+    const re = /from\('lab_panels'\)/g; let m, seen = 0;
+    while ((m = re.exec(src))) {
+        const c = chain(src, m.index + m[0].length);
+        if (!/eq\('active', true\)/.test(c) || !/service_id/.test(c)) continue;
+        seen++;
+        assert.doesNotMatch(c, /limit\(/, 'список бланков снова обрывается: ' + c.replace(/\s+/g, ' '));
+    }
+    assert.ok(seen >= 1, 'чтение бланков не найдено');
+});
+
 test('касса «Заменить услугу»: только действующие услуги, по алфавиту', () => {
     const r = reads.find((x) => x.f === 'cashier-line-fix.js');
     assert.match(r.c, /\.eq\('active', 1\)/);

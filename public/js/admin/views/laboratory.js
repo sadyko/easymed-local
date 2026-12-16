@@ -752,9 +752,10 @@ async function fetchAndPaint({ quiet = false, canSwap = null } = {}) {   // LIVE
                 .eq('status', 'completed')
                 .order('id', { ascending: false })
                 .limit(LAB_DONE_WINDOW),
-            // lab_panels has no service_id filter in the registry — the list is
-            // small, so load active panels whole and match client-side.
-            supabase.from('lab_panels').select('id, name, code, service_id, has_narrative, device_id, kind, matrix_json').eq('active', true).limit(500),   // kind, matrix_json: LAB_MATRIX_PANEL_V1   // device_id: LAB_TUBE_LABEL_V1 — пробирка по прибору
+            // lab_panels has no service_id filter in the registry, so load active
+            // panels whole and match client-side. SERVICE_LIST_FULL_V1 — БЕЗ предела:
+            // стояло .limit(500), и в клинике, где анализов больше, у лишних бланк пропадал.
+            supabase.from('lab_panels').select('id, name, code, service_id, has_narrative, device_id, kind, matrix_json').eq('active', true),   // kind, matrix_json: LAB_MATRIX_PANEL_V1   // device_id: LAB_TUBE_LABEL_V1 — пробирка по прибору
             // Two small lookups; the compiler does one embed hop, so the server's
             // services(departments(kind), service_types(name)) becomes these instead.
             supabase.from('departments').select('id, name, kind').limit(200),
