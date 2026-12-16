@@ -655,6 +655,9 @@ table.tbl tbody tr:last-child td { border-bottom: 0; }
 .field-row { display: grid; gap: 14px; }
 .field .req { color: var(--crit-500); margin-left: 2px; }
 .field .hint { font-size: 12.5px; color: var(--ink-500); }
+/* TELEPHONY_FORM_GAP_V1 — «Телефония»: у .field своих отступов нет, и подпись под полем
+   (margin-top: -6px) ложилась на его рамку, а следующая подпись — вплотную к прошлому полю. */
+.tel-form > .field { margin-bottom: 14px; }
 
 /* ---- Animations ---- */
 /* MOTION_REVEAL_V1 — .fade-in это ВХОД ЭКРАНА (его просит корень почти каждого

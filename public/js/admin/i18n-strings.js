@@ -14726,7 +14726,8 @@ export const STRINGS = {
   "Это программа другого плательщика — выберите программу того, кто платит.": {"en":"This programme belongs to another payer — choose a programme of the one who pays.","ru":"Это программа другого плательщика — выберите программу того, кто платит.","uz":"Bu boshqa to‘lovchining dasturi — to‘laydigan tomonning dasturini tanlang."},
   "Программа выключена в настройках.": {"en":"The programme is switched off in the settings.","ru":"Программа выключена в настройках.","uz":"Dastur sozlamalarda o‘chirilgan."},
   // PAYER_BILLS_V1 (2026-12-16) — касса «Страховые и компании»: счета плательщиков, оплата многих сразу
-  "СТРАХОВЫЕ И КОМПАНИИ": {"en":"INSURERS AND COMPANIES","ru":"СТРАХОВЫЕ И КОМПАНИИ","uz":"SUG‘URTA VA KOMPANIYALAR"},
+  "СТРАХОВЫЕ": {"en":"INSURERS","ru":"СТРАХОВЫЕ","uz":"SUG‘URTA"},
+  "Страховые и компании": {"en":"Insurers and companies","ru":"Страховые и компании","uz":"Sug‘urta va kompaniyalar"},
   "Ждут оплаты": {"en":"Awaiting payment","ru":"Ждут оплаты","uz":"To‘lov kutilmoqda"},
   "Оплачены": {"en":"Paid","ru":"Оплачены","uz":"To‘langanlar"},
   "Все плательщики": {"en":"All payers","ru":"Все плательщики","uz":"Barcha to‘lovchilar"},

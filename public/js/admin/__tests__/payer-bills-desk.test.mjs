@@ -120,11 +120,11 @@ function seed() {
     USER = CASHIER;
     window.easymed.state.user = CASHIER;
 }
-const chip = (root) => walk(root).find((e) => e.tagName === 'BUTTON' && e.attrs.role === 'tab' && /СТРАХОВЫЕ И КОМПАНИИ/.test(textOf(e)));
+const chip = (root) => walk(root).find((e) => e.tagName === 'BUTTON' && e.attrs.role === 'tab' && /СТРАХОВЫЕ/.test(textOf(e)));
 async function openTab() {
     const root = mkEl('div');
     await desk.renderCashier(root);
-    assert.ok(chip(root), 'плашки «СТРАХОВЫЕ И КОМПАНИИ» нет');
+    assert.ok(chip(root), 'плашки «СТРАХОВЫЕ» нет');
     chip(root).click();
     await until(() => all(root, 'data-payer-bill').length > 0, 'список счетов плательщиков');
     return root;
@@ -142,7 +142,7 @@ test('клиника без счетов плательщикам: плашки 
     bill({ n: 2, payer: 7, policy: 71 });
     const b = mkEl('div');
     await desk.renderCashier(b);
-    assert.match(textOf(chip(b)), /СТРАХОВЫЕ И КОМПАНИИ 1 42 500 сум/);
+    assert.match(textOf(chip(b)), /СТРАХОВЫЕ 1 42 500 сум/);
     // Пока плашка закрыта, касса берёт одно число, а не весь список.
     assert.deepEqual(called('payer_bills'), [{ brief: true }, { brief: true }]);
 });

@@ -1092,7 +1092,7 @@ const CHIPS = [
     { key: 'unbilled',  label: 'ЖДУТ СЧЁТА', icon: 'Clock',    color: '#b45309' },
     // PAYER_BILLS_V1 — счета страховым и компаниям: пациент по ним не платит, деньги приходят
     // перечислением. Плашка есть, только если в клинике есть хоть один такой счёт.
-    { key: 'payers',    label: 'СТРАХОВЫЕ И КОМПАНИИ', icon: 'Shield', color: '#b45309', shown: () => state.payerBills.any || state.filter === 'payers' },
+    { key: 'payers',    label: 'СТРАХОВЫЕ', title: 'Страховые и компании', icon: 'Shield', color: '#b45309', shown: () => state.payerBills.any || state.filter === 'payers' },
     { key: 'debt',      label: 'ДОЛГ',       icon: 'Receipt',  color: '#b45309' },
     { key: 'partial',   label: 'ЧАСТИЧНО',   icon: 'Activity', color: '#b45309' },
     { key: 'paid',      label: 'ОПЛАЧЕН',    icon: 'Check',    color: 'var(--ok-600, #16a34a)' },
@@ -1132,7 +1132,7 @@ function paintChips(el, onChange) {
             const active = state.filter === chip.key;
             const alert = agg.n > 0 && ['unpaid', 'unbilled', 'payers', 'debt', 'partial', 'refunds'].includes(chip.key);
             return h('button', {
-                type: 'button', title: chip.label, role: 'tab',
+                type: 'button', title: chip.title || chip.label, role: 'tab',
                 class: 'cash-seg-btn' + (active ? ' is-on' : ''),
                 'aria-selected': active ? 'true' : 'false',
                 onclick: () => { state.filter = chip.key; onChange(); },

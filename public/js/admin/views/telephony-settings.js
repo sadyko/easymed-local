@@ -234,7 +234,7 @@ function dialLineCard() {
         }
     });
 
-    const card = h('div', { style: { padding: '18px' } },
+    const card = h('div', { class: 'tel-form', style: { padding: '18px' } },
         field('Звонки из программы уходят через', sel),
         h('div', { class: 'muted', style: { fontSize: '12.5px', marginTop: '-6px' } },
             'Это линия, которой программа набирает пациента по кнопке «Позвонить». Приём звонков и журнал работают по всем включённым линиям независимо от этого выбора.'));
@@ -442,7 +442,7 @@ const connFields = (kind) => CONNECTION_FIELDS[kind] || CONNECTION_FIELDS.online
 function pbxConnectionCard(p) {
     const kind = p ? p.kind : state.draftKind;
     const F = connFields(kind);
-    const card = h('div', { style: { padding: '18px' } });
+    const card = h('div', { class: 'tel-form', style: { padding: '18px' } });
 
     card.appendChild(field('Провайдер', h('div', { style: { fontWeight: '600' } }, providerLabel(kind))));
     // TEL_FIELDS_PLAIN_V1 — где взять: домен — вверху панели onlinePBX, ключ —
@@ -586,7 +586,7 @@ function pbxConnectionCard(p) {
 // onlinePBX — опрос: выключатель (сохраняется сразу), интервал, жизнь
 // подключения и удаление карточки.
 function pbxPollingCard(p) {
-    const card = h('div', { style: { padding: '18px' } });
+    const card = h('div', { class: 'tel-form', style: { padding: '18px' } });
 
     const enabled = h('input', { type: 'checkbox', checked: !!p.enabled,
         onchange: async () => {
@@ -666,7 +666,7 @@ function deleteProviderButton(p) {
 // ---------------------------------------------------------------------------
 function connectionCard() {
     const s = state.s;
-    const card = h('div', { style: { padding: '18px' } });
+    const card = h('div', { class: 'tel-form', style: { padding: '18px' } });
 
     card.appendChild(field('Провайдер', h('div', { style: { fontWeight: '600' } }, 'Binotel')));
     // TEL_FIELDS_PLAIN_V1 — владелец: «rename fields and setup placeholders so
@@ -805,7 +805,7 @@ function connectionCard() {
 // ---------------------------------------------------------------------------
 function pollingCard() {
     const s = state.s;
-    const card = h('div', { style: { padding: '18px' } });
+    const card = h('div', { class: 'tel-form', style: { padding: '18px' } });
 
     // Выключатель сохраняется СРАЗУ по щелчку — тот же урок, что у галочки
     // «Бот включён» в telegram-settings.js: выключатель, ждущий отдельной
@@ -865,7 +865,7 @@ function pollingCard() {
 // ---------------------------------------------------------------------------
 function webhooksCard() {
     const s = state.s;
-    const card = h('div', { style: { padding: '18px' } });
+    const card = h('div', { class: 'tel-form', style: { padding: '18px' } });
 
     const wh = h('input', { type: 'checkbox', checked: !!s.webhooks_enabled,
         onchange: async () => {
@@ -995,8 +995,8 @@ function stationCheckCard(p) {
 // звонки и звонить; permit — только адрес главного компьютера.
 const AMI_SAMPLE = ['[easymed]', 'secret = …', 'deny = 0.0.0.0/0.0.0.0', 'permit = 192.168.1.10/255.255.255.255', 'read = call', 'write = originate,reporting'];
 function asteriskHelpCard() {
-    const card = h('div', { style: { padding: '18px' } });
-    card.appendChild(h('ol', { style: { margin: '0 0 0 18px', lineHeight: '1.8' } },
+    const card = h('div', { class: 'tel-form', style: { padding: '18px' } });
+    card.appendChild(h('ol', { style: { margin: '0 0 0 18px', padding: '0', lineHeight: '1.8' } },
         h('li', null, 'Это делает техник АТС. Во FreePBX и Issabel откройте раздел «Asterisk Manager Users» и добавьте пользователя.'),
         h('li', null, 'Задайте ему имя и длинный пароль. В «Permit» укажите только адрес главного компьютера клиники, в «Deny» — всех остальных.'),
         h('li', null, 'Права: чтение — call, запись — originate и reporting. Больше ничего не нужно.'),
@@ -1013,8 +1013,8 @@ function asteriskHelpCard() {
 // «Моих Звонков» нет АТС, и человек должен поставить приложение на телефоны
 // сотрудников — без этого «подключение» ничего не подключает.
 function mzHelpCard() {
-    const card = h('div', { style: { padding: '18px' } });
-    card.appendChild(h('ol', { style: { margin: '0 0 0 18px', lineHeight: '1.8' } },
+    const card = h('div', { class: 'tel-form', style: { padding: '18px' } });
+    card.appendChild(h('ol', { style: { margin: '0 0 0 18px', padding: '0', lineHeight: '1.8' } },
         h('li', null, trf('Зарегистрируйте кабинет на {site} и заведите сотрудников, чьи телефоны принимают звонки пациентов.', { site: 'moizvonki.ru' })),
         h('li', null, 'Установите приложение «Мои Звонки» на их Android-телефоны и войдите под учётной записью каждого сотрудника: приложение само отправляет звонки в кабинет.'),
         h('li', null, 'В кабинете откройте «Настройки → Интеграция» и скопируйте ключ API.'),
