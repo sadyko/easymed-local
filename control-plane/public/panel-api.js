@@ -64,6 +64,7 @@ export const cp = {
   setSubscription: (id, payload) => request('POST', `/admin/clinics/${encodeURIComponent(id)}/subscription`, payload),
   retire: (id) => request('POST', `/admin/clinics/${encodeURIComponent(id)}/retire`, {}),
   deleteClinic: (id) => request('DELETE', `/admin/clinics/${encodeURIComponent(id)}`),
+  newKey: (id) => request('POST', `/admin/clinics/${encodeURIComponent(id)}/new-key`, {}),   // KEY_REPLACEMENT_V1
   unlockCode: (id, challenge) => request('POST', `/admin/clinics/${encodeURIComponent(id)}/unlock-code`, { challenge }),
 
   // STATS_V1 (docs/plans/2026-08-22-statistics.md)

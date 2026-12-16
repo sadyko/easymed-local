@@ -15,6 +15,8 @@ import {
   attentionReasons,
   clinicBand,
   retireConfirmText,
+  newKeyConfirmText,
+  clinicWithSameName,
   versionChip,
   formatStat,
   formatRetiredAt,
@@ -322,4 +324,22 @@ test('formatRetiredAt: unknown stays unknown', () => {
   assert.equal(formatRetiredAt(null), 'date unknown');
   assert.equal(formatRetiredAt('not-a-date'), 'date unknown');
   assert.equal(formatRetiredAt('2026-08-31T07:49:45Z'), '31 Aug 2026');
+});
+
+// --- KEY_REPLACEMENT_V1 -----------------------------------------------------------
+
+test('newKeyConfirmText: a working clinic is told its computer keeps working until the key is entered', () => {
+  const t = newKeyConfirmText({ name: 'Clinic A', last_seen_at: '2026-12-16T09:00:00Z' });
+  assert.match(t, /keeps working until the new key is entered/);
+  assert.match(t, /Modules, paid date and history stay/);
+  assert.doesNotMatch(newKeyConfirmText({ name: 'Clinic A', last_seen_at: null }), /current computer/);
+});
+
+test('clinicWithSameName: case, spaces and punctuation do not hide a working clinic; retired ones do not count', () => {
+  const list = [{ id: 'c-1', name: 'Alpha Med', active: false }, { id: 'c-2', name: 'АЛЬФА  «Мед»', active: true }];
+  assert.equal(clinicWithSameName(list, 'альфа мед').id, 'c-2');
+  assert.equal(clinicWithSameName(list, 'alpha med'), null, 'a retired clinic cannot get a new key');
+  assert.equal(clinicWithSameName(list, 'Бета'), null);
+  assert.equal(clinicWithSameName(list, '  '), null);
+  assert.equal(clinicWithSameName(undefined, 'x'), null);
 });

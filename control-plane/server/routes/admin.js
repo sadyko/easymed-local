@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { requireVendor } from './vendor-auth.js';
-import { createEnrollmentCode } from '../services/enrollment.js';
+import { createEnrollmentCode, issueReplacementCode } from '../services/enrollment.js';
 import { expectedResponse } from '../../../server/services/control/unlock.js';
 import { SELLABLE_MODULES } from '../../../server/services/rpc/licence.js';
 // STATS_V1 (docs/plans/2026-08-22-statistics.md) — the one vocabulary of
@@ -78,6 +78,7 @@ export const ADMIN_ROUTE_TABLE = [
   { method: 'POST', path: '/clinics/:id/retire' },
   { method: 'DELETE', path: '/clinics/:id' },
   { method: 'POST', path: '/clinics/:id/unlock-code' },
+  { method: 'POST', path: '/clinics/:id/new-key' },   // KEY_REPLACEMENT_V1
   { method: 'POST', path: '/clinics/:id/collect' },
   { method: 'GET',  path: '/counters' },
   { method: 'GET',  path: '/requests' },
@@ -363,7 +364,8 @@ export function adminRoutes(db) {
       `SELECT clinic_id, name, contact_phone, contact_name, subscription, subscription_until,
               last_seen_at, last_version, last_fingerprint, active, created_at, collect_set,
               api_enabled, api_sync_key, api_sync_key_accepted_at, api_sync_key_seen, api_sync_key_seen_at,
-              licence_issued_at, licence_valid_until, licence_subscription, licence_api_sync_key
+              licence_issued_at, licence_valid_until, licence_subscription, licence_api_sync_key,
+              parent_clinic_id, key_issued_at
        FROM clinics WHERE clinic_id = ?`
     ).get(req.params.id);
     if (!c) return notFound(res, 'Clinic not found.');
@@ -395,6 +397,9 @@ export function adminRoutes(db) {
         last_version: c.last_version,
         active: !!c.active,
         created_at: c.created_at,
+        // KEY_REPLACEMENT_V1 — a new key is waiting to be entered since then; never the key itself.
+        parent_clinic_id: c.parent_clinic_id,
+        key_issued_at: c.key_issued_at,
         modules: clinicModules(db, c.clinic_id),
         // STATS_V1 — null means "the default set" (see resolveCollectSet in
         // services/checkin.js, the code this panel's checkbox list mirrors).
@@ -591,6 +596,24 @@ export function adminRoutes(db) {
     // verify.
     const code = expectedResponse({ clinicId: clinic.clinic_id, challenge: challenge.trim(), secret: clinic.unlock_secret });
     res.json({ code });
+  });
+
+  // KEY_REPLACEMENT_V1 (2026-12-16, owner) — a clinic's computer died or was
+  // reinstalled: until now the panel could only create a NEW clinic for it (new
+  // number, modules and paid date from scratch). This issues a new key for the
+  // SAME clinic; its current computer keeps working until the key is entered.
+  r.post('/clinics/:id/new-key', (req, res) => {
+    const clinic = db.prepare('SELECT clinic_id, active, parent_clinic_id FROM clinics WHERE clinic_id = ?').get(req.params.id);
+    if (!clinic) return notFound(res, 'Clinic not found.');
+    if (!clinic.active) return conflict(res, 'This clinic is retired. A retired clinic cannot get a new key.');
+    // A branch is linked by a key made in its main clinic; a bare code would
+    // license the computer without linking it to the network.
+    if (clinic.parent_clinic_id) return conflict(res, 'This is a branch. Its new key is made in the main clinic, on the Branches screen.');
+
+    const code = issueReplacementCode(db, { clinicId: clinic.clinic_id });
+    if (!code) return notFound(res, 'Clinic not found.');
+    console.log(`[admin] new key issued for ${clinic.clinic_id} by ${req.vendorUser.username}`);   // the key itself is never logged
+    res.status(201).json({ clinic_id: clinic.clinic_id, enrollment_code: code });
   });
 
   // STATS_V1 — the vendor's counter picklist for this clinic. Unlike

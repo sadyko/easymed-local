@@ -13,8 +13,9 @@ import { esc, toast, fmtDateTime, renderCodeGroups } from './panel-dom.js';
 import {
   SELLABLE_MODULES, moduleToggles, hasUnmanageableMarketingGrant,
   subscriptionBadge, subscriptionUntilPayload, codeGroups,
-  counterCheckedState, statsRows, retireConfirmText,
+  counterCheckedState, statsRows, retireConfirmText, newKeyConfirmText,
 } from './panel-logic.js';
+import { showNewKey } from './panel-new-clinic.js';   // KEY_REPLACEMENT_V1
 import { renderApiCard } from './panel-api-card.js';   // PUBLIC_LICENCE_V1
 
 const FALLBACK_NOTE = "Changes apply at this clinic's next check-in — not instantly.";
@@ -80,6 +81,11 @@ export async function renderClinicDetail(root, clinicId) {
             <div class="form-err" id="dt-unlock-err"></div>
             <div id="dt-unlock-code"></div>
           </div>
+
+          <div class="card" id="dt-key-card">
+            <h2>New key</h2>
+            ${newKeyBody()}
+          </div>
         </div>
 
         <div>
@@ -141,6 +147,7 @@ export async function renderClinicDetail(root, clinicId) {
     renderApiCard(root.querySelector('#dt-api-card'), clinic);   // PUBLIC_LICENCE_V1
     wireSubscriptionForm();
     wireRetire();
+    wireNewKey();
     wireUnlock();
     wireStats();
   }
@@ -335,6 +342,40 @@ export async function renderClinicDetail(root, clinicId) {
       } catch (e) {
         if (e instanceof ApiError && e.status === 401) return;
         toast('Could not retire the clinic: ' + (e.message || 'unknown error'), 'err');
+        inFlight = false;
+        if (root.contains(btn)) btn.disabled = false;
+      }
+    });
+  }
+
+  // --- new key (KEY_REPLACEMENT_V1) -------------------------------------------
+
+  function newKeyBody() {
+    if (!clinic.active) return `<p class="sub" style="margin:0">This clinic is retired. A retired clinic cannot get a new key.</p>`;
+    if (clinic.parent_clinic_id) return `<p class="sub" style="margin:0">This is a branch. Its new key is made in the main clinic, on the Branches screen.</p>`;
+    return `<p class="sub" style="margin-bottom:10px">For a replaced computer, reinstalled Windows or erased data. The clinic stays the same: modules, paid date and check-in history are kept. A key does not bring back erased patient data.</p>
+      ${clinic.key_issued_at ? `<p class="once-note" style="margin-bottom:10px">A new key was made ${fmtDateTime(clinic.key_issued_at)} and has not been entered yet.</p>` : ''}
+      <button class="btn" id="dt-new-key" type="button">Make a new key</button>`;
+  }
+
+  function wireNewKey() {
+    const btn = root.querySelector('#dt-new-key');
+    if (!btn) return;
+    let inFlight = false;
+    btn.addEventListener('click', async () => {
+      if (inFlight || !confirm(newKeyConfirmText(clinic))) return;
+      inFlight = true;
+      btn.disabled = true;
+      try {
+        const res = await cp.newKey(clinic.id);
+        showNewKey({
+          clinicId: clinic.id, name: clinic.name, code: res.enrollment_code,
+          onClose: () => { if (root.contains(btn)) renderClinicDetail(root, clinicId); },
+        });
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) return;
+        toast('Could not make a new key: ' + (e.message || 'unknown error'), 'err');
+      } finally {
         inFlight = false;
         if (root.contains(btn)) btn.disabled = false;
       }

@@ -5,9 +5,19 @@
 
 import { cp, ApiError } from './panel-api.js';
 import { renderCodeGroups, copyText, toast } from './panel-dom.js';
-import { codeGroups } from './panel-logic.js';
+import { codeGroups, clinicWithSameName } from './panel-logic.js';
 
 export function openNewClinicModal({ onCreated } = {}) {
+  openKeyModal({ onCreated });
+}
+
+// KEY_REPLACEMENT_V1 — the same one-time code screen for a key issued to an
+// existing clinic: no form, the code is already there.
+export function showNewKey({ clinicId, name, code, onClose }) {
+  openKeyModal({ ready: { clinicId, name, code }, onClose });
+}
+
+function openKeyModal({ onCreated, ready, onClose } = {}) {
   const overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
   document.body.appendChild(overlay);
@@ -31,13 +41,15 @@ export function openNewClinicModal({ onCreated } = {}) {
       beforeUnloadGuarded = false;
     }
     overlay.remove();
+    if (onClose) onClose();
   }
 
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay && !codeShown) closeOverlay();
   });
 
-  renderForm();
+  if (ready) renderCode(ready.clinicId, ready.code);
+  else renderForm();
 
   function renderForm() {
     // Static markup only (no interpolated dynamic values) — safe as
@@ -51,6 +63,7 @@ export function openNewClinicModal({ onCreated } = {}) {
         <div class="row"><label>Contact name (optional)</label><input id="nc-contact-name" autocomplete="off"></div>
         <div class="row"><label>Contact phone (optional)</label><input id="nc-contact-phone" autocomplete="off"></div>
         <div class="modal-err" id="nc-err"></div>
+        <div id="nc-same"></div>
         <div class="modal-actions">
           <button type="button" class="btn" id="nc-cancel">Cancel</button>
           <button type="button" class="btn primary" id="nc-create">Create clinic</button>
@@ -66,6 +79,23 @@ export function openNewClinicModal({ onCreated } = {}) {
     overlay.querySelector('#nc-cancel').addEventListener('click', closeOverlay);
     nameI.focus();
 
+    // KEY_REPLACEMENT_V1 — the name the vendor has already agreed to repeat.
+    let sameNameOk = '';
+    const sameBox = overlay.querySelector('#nc-same');
+    const askSameName = (existing, name) => {
+      const note = document.createElement('p');
+      note.className = 'sub';
+      note.textContent = `"${existing.name}" (${existing.id}) already exists. If its computer was replaced or reinstalled, open it and use "Make a new key": modules, paid date and history stay. A new clinic starts empty.`;
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'btn small';
+      open.textContent = `Open ${existing.id}`;
+      open.addEventListener('click', () => { closeOverlay(); location.hash = `#clinics/${encodeURIComponent(existing.id)}`; });
+      sameBox.replaceChildren(note, open);
+      createBtn.textContent = 'Create another one anyway';
+      sameNameOk = name;
+    };
+
     let inFlight = false;
     const submit = async () => {
       if (inFlight) return; // guards a double-click/double-Enter the same way the disabled attribute does
@@ -76,6 +106,10 @@ export function openNewClinicModal({ onCreated } = {}) {
       inFlight = true;
       createBtn.disabled = true;
       try {
+        if (sameNameOk !== name) {
+          const existing = clinicWithSameName((await cp.clinics()).clinics, name);
+          if (existing) { askSameName(existing, name); inFlight = false; createBtn.disabled = false; return; }
+        }
         const result = await cp.createClinic({
           name,
           contact_name: contactNameI.value.trim() || undefined,
@@ -115,12 +149,14 @@ export function openNewClinicModal({ onCreated } = {}) {
     overlay.appendChild(modal);
 
     const h3 = document.createElement('h3');
-    h3.textContent = 'Clinic created';
+    h3.textContent = ready ? 'New key' : 'Clinic created';
     modal.appendChild(h3);
 
     const sub = document.createElement('p');
     sub.className = 'sub';
-    sub.textContent = `Clinic id: ${clinicId}. Read this code to whoever is setting up the clinic.`;
+    sub.textContent = ready
+      ? `For "${ready.name}" (${clinicId}). The clinic types it on the Easy-Med activation screen. An earlier key that nobody entered no longer works.`
+      : `Clinic id: ${clinicId}. Read this code to whoever is setting up the clinic.`;
     modal.appendChild(sub);
 
     const codeEl = document.createElement('div');

@@ -260,6 +260,25 @@ export function retireConfirmText(clinic) {
   return `Retire "${clinic.name}"? The clinic keeps working normally until its current licence runs out — this only stops it from renewing again. This cannot be undone from here.`;
 }
 
+// KEY_REPLACEMENT_V1 — the question before a new key is issued for an existing clinic.
+export function newKeyConfirmText(clinic) {
+  if (!clinic.last_seen_at) {
+    return `Make a new key for "${clinic.name}"? The key given earlier stops working.`;
+  }
+  return `Make a new key for "${clinic.name}"? Its current computer keeps working until the new key is entered. From that moment only the computer with the new key works. Modules, paid date and history stay.`;
+}
+
+const clinicNameKey = (name) => String(name || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+/**
+ * KEY_REPLACEMENT_V1 — a working clinic already carries this name. Creating a
+ * second one is almost always "they need a new key", and the second one starts
+ * without modules, paid date and history.
+ */
+export function clinicWithSameName(clinics, name) {
+  const key = clinicNameKey(name);
+  return key ? (clinics || []).find((c) => c.active && clinicNameKey(c.name) === key) || null : null;
+}
+
 /** The chip beside a clinic's version, or null when the distance is unknown. */
 export function versionChip(versionsBehind) {
   if (typeof versionsBehind !== 'number' || !Number.isFinite(versionsBehind)) return null;

@@ -190,6 +190,41 @@ export function reissueEnrollmentCode(db, { clinicId }) {
   throw new Error(`reissueEnrollmentCode: could not generate a unique code after ${MAX_CODE_ATTEMPTS} attempts.`);
 }
 
+/**
+ * KEY_REPLACEMENT_V1 — a new key for a clinic that already exists, issued by the
+ * vendor from the panel.
+ *
+ * Unlike reissueEnrollmentCode (a branch, where the main clinic asks because the
+ * old PC is already gone), the CURRENT install keeps working until the new key
+ * is entered: the vendor may press the button for the wrong clinic, or before
+ * the clinic is ready, and neither may stop a working clinic from renewing its
+ * licence. key_issued_at is what lets redeemEnrollmentCode replace a live
+ * install_token; the old install goes dark at that moment, not before.
+ *
+ * Any code not entered yet stops working: one clinic, one valid key.
+ * Everything else on the row stays — number, modules, paid date, unlock_secret.
+ *
+ * @returns {string|null} the new code (EM-XXXX-XXXX), or null if no such row
+ */
+export function issueReplacementCode(db, { clinicId }) {
+  if (typeof clinicId !== 'string' || clinicId.length === 0) {
+    throw new Error(`issueReplacementCode: clinicId must be a non-empty string, got ${JSON.stringify(clinicId)}.`);
+  }
+  for (let attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt++) {
+    const code = nextCode();
+    try {
+      const info = db.prepare(
+        "UPDATE clinics SET enrollment_code = ?, key_issued_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE clinic_id = ?"
+      ).run(code, clinicId);
+      return info.changes === 0 ? null : code;
+    } catch (e) {
+      if (isUniqueViolation(e, 'enrollment_code')) continue;
+      throw e;
+    }
+  }
+  throw new Error(`issueReplacementCode: could not generate a unique code after ${MAX_CODE_ATTEMPTS} attempts.`);
+}
+
 // Typed by a human off a phone call: case and spacing are not the point, and
 // this mirrors unlock.js's own redeem() normalisation exactly (same reasoning,
 // same shape of input) rather than inventing a second convention.
@@ -259,7 +294,7 @@ export function redeemEnrollmentCode(db, { code, fingerprint } = {}, { beforeCom
   // and hoping nothing goes wrong in between; this doesn't have to hope.
   const txn = db.transaction(() => {
     const row = db.prepare(
-      `SELECT clinic_id, name, unlock_secret, subscription, install_token
+      `SELECT clinic_id, name, unlock_secret, subscription, install_token, key_issued_at
        FROM clinics WHERE enrollment_code = ?`
     ).get(normalisedCode);
     if (!row) return null; // wrong / unknown / already-redeemed (redemption clears enrollment_code to NULL, so a reused code matches nothing here)
@@ -275,7 +310,11 @@ export function redeemEnrollmentCode(db, { code, fingerprint } = {}, { beforeCom
     // already holds it). Refusing is the same generic failure as any other
     // invalid code from the outside — it leaks nothing new and forces a human
     // to look at the row directly instead of the API quietly picking a side.
-    if (row.install_token) return null;
+    //
+    // KEY_REPLACEMENT_V1 — the one deliberate exception: the vendor issued this
+    // key FOR an existing clinic (key_issued_at). Entering it is what moves the
+    // clinic to this computer; the token written below replaces the old one.
+    if (row.install_token && !row.key_issued_at) return null;
 
     const modules = db.prepare(
       `SELECT module_key FROM clinic_modules WHERE clinic_id = ? ORDER BY module_key`
@@ -292,7 +331,7 @@ export function redeemEnrollmentCode(db, { code, fingerprint } = {}, { beforeCom
 
     const installToken = randomBytes(32).toString('base64');
     db.prepare(
-      `UPDATE clinics SET enrollment_code = NULL, install_token = ?, last_fingerprint = ? WHERE clinic_id = ?`
+      `UPDATE clinics SET enrollment_code = NULL, key_issued_at = NULL, install_token = ?, last_fingerprint = ? WHERE clinic_id = ?`
     ).run(installToken, fp, row.clinic_id);
     // PUBLIC_LICENCE_V1 (step 8c review, item 1; re-check F3) — a new install
     // starts with a clean slate: whatever the previous install_token brought in
