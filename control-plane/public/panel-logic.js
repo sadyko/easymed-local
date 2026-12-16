@@ -265,7 +265,13 @@ export function newKeyConfirmText(clinic) {
   if (!clinic.last_seen_at) {
     return `Make a new key for "${clinic.name}"? The key given earlier stops working.`;
   }
-  return `Make a new key for "${clinic.name}"? Its current computer keeps working until the new key is entered. From that moment only the computer with the new key works. Modules, paid date and history stay.`;
+  return `Make a new key for "${clinic.name}"? Its current computer keeps working until the new key is entered. After that only the computer with the new key renews its licence; the old one can still run on its saved licence for up to 14 days. Modules, paid date and history stay.`;
+}
+
+/** KEY_REPLACEMENT_V1 — the key waiting to be entered: null, or { expired, issuedAt, validUntil }. */
+export function waitingKey(clinic, now = Date.now()) {
+  if (!clinic || !clinic.key_issued_at) return null;
+  return { expired: !(Date.parse(clinic.key_valid_until) > now), issuedAt: clinic.key_issued_at, validUntil: clinic.key_valid_until };
 }
 
 const clinicNameKey = (name) => String(name || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');

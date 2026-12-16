@@ -13,7 +13,7 @@ import { esc, toast, fmtDateTime, renderCodeGroups } from './panel-dom.js';
 import {
   SELLABLE_MODULES, moduleToggles, hasUnmanageableMarketingGrant,
   subscriptionBadge, subscriptionUntilPayload, codeGroups,
-  counterCheckedState, statsRows, retireConfirmText, newKeyConfirmText,
+  counterCheckedState, statsRows, retireConfirmText, newKeyConfirmText, waitingKey,
 } from './panel-logic.js';
 import { showNewKey } from './panel-new-clinic.js';   // KEY_REPLACEMENT_V1
 import { renderApiCard } from './panel-api-card.js';   // PUBLIC_LICENCE_V1
@@ -353,9 +353,13 @@ export async function renderClinicDetail(root, clinicId) {
   function newKeyBody() {
     if (!clinic.active) return `<p class="sub" style="margin:0">This clinic is retired. A retired clinic cannot get a new key.</p>`;
     if (clinic.parent_clinic_id) return `<p class="sub" style="margin:0">This is a branch. Its new key is made in the main clinic, on the Branches screen.</p>`;
+    const w = waitingKey(clinic);
     return `<p class="sub" style="margin-bottom:10px">For a replaced computer, reinstalled Windows or erased data. The clinic stays the same: modules, paid date and check-in history are kept. A key does not bring back erased patient data.</p>
-      ${clinic.key_issued_at ? `<p class="once-note" style="margin-bottom:10px">A new key was made ${fmtDateTime(clinic.key_issued_at)} and has not been entered yet.</p>` : ''}
-      <button class="btn" id="dt-new-key" type="button">Make a new key</button>`;
+      ${!w ? '' : `<p class="once-note" style="margin-bottom:10px">${w.expired
+        ? `The new key made ${fmtDateTime(w.issuedAt)} was not entered and has expired.`
+        : `A new key was made ${fmtDateTime(w.issuedAt)} and has not been entered yet. It works until ${fmtDateTime(w.validUntil)}.`}</p>`}
+      <button class="btn" id="dt-new-key" type="button">Make a new key</button>
+      ${w && !w.expired ? '<button class="btn" id="dt-cancel-key" type="button">Cancel the key</button>' : ''}`;
   }
 
   function wireNewKey() {
@@ -369,7 +373,7 @@ export async function renderClinicDetail(root, clinicId) {
       try {
         const res = await cp.newKey(clinic.id);
         showNewKey({
-          clinicId: clinic.id, name: clinic.name, code: res.enrollment_code,
+          clinicId: clinic.id, name: clinic.name, code: res.enrollment_code, validUntil: res.valid_until,
           onClose: () => { if (root.contains(btn)) renderClinicDetail(root, clinicId); },
         });
       } catch (e) {
@@ -378,6 +382,22 @@ export async function renderClinicDetail(root, clinicId) {
       } finally {
         inFlight = false;
         if (root.contains(btn)) btn.disabled = false;
+      }
+    });
+    const cancelBtn = root.querySelector('#dt-cancel-key');
+    if (cancelBtn) cancelBtn.addEventListener('click', async () => {
+      if (inFlight || !confirm(`Cancel the new key for "${clinic.name}"? It stops working. The clinic's current computer is not affected.`)) return;
+      inFlight = true;
+      cancelBtn.disabled = true;
+      try {
+        await cp.cancelKey(clinic.id);
+        toast('The key is cancelled.');
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) return;
+        toast('Could not cancel the key: ' + (e.message || 'unknown error'), 'err');
+      } finally {
+        inFlight = false;
+        if (root.contains(cancelBtn)) renderClinicDetail(root, clinicId);
       }
     });
   }

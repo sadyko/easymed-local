@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireVendor } from './vendor-auth.js';
-import { createEnrollmentCode, issueReplacementCode } from '../services/enrollment.js';
+import { createEnrollmentCode, issueReplacementCode, cancelReplacementCode, keyValidUntil } from '../services/enrollment.js';
+import { isEntitled } from '../services/checkin.js';
 import { expectedResponse } from '../../../server/services/control/unlock.js';
 import { SELLABLE_MODULES } from '../../../server/services/rpc/licence.js';
 // STATS_V1 (docs/plans/2026-08-22-statistics.md) — the one vocabulary of
@@ -79,6 +80,7 @@ export const ADMIN_ROUTE_TABLE = [
   { method: 'DELETE', path: '/clinics/:id' },
   { method: 'POST', path: '/clinics/:id/unlock-code' },
   { method: 'POST', path: '/clinics/:id/new-key' },   // KEY_REPLACEMENT_V1
+  { method: 'DELETE', path: '/clinics/:id/new-key' },
   { method: 'POST', path: '/clinics/:id/collect' },
   { method: 'GET',  path: '/counters' },
   { method: 'GET',  path: '/requests' },
@@ -400,6 +402,7 @@ export function adminRoutes(db) {
         // KEY_REPLACEMENT_V1 — a new key is waiting to be entered since then; never the key itself.
         parent_clinic_id: c.parent_clinic_id,
         key_issued_at: c.key_issued_at,
+        key_valid_until: keyValidUntil(c.key_issued_at),
         modules: clinicModules(db, c.clinic_id),
         // STATS_V1 — null means "the default set" (see resolveCollectSet in
         // services/checkin.js, the code this panel's checkbox list mirrors).
@@ -501,8 +504,10 @@ export function adminRoutes(db) {
     // COALESCE, so re-retiring an already-retired clinic never rewrites the
     // date. retired_at is evidence of when it happened, and a second click
     // must not quietly relabel a decision made in August as one made today.
+    // A code not entered yet goes with it: otherwise it would wait, usable the
+    // moment somebody set the clinic active again by hand.
     db.prepare(
-      "UPDATE clinics SET active = 0, retired_at = COALESCE(retired_at, strftime('%Y-%m-%dT%H:%M:%SZ','now')) WHERE clinic_id = ?"
+      "UPDATE clinics SET active = 0, enrollment_code = NULL, key_issued_at = NULL, retired_at = COALESCE(retired_at, strftime('%Y-%m-%dT%H:%M:%SZ','now')) WHERE clinic_id = ?"
     ).run(clinic.clinic_id);
     res.json({ ok: true, note: NEXT_CHECKIN_NOTE });
   });
@@ -603,17 +608,33 @@ export function adminRoutes(db) {
   // number, modules and paid date from scratch). This issues a new key for the
   // SAME clinic; its current computer keeps working until the key is entered.
   r.post('/clinics/:id/new-key', (req, res) => {
-    const clinic = db.prepare('SELECT clinic_id, active, parent_clinic_id FROM clinics WHERE clinic_id = ?').get(req.params.id);
+    const clinic = db.prepare('SELECT clinic_id, active, parent_clinic_id, subscription, subscription_until FROM clinics WHERE clinic_id = ?').get(req.params.id);
     if (!clinic) return notFound(res, 'Clinic not found.');
     if (!clinic.active) return conflict(res, 'This clinic is retired. A retired clinic cannot get a new key.');
     // A branch is linked by a key made in its main clinic; a bare code would
     // license the computer without linking it to the network.
     if (clinic.parent_clinic_id) return conflict(res, 'This is a branch. Its new key is made in the main clinic, on the Branches screen.');
 
+    // Entering a key always comes with a fresh licence, so for an unpaid clinic it
+    // would be free time the daily check-in refuses (isEntitled, rule 5).
+    if (!isEntitled(clinic.subscription, clinic.subscription_until)) {
+      return conflict(res, 'This clinic is not paid now. Set the paid date first: a new key comes with a fresh 14-day licence.');
+    }
+
     const code = issueReplacementCode(db, { clinicId: clinic.clinic_id });
     if (!code) return notFound(res, 'Clinic not found.');
     console.log(`[admin] new key issued for ${clinic.clinic_id} by ${req.vendorUser.username}`);   // the key itself is never logged
-    res.status(201).json({ clinic_id: clinic.clinic_id, enrollment_code: code });
+    const row = db.prepare('SELECT key_issued_at FROM clinics WHERE clinic_id = ?').get(clinic.clinic_id);
+    res.status(201).json({ clinic_id: clinic.clinic_id, enrollment_code: code, valid_until: keyValidUntil(row.key_issued_at) });
+  });
+
+  r.delete('/clinics/:id/new-key', (req, res) => {
+    const clinic = db.prepare('SELECT clinic_id FROM clinics WHERE clinic_id = ?').get(req.params.id);
+    if (!clinic) return notFound(res, 'Clinic not found.');
+    // Said plainly, not a silent ok: "already entered" means another computer holds the clinic now.
+    if (!cancelReplacementCode(db, { clinicId: clinic.clinic_id })) return conflict(res, 'No new key is waiting for this clinic. It may have been entered already.');
+    console.log(`[admin] new key cancelled for ${clinic.clinic_id} by ${req.vendorUser.username}`);
+    res.json({ ok: true });
   });
 
   // STATS_V1 — the vendor's counter picklist for this clinic. Unlike

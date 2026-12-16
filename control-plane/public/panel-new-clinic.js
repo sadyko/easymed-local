@@ -4,7 +4,7 @@
 // this app (no click-outside-to-close, a beforeunload guard).
 
 import { cp, ApiError } from './panel-api.js';
-import { renderCodeGroups, copyText, toast } from './panel-dom.js';
+import { renderCodeGroups, copyText, toast, fmtDateTime } from './panel-dom.js';
 import { codeGroups, clinicWithSameName } from './panel-logic.js';
 
 export function openNewClinicModal({ onCreated } = {}) {
@@ -13,8 +13,8 @@ export function openNewClinicModal({ onCreated } = {}) {
 
 // KEY_REPLACEMENT_V1 — the same one-time code screen for a key issued to an
 // existing clinic: no form, the code is already there.
-export function showNewKey({ clinicId, name, code, onClose }) {
-  openKeyModal({ ready: { clinicId, name, code }, onClose });
+export function showNewKey({ clinicId, name, code, validUntil, onClose }) {
+  openKeyModal({ ready: { clinicId, name, code, validUntil }, onClose });
 }
 
 function openKeyModal({ onCreated, ready, onClose } = {}) {
@@ -155,7 +155,7 @@ function openKeyModal({ onCreated, ready, onClose } = {}) {
     const sub = document.createElement('p');
     sub.className = 'sub';
     sub.textContent = ready
-      ? `For "${ready.name}" (${clinicId}). The clinic types it on the Easy-Med activation screen. An earlier key that nobody entered no longer works.`
+      ? `For "${ready.name}" (${clinicId}). The clinic types it on the Easy-Med activation screen before ${fmtDateTime(ready.validUntil)}. An earlier key that nobody entered no longer works.`
       : `Clinic id: ${clinicId}. Read this code to whoever is setting up the clinic.`;
     modal.appendChild(sub);
 

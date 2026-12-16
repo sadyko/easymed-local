@@ -190,6 +190,23 @@ export function reissueEnrollmentCode(db, { clinicId }) {
   throw new Error(`reissueEnrollmentCode: could not generate a unique code after ${MAX_CODE_ATTEMPTS} attempts.`);
 }
 
+// KEY_REPLACEMENT_V1 — how long a replacement key waits to be entered. Unlike a
+// first code, it can take a WORKING clinic over, so one that was read out and
+// never used must not stay good for years.
+export const KEY_VALID_DAYS = 7;
+
+/** Until when a replacement key works (ISO), or null when none was issued. An unreadable date is already over. */
+export function keyValidUntil(keyIssuedAt) {
+  if (!keyIssuedAt) return null;
+  const t = Date.parse(keyIssuedAt);
+  return new Date(Number.isFinite(t) ? t + KEY_VALID_DAYS * 86400000 : 0).toISOString();
+}
+
+/** Withdraw a replacement key nobody has entered. False when none is waiting (it may have been entered already). */
+export function cancelReplacementCode(db, { clinicId }) {
+  return db.prepare('UPDATE clinics SET enrollment_code = NULL, key_issued_at = NULL WHERE clinic_id = ? AND key_issued_at IS NOT NULL').run(clinicId).changes > 0;
+}
+
 /**
  * KEY_REPLACEMENT_V1 — a new key for a clinic that already exists, issued by the
  * vendor from the panel.
@@ -294,7 +311,7 @@ export function redeemEnrollmentCode(db, { code, fingerprint } = {}, { beforeCom
   // and hoping nothing goes wrong in between; this doesn't have to hope.
   const txn = db.transaction(() => {
     const row = db.prepare(
-      `SELECT clinic_id, name, unlock_secret, subscription, install_token, key_issued_at
+      `SELECT clinic_id, name, unlock_secret, subscription, install_token, key_issued_at, active
        FROM clinics WHERE enrollment_code = ?`
     ).get(normalisedCode);
     if (!row) return null; // wrong / unknown / already-redeemed (redemption clears enrollment_code to NULL, so a reused code matches nothing here)
@@ -315,6 +332,8 @@ export function redeemEnrollmentCode(db, { code, fingerprint } = {}, { beforeCom
     // key FOR an existing clinic (key_issued_at). Entering it is what moves the
     // clinic to this computer; the token written below replaces the old one.
     if (row.install_token && !row.key_issued_at) return null;
+    if (!row.active) return null;   // retired: no code may bring it back
+    if (row.key_issued_at && Date.parse(keyValidUntil(row.key_issued_at)) <= Date.now()) return null;
 
     const modules = db.prepare(
       `SELECT module_key FROM clinic_modules WHERE clinic_id = ? ORDER BY module_key`

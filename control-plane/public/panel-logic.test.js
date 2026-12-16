@@ -16,6 +16,7 @@ import {
   clinicBand,
   retireConfirmText,
   newKeyConfirmText,
+  waitingKey,
   clinicWithSameName,
   versionChip,
   formatStat,
@@ -331,6 +332,7 @@ test('formatRetiredAt: unknown stays unknown', () => {
 test('newKeyConfirmText: a working clinic is told its computer keeps working until the key is entered', () => {
   const t = newKeyConfirmText({ name: 'Clinic A', last_seen_at: '2026-12-16T09:00:00Z' });
   assert.match(t, /keeps working until the new key is entered/);
+  assert.match(t, /up to 14 days/, 'the old computer is not cut off at once');
   assert.match(t, /Modules, paid date and history stay/);
   assert.doesNotMatch(newKeyConfirmText({ name: 'Clinic A', last_seen_at: null }), /current computer/);
 });
@@ -342,4 +344,13 @@ test('clinicWithSameName: case, spaces and punctuation do not hide a working cli
   assert.equal(clinicWithSameName(list, 'Бета'), null);
   assert.equal(clinicWithSameName(list, '  '), null);
   assert.equal(clinicWithSameName(undefined, 'x'), null);
+});
+
+test('waitingKey: none, still valid, expired', () => {
+  const now = Date.parse('2026-12-20T00:00:00Z');
+  assert.equal(waitingKey({ key_issued_at: null }, now), null);
+  const c = { key_issued_at: '2026-12-16T00:00:00Z', key_valid_until: '2026-12-23T00:00:00Z' };
+  assert.equal(waitingKey(c, now).expired, false);
+  assert.equal(waitingKey(c, Date.parse('2026-12-24T00:00:00Z')).expired, true);
+  assert.equal(waitingKey({ key_issued_at: 'x', key_valid_until: null }, now).expired, true);
 });

@@ -100,3 +100,58 @@ test('a failed signing leaves the key usable and the old computer working', asyn
   assert.equal(row(db, 'c-1').install_token, oldToken);
   assert.equal((await call('POST', '/enroll', { code })).status, 200);
 });
+
+test('an unused key expires after 7 days and can be cancelled; the working computer is not affected', async (t) => {
+  const { db, call, admin } = await harness(t);
+  const oldToken = redeemEnrollmentCode(db, { code: createEnrollmentCode(db, { clinicId: 'c-1', name: 'A' }) }).install_token;
+  const made = (await admin('POST', '/clinics/c-1/new-key')).body;
+  const { clinic } = (await admin('GET', '/clinics/c-1')).body;
+  assert.equal(clinic.key_valid_until, made.valid_until);
+  assert.equal(Date.parse(made.valid_until) - Date.parse(clinic.key_issued_at), 7 * 86400000);
+
+  db.prepare("UPDATE clinics SET key_issued_at = strftime('%Y-%m-%dT%H:%M:%SZ','now','-7 days','-1 minute') WHERE clinic_id = 'c-1'").run();
+  assert.equal((await call('POST', '/enroll', { code: made.enrollment_code })).status, 400, 'a key from last week still takes the clinic over');
+  db.prepare("UPDATE clinics SET key_issued_at = strftime('%Y-%m-%dT%H:%M:%SZ','now','-6 days') WHERE clinic_id = 'c-1'").run();
+  assert.equal((await admin('DELETE', '/clinics/c-1/new-key')).status, 200);
+  assert.equal((await call('POST', '/enroll', { code: made.enrollment_code })).status, 400, 'a cancelled key works');
+  assert.equal((await call('POST', '/checkin', { install_token: oldToken })).status, 200);
+
+  const again = await admin('DELETE', '/clinics/c-1/new-key');
+  assert.equal(again.status, 409);
+  assert.match(again.body.error.message, /already/);
+  assert.equal((await admin('DELETE', '/clinics/c-9/new-key')).status, 404);
+  assert.equal(row(db, 'c-1').install_token, oldToken);
+});
+
+test('cancelling never removes the FIRST code of a clinic that has not started', async (t) => {
+  const { db, call, admin } = await harness(t);
+  const first = createEnrollmentCode(db, { clinicId: 'c-1', name: 'A' });
+  assert.equal((await admin('DELETE', '/clinics/c-1/new-key')).status, 409);
+  assert.equal((await call('POST', '/enroll', { code: first })).status, 200);
+});
+
+test('retiring a clinic kills the key that was waiting, and a first code too', async (t) => {
+  const { db, call, admin } = await harness(t);
+  redeemEnrollmentCode(db, { code: createEnrollmentCode(db, { clinicId: 'c-1', name: 'A' }) });
+  const codes = [(await admin('POST', '/clinics/c-1/new-key')).body.enrollment_code, createEnrollmentCode(db, { clinicId: 'c-2', name: 'B' })];
+  for (const id of ['c-1', 'c-2']) assert.equal((await admin('POST', `/clinics/${id}/retire`)).status, 200);
+  for (const code of codes) assert.equal((await call('POST', '/enroll', { code })).status, 400, 'a retired clinic came back to life');
+  assert.equal(row(db, 'c-1').key_issued_at, null);
+  // Even with a code left on the row (retired by hand), it does not work.
+  db.prepare("UPDATE clinics SET enrollment_code = 'EM-AAAA-BBBB', key_issued_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE clinic_id = 'c-1'").run();
+  assert.equal((await call('POST', '/enroll', { code: 'EM-AAAA-BBBB' })).status, 400);
+});
+
+test('an unpaid clinic gets no key: the paid date comes first', async (t) => {
+  const { db, admin } = await harness(t);
+  redeemEnrollmentCode(db, { code: createEnrollmentCode(db, { clinicId: 'c-1', name: 'A' }) });
+  for (const [subscription, until] of [['unpaid', null], ['active', '2020-01-01']]) {
+    db.prepare("UPDATE clinics SET subscription = ?, subscription_until = ? WHERE clinic_id = 'c-1'").run(subscription, until);
+    const r = await admin('POST', '/clinics/c-1/new-key');
+    assert.equal(r.status, 409);
+    assert.match(r.body.error.message, /paid date first/);
+  }
+  assert.equal(row(db, 'c-1').enrollment_code, null);
+  db.prepare("UPDATE clinics SET subscription = 'active', subscription_until = '2099-01-01' WHERE clinic_id = 'c-1'").run();
+  assert.equal((await admin('POST', '/clinics/c-1/new-key')).status, 201);
+});
