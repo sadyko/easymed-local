@@ -14,7 +14,8 @@
 
 import { supabase } from '../supabase.js';
 import { hasActorRole } from './permissions.js';
-import { cashbackCap, hasCashbackLimit, walletSpendable } from '../shared/cashback-limit.js';   // CASHBACK_LIMIT_V1
+import { trf } from './i18n.js';
+import { hasCashbackLimit, walletOverVisits } from '../shared/cashback-limit.js';   // CASHBACK_LIMIT_V1
 
 // Кто может списывать баланс: те же роли, что у кассы (billing.js PAYMENT_ROLES).
 export const STORED_VALUE_ROLES = ['admin', 'cashier'];
@@ -33,18 +34,20 @@ export async function loadPatientWallet(patientId) {
         return {
             balance: Math.max(0, Number(data && data.balance) || 0), debt: Math.max(0, Number(data && data.debt) || 0),
             cashback: Math.max(0, Number(data && data.cashback) || 0), rule: (data && data.cashback_rule) || null,   // CASHBACK_LIMIT_V1
+            spentDays: (data && data.cashback_spent_days) || {},
         };
     } catch (_) { return none; }
 }
 
 /**
- * CASHBACK_LIMIT_V1 — сколько с баланса можно списать на смету с таким итогом:
- * свои деньги целиком, кэшбэк — в пределах правила. Визит ещё не выставлен,
- * поэтому это оценка; окончательное число перед списанием даёт сервер.
+ * CASHBACK_LIMIT_V1 — сколько с баланса можно списать на смету: свои деньги
+ * целиком, кэшбэк — в пределах правила. visits — смета по дням визитов
+ * ([{ day, total, due? }]): на каждый день будет свой счёт. Счета ещё не
+ * выставлены, поэтому это оценка; окончательное число даёт сервер.
  */
-export function walletAvailable(wallet, total) {
+export function walletAvailable(wallet, visits) {
     const w = wallet || {};
-    return walletSpendable({ balance: w.balance, cashback: w.cashback, cap: cashbackCap({ total, rule: w.rule }) });
+    return walletOverVisits(visits, { balance: w.balance, cashback: w.cashback, rule: w.rule, spentDays: w.spentDays });
 }
 
 export async function loadPatientBalance(patientId) {
@@ -82,8 +85,9 @@ export function planStoredValue(invoices, { wallet = 0, card = null } = {}) {
 }
 
 /**
- * Проводит раскладку на сервере. Возвращает { wallet, errors, invoices }:
- * сколько списано с баланса, тексты отказов сервера и обновлённые счета.
+ * Проводит раскладку на сервере. Возвращает { wallet, kept, errors, invoices }:
+ * сколько списано с баланса, сколько кэшбэка ограничение оставило на балансе
+ * (walletKeptText — словами), тексты отказов сервера и обновлённые счета.
  *
  * CASHBACK_LIMIT_V1 — caps.source (ответ loadPatientWallet) говорит, есть ли у
  * пациента кэшбэк с ограничением. Есть — перед каждым счётом сервер называет,
@@ -92,7 +96,7 @@ export function planStoredValue(invoices, { wallet = 0, card = null } = {}) {
  * Счета идут по очереди: что ограничение не пустило на первый, достанется второму.
  */
 export async function payFromStoredValue(invoices, caps) {
-    const res = { wallet: 0, card: 0, errors: [], invoices: {} };
+    const res = { wallet: 0, card: 0, kept: 0, errors: [], invoices: {} };
     const src = caps && caps.source;
     const limited = !!src && Number(src.cashback) > 0 && hasCashbackLimit(src.rule);
     let walletLeft = Math.max(0, Number(caps && caps.wallet) || 0);
@@ -111,6 +115,7 @@ export async function payFromStoredValue(invoices, caps) {
             const { data, error } = await supabase.rpc('deposit_balance', { patient_id: Number(one.patient_id || src.patientId), invoice_id: step.invoice_id });
             if (error) { res.errors.push(error.message || String(error)); spend(t); continue; }
             const can = Math.max(0, Number(data && data.spendable) || 0);
+            res.kept = r2(res.kept + t.reduce((s, x) => s + (x.method === 'wallet' ? Math.max(0, x.amount - can) : 0), 0));
             t = t.map((x) => (x.method === 'wallet' ? { ...x, amount: r2(Math.min(x.amount, can)) } : x)).filter((x) => x.amount > 0);
             if (!t.length) continue;
         }
@@ -125,5 +130,11 @@ export async function payFromStoredValue(invoices, caps) {
         }
         if (data && data.invoice) res.invoices[step.invoice_id] = data.invoice;
     }
+    res.kept = Math.min(res.kept, walletLeft);   // что не пустили на один счёт, мог забрать следующий
     return res;
+}
+
+/** CASHBACK_LIMIT_V1 — сколько кэшбэка не пошло в оплату из-за предела; '' — списано всё. */
+export function walletKeptText(res, money) {
+    return res && res.kept > 0 ? trf('Ещё {sum} сум кэшбэка на эти счета списать нельзя: его правило больше не разрешает.', { sum: money(res.kept) }) : '';
 }

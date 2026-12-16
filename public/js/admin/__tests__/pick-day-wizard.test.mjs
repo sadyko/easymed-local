@@ -598,3 +598,35 @@ test('ревью, остаток 6: один день, без группы, −5
 });
 
 test.after(() => { if (DB) DB.close(); DB = null; });
+
+// CASHBACK_LIMIT_V1 (проверка 2026-12-16) — запись на два дня: у каждого дня свой визит, свой счёт и
+// свой предел кэшбэка «за визит». Мастер обещал один предел, а списывал два; а на день, где предел уже
+// потрачен, обещал полный предел, списывал ноль и молчал.
+test('CASHBACK_LIMIT_V1: мастер обещает и списывает одну сумму — по пределу на каждый день; остаток назван словами', async () => {
+  seed();
+  const tok = DB.prepare('INSERT INTO ledger_write_token DEFAULT VALUES').run().lastInsertRowid;
+  DB.prepare("INSERT INTO patient_deposits (patient_id, amount, status, kind, cashback_delta) VALUES (3, 90000, 'received', 'cashback', 90000)").run();
+  DB.prepare('DELETE FROM ledger_write_token WHERE id = ?').run(tok);
+  DB.prepare("INSERT INTO cashback_rules (name, percent, active, spend_max) VALUES ('Кэшбэк', 0, 1, 20000)").run();
+  const was = USER;
+  USER = { id: 1, role: 'admin', extra_roles: [] };
+  const balanceLine = () => walk(overlay()).find((n) => n.tagName === 'LABEL' && textOf(n).includes('Баланс: использовать'));
+  const promised = () => Number(textOf(balanceLine()).replace(/\D/g, ''));
+  const tick = () => { const chk = balanceLine().children.find((n) => n.tagName === 'INPUT'); chk.checked = true; chk.dispatchEvent({ type: 'change', target: chk, currentTarget: chk }); };
+  const paid = () => DB.prepare("SELECT amount FROM payments WHERE method = 'wallet' ORDER BY id").all().map((r) => r.amount);
+  try {
+    await twoDayCart();
+    assert.equal(promised(), 40000, 'два дня — два предела');
+    tick();
+    await pressUntilCreate();
+    assert.deepEqual(paid(), [20000, 20000]);
+    assert.ok(TOASTS.some((t) => /Ещё 50\s?000 сум кэшбэка/.test(t.replace(/\s+/g, ' '))), JSON.stringify(TOASTS));
+
+    await openWizard([23]);   // ЭКГ сегодня: предел этого визита уже потрачен
+    assert.equal(promised(), 0);
+    tick();
+    await pressUntilCreate();
+    assert.deepEqual(paid(), [20000, 20000], 'сверх предела не списано');
+    assert.ok(TOASTS.some((t) => /Ещё 50\s?000 сум кэшбэка/.test(t.replace(/\s+/g, ' '))), 'промолчали: ' + JSON.stringify(TOASTS));
+  } finally { USER = was; }
+});

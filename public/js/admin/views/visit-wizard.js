@@ -51,7 +51,7 @@ import { primeSlotDays, slotDayCached, freeStartMinutes, loadSlotDay, hhmmToMin,
 import { surgeryBedRefusal } from './visit-line-row.js';   // LIVE_AUDIT_FIX_V1 (A5) — хирургия без койки: отказ до визита
 import { loadVisitOrders, orderedMatch, orderedLabel, precheckOrders, withRepeatReason } from './dup-order-check.js';   // DUP_STOP_V1 — уже назначено в визите дня
 import { hasActorRole, canWriteServiceTemplates, VISIT_LINE_ROLES, canAddVisitLines, canNameVisitSource, PATIENT_PAYER_ROLES } from '../permissions.js';   // INVOICE_ROLE_HONEST_V1 · LIVE_AUDIT_FIX_V1 — шаблоны сметы
-import { canSpendStoredValue, loadPatientWallet, payFromStoredValue, walletAvailable } from '../stored-value-pay.js';   // DEPOSIT_WALLET_V1, CASHBACK_LIMIT_V1
+import { canSpendStoredValue, loadPatientWallet, payFromStoredValue, walletAvailable, walletKeptText } from '../stored-value-pay.js';   // DEPOSIT_WALLET_V1, CASHBACK_LIMIT_V1
 // CRM_LINKS_V1 — и чтение «что ждёт пациента в этот день», и правило закрытия
 // строк живут в одном модуле на все окна: копии этого кода уже разъезжались.
 // CRM_REAL_BOOKING_V1 (2026-09-21) — закрытия строк здесь больше нет: приход
@@ -527,6 +527,16 @@ export async function openVisitWizard(onSaved, patient, opts = {}) {
     // Сколько выставят плательщику и сколько пациенту — уже со скидками каждого.
     function payerDue() { return Math.round(visibleCart().filter(isCovered).reduce((s, c) => s + cartLinePrice(c) * c.qty - lineOwnOff(c) - linePolicyOff(c), 0) * 100) / 100; }
     function patientDue() { return Math.max(0, Math.round((grandTotal() - payerDue()) * 100) / 100); }
+    // CASHBACK_LIMIT_V1 — что платит пациент, по дням визитов: у каждого дня свой счёт
+    // и свой предел кэшбэка. Скидки разложены пропорционально — это оценка.
+    function patientDays() {
+        const by = new Map();
+        for (const c of visibleCart()) {
+            if (!isCovered(c)) by.set(lineDay(c) || '', (by.get(lineDay(c) || '') || 0) + cartLinePrice(c) * c.qty);
+        }
+        const gross = [...by.values()].reduce((s, v) => s + v, 0);
+        return [...by].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([day, v]) => ({ day, total: gross > 0 ? Math.round(patientDue() * v / gross) : 0 }));
+    }
 
     // PAYER_FROM_SETTINGS_V1 — «Направление» по галочке.
     // COVERAGE_SPLIT_V1 — шаг «Кто платит» нужен ЛЮБОМУ контрагенту, а не только
@@ -3046,7 +3056,7 @@ export async function openVisitWizard(onSaved, patient, opts = {}) {
         });
         chk.addEventListener('change', () => { wiz.useBalance = !!chk.checked; });
         return h('label', { style: { display: 'flex', alignItems: 'center', gap: '7px', cursor: 'pointer', fontSize: '12.5px', color: 'var(--ink-600)' } },
-            chk, trf('Баланс: использовать (доступно {sum})', { sum: fmtPrice(walletAvailable(wiz.wallet || { balance: bal }, patientDue())) }));   // CASHBACK_LIMIT_V1 — с ограничением кэшбэка
+            chk, trf('Баланс: использовать (доступно {sum})', { sum: fmtPrice(walletAvailable(wiz.wallet || { balance: bal }, patientDays())) }));   // CASHBACK_LIMIT_V1 — с ограничением кэшбэка
     }
 
     // DOCTOR_REFERRAL_DESK_V1 — группа «Направления врача» над сметой: выставленные (ждут кассу)
@@ -4275,6 +4285,7 @@ export async function openVisitWizard(onSaved, patient, opts = {}) {
                 const paidRes = await payFromStoredValue(patientInvoices, { wallet, card, source: wiz.wallet });   // CASHBACK_LIMIT_V1
                 if (paidRes.card > 0) balanceMsg += ' ' + trf('Картой оплачено {sum} сум.', { sum: fmtPrice(paidRes.card) });
                 if (paidRes.wallet > 0) balanceMsg += ' ' + trf('С баланса списано {sum} сум.', { sum: fmtPrice(paidRes.wallet) });
+                if (paidRes.kept > 0) balanceMsg += ' ' + walletKeptText(paidRes, fmtPrice);   // CASHBACK_LIMIT_V1
                 for (const m of paidRes.errors) toast(trf('Баланс не списан: {msg}', { msg: m }), 'fail');
             }
 

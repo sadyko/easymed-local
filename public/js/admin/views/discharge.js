@@ -204,6 +204,12 @@ export function depositBalance(row) {
   return v > 0.005 ? v : 0;
 }
 
+/** CASHBACK_LIMIT_V1 — сколько из остатка баланс закроет сейчас: кэшбэк — в пределах правила (считает сервер). */
+export function depositSpendable(row, owed) {
+  const can = row && row.deposit_spendable != null ? Number(row.deposit_spendable) || 0 : depositBalance(row);
+  return Math.max(0, Math.min(can, Number(owed) || 0));
+}
+
 /**
  * Оплатить с баланса проводит касса (record_payment — admin / cashier), и
  * кнопку видит только она: старшей медсестре кнопка, которой сервер откажет,
@@ -484,10 +490,17 @@ export async function renderDischarge(root, ctx = {}) {
     const deposit = depositBalance(row);
     const overlayRef = { close: null };
     const payer = canPayFromDeposit(actor(ctx));
+    // CASHBACK_LIMIT_V1 — «долга не будет» обещаем, только когда баланс закроет весь остаток.
+    const owed = owedTotal(row, gap);
+    const canPay = depositSpendable(row, owed);
     const depositBlock = debt && deposit
       ? h('div', { class: 'dq-block' },
-          h('p', { class: 'dq-panel-p' }, trf('На балансе пациента: {amount}. Оплатите остаток с баланса до выписки — тогда долга не будет.', { amount: money(deposit) })),
-          payer
+          h('p', { class: 'dq-panel-p' }, canPay >= owed - 0.005
+            ? trf('На балансе пациента: {amount}. Оплатите остаток с баланса до выписки — тогда долга не будет.', { amount: money(deposit) })
+            : canPay > 0.005
+              ? trf('На балансе пациента: {amount}. С баланса можно оплатить {sum}, остальное оплачивают в кассе или подтверждают как долг.', { amount: money(deposit), sum: money(canPay) })
+              : tr('С баланса сейчас ничего списать нельзя: на нём только кэшбэк, а его предел по этой госпитализации исчерпан.')),
+          !(canPay > 0.005) ? null : payer
             ? h('button', { class: 'btn btn-sm', type: 'button', onclick: () => payFromDeposit(row, overlayRef) }, tr('Оплатить с баланса'))
             : h('p', { class: 'dq-quiet' }, tr('Оплатить с баланса может касса.')))
       : null;

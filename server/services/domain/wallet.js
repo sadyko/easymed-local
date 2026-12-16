@@ -16,6 +16,7 @@
 
 import { withTemplate } from '../server-message.js';   // V3120_I18N — собранные фразы переводятся на экране
 import { cashbackRuleFor } from './cashback-rule.js';   // CASHBACK_LIMIT_V1
+import { localDate } from './day.js';
 import { cashbackCap, cashbackLimits, walletSpendable, planWallet } from '../../../public/js/shared/cashback-limit.js';
 
 export class WalletError extends Error {
@@ -101,12 +102,49 @@ export function cashbackLeft(db, patientId) {
   return round2(Math.max(0, Math.min(Number(s) || 0, walletBalance(db, patientId))));
 }
 
+// Из чего состоял платёж «с баланса» и что из него осталось: { own, cashback } —
+// свои деньги и кэшбэк, { refunded } — сколько по нему уже вернули (деньгами или
+// на баланс), { ownLeft, cashbackLeft } — что ещё не вернули. Возвращаются
+// сначала свои деньги, кэшбэк — последним: одно правило для возврата на баланс,
+// возврата деньгами и предела траты.
+export function walletPaymentParts(db, payment) {
+  const c = Math.max(0, Number(db.prepare("SELECT COALESCE(SUM(-cashback_delta), 0) c FROM patient_deposits WHERE kind = 'spend' AND payment_id = ?").get(payment.id).c) || 0);
+  const tag = 'REFUND#' + payment.id;
+  const refunded = round2(Number(db.prepare('SELECT COALESCE(SUM(-amount), 0) s FROM payments WHERE invoice_id = ? AND amount < 0 AND (notes = ? OR notes LIKE ?)')
+    .get(payment.invoice_id, tag, tag + ' %').s) || 0);
+  const own = round2(Math.max(0, Number(payment.amount) - c));
+  return {
+    own, cashback: round2(c), refunded,
+    ownLeft: round2(Math.max(0, own - refunded)),
+    cashbackLeft: round2(Math.max(0, c - Math.max(0, refunded - own))),
+  };
+}
+
+// Оплаты с баланса, в которых был кэшбэк: сколько его осталось потраченным.
+function cashbackSpends(db, patientId, where, args) {
+  return db.prepare(`
+    SELECT p.id, p.amount, p.invoice_id, -d.cashback_delta AS c, ${localDate('v.visit_date')} AS day
+      FROM patient_deposits d JOIN invoices i ON i.id = d.invoice_id
+      LEFT JOIN payments p ON p.id = d.payment_id
+      LEFT JOIN visits v ON v.id = i.visit_id
+     WHERE d.kind = 'spend' AND d.cashback_delta < 0 AND d.patient_id = ? AND ${where}`).all(patientId, ...args)
+    .map((r) => ({ day: r.day, left: r.id ? walletPaymentParts(db, r).cashbackLeft : Number(r.c) }));
+}
+
+/** Кэшбэк, потраченный на визиты пациента, по дням визитов: { 'ГГГГ-ММ-ДД': сумма } — для сметы новой записи. */
+export function cashbackSpentByDay(db, patientId) {
+  const out = {};
+  for (const r of cashbackSpends(db, patientId, 'i.visit_id IS NOT NULL', [])) {
+    if (r.day && r.left > 0) out[r.day] = round2((out[r.day] || 0) + r.left);
+  }
+  return out;
+}
+
 // Кэшбэк, уже потраченный на счёт и на весь визит (у стационара — на всю
-// госпитализацию); возвращённое на баланс не считается.
+// госпитализацию); возвращённое не считается — и тогда, когда вернувшийся
+// кэшбэк на баланс не лёг, а закрыл долг.
 function cashbackSpent(db, invoice) {
-  const sum = (where, ...args) => round2(Math.max(0, Number(db.prepare(`
-    SELECT COALESCE(SUM(-d.cashback_delta), 0) s FROM patient_deposits d JOIN invoices i ON i.id = d.invoice_id
-     WHERE d.kind IN ('spend', 'credit') AND d.patient_id = ? AND ${where}`).get(invoice.patient_id, ...args).s) || 0));
+  const sum = (where, ...args) => round2(cashbackSpends(db, invoice.patient_id, where, args).reduce((s, r) => s + r.left, 0));
   const own = sum('i.id = ?', invoice.id);
   const visit = invoice.visit_id ? sum('i.visit_id = ?', invoice.visit_id)
     : invoice.admission_id ? sum('i.admission_id = ?', invoice.admission_id) : own;
@@ -270,14 +308,11 @@ function creditNewMoney(db, paymentId, amount) {
 // последним; что уже вернули раньше (и деньгами тоже), второй раз не считается.
 // Долг по кэшбэку вернувшееся закрывает первым — закрытое на баланс не ложится.
 function creditCashback(db, patientId, paymentId, amount) {
-  const p = paymentId ? db.prepare('SELECT id, method FROM payments WHERE id = ?').get(paymentId) : null;
+  const p = paymentId ? db.prepare('SELECT id, method, amount, invoice_id FROM payments WHERE id = ?').get(paymentId) : null;
   if (!p || p.method !== 'wallet') return 0;
-  const t = db.prepare("SELECT COALESCE(SUM(amount), 0) a, COALESCE(SUM(-cashback_delta), 0) c FROM patient_deposits WHERE kind = 'spend' AND payment_id = ?").get(p.id);
-  if (!(Number(t.c) > 0)) return 0;
-  const own = round2(Number(t.a) - Number(t.c));
-  const tag = 'REFUND#' + p.id;
-  // Строка этого возврата уже записана (issueRefund) — она входит в сумму.
-  const back = Math.max(amount, round2(Number(db.prepare("SELECT COALESCE(SUM(-amount), 0) s FROM payments WHERE amount < 0 AND (notes = ? OR notes LIKE ?)").get(tag, tag + ' %').s) || 0));
+  const { own, cashback, refunded } = walletPaymentParts(db, p);
+  if (!(cashback > 0)) return 0;
+  const back = Math.max(amount, refunded);   // строка этого возврата уже записана (issueRefund) — она входит в сумму
   const share = Math.max(0, back - own) - Math.max(0, back - amount - own);
   const debtLeft = Math.max(0, walletDebt(db, patientId) - (amount - share));
   return round2(Math.max(0, share - debtLeft));

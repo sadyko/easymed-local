@@ -49,6 +49,7 @@
 
 import { hasAnyRole } from '../roles.js';
 import { OPEN_STATUSES } from '../../../public/js/shared/admission-status.js';
+import { cashbackLeft, walletDebt } from '../domain/wallet.js';   // CASHBACK_LIMIT_V1
 // FINAL_ROLES_SYNC_FIX_V1 (I4) — событие объединения понимают не все сборки.
 import { CAP_MERGE_EVENTS, peersBlockingCards, buildVersion } from '../branch-sync/sync-caps.js';
 
@@ -109,11 +110,19 @@ export function mergeRows(db, keep, drop) {
     if (t.how === 'move') {
       moved[t.table] = db.prepare(`UPDATE "${t.table}" SET patient_id = ? WHERE patient_id = ?`).run(keep, drop).changes;
     } else if (t.how === 'money') {
+      // CASHBACK_LIMIT_V1 — долг одной карты закрывает сначала кэшбэк другой (как
+      // при любом начислении): закрытое больше не кэшбэк на балансе, и будущий
+      // депозит им не назовут.
+      const absorbed = Math.min(cashbackLeft(db, keep), walletDebt(db, drop)) + Math.min(cashbackLeft(db, drop), walletDebt(db, keep));
       db.prepare('INSERT OR IGNORE INTO merge_money_moves (drop_id, keep_id) VALUES (?, ?)').run(drop, keep);
       try {
         moved[t.table] = db.prepare('UPDATE patient_deposits SET patient_id = ? WHERE patient_id = ?').run(keep, drop).changes;
       } finally {
         db.prepare('DELETE FROM merge_money_moves WHERE drop_id = ? AND keep_id = ?').run(drop, keep);
+      }
+      if (absorbed > 0) {
+        db.prepare(`UPDATE patient_deposits SET cashback_delta = ROUND(COALESCE(cashback_delta, 0) - ?, 2)
+                     WHERE id = (SELECT id FROM patient_deposits WHERE patient_id = ? AND kind = 'cashback' ORDER BY id DESC LIMIT 1)`).run(absorbed, keep);
       }
     } else if (t.how === 'guardians') {
       let n = db.prepare('UPDATE patient_guardians SET patient_id = ? WHERE patient_id = ?').run(keep, drop).changes;

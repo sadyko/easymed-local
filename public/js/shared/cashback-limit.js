@@ -43,6 +43,29 @@ export function walletSpendable({ balance, cashback = 0, cap = Infinity }) {
 }
 
 /**
+ * Сколько с баланса можно потратить на смету из нескольких визитов (запись на
+ * несколько дней: на каждый день — свой визит и свой счёт). Свои деньги уходят
+ * первыми, предел «за визит» — у каждого дня свой, вместе с кэшбэком, уже
+ * потраченным на визит этого дня (spentDays).
+ * @param {Array<{day?:string,total:number,due?:number}>} visits
+ */
+export function walletOverVisits(visits, { balance, cashback = 0, rule = null, spentDays = {} }) {
+    const bal = Math.max(0, Number(balance) || 0);
+    let cb = Math.min(bal, Math.max(0, Number(cashback) || 0));
+    if (!(cb > 0) || !hasCashbackLimit(rule)) return r2(bal);
+    let own = r2(bal - cb);
+    let sum = own;
+    for (const v of visits || []) {
+        const due = Math.max(0, r2(v.due == null ? v.total : v.due));
+        const fromOwn = Math.min(own, due);
+        const cap = cashbackCap({ total: v.total, rule, spentVisit: (spentDays && spentDays[v.day]) || 0 });
+        const fromCb = Math.max(0, Math.min(cb, cap, r2(due - fromOwn)));
+        own = r2(own - fromOwn); cb = r2(cb - fromCb); sum = r2(sum + fromCb);
+    }
+    return sum;
+}
+
+/**
  * Раскладка баланса по счетам ОДНОГО визита (госпитализации), по порядку.
  * @param {Array<{id:number,total:number,due:number,spentInvoice?:number}>} invoices
  * @param {{balance:number,cashback?:number,rule?:object|null,spentVisit?:number}} wallet

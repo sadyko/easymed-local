@@ -36,7 +36,7 @@ export function walletEvents(rows) {
         out.push({ id: d.id, t: at, label, amount: r2(d.amount) });
         if (n(d.refund_amount) > 0) {
             out.push({
-                id: d.id, t: d.closed_at || at, amount: -r2(d.refund_amount),
+                id: d.id, t: d.refunded_at || d.closed_at || at, amount: -r2(d.refund_amount),   // часть депозита вернули — он остаётся принятым, closed_at пуст
                 label: d.kind === 'cashback' ? withInv(tr('Кэшбэк снят: оплату вернули'), d) : tr('Депозит возвращён пациенту'),
             });
         }

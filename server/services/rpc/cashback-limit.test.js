@@ -4,10 +4,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../../db/connection.js';
 import { migrate } from '../../db/migrate.js';
-import { createDeposit, acceptDeposit, depositBalance } from './deposits.js';
+import { createDeposit, acceptDeposit, depositBalance, refundDeposit } from './deposits.js';
 import { createInvoiceForVisit, recordPayment, recordPaymentSplit, refundPayment } from './billing.js';
 import { openCashShift } from './cashier.js';
 import { patientCard } from './patient-card.js';
+import { mergePatientsRpc } from './patient-merge.js';
 import { cashbackLeft, walletBalance, walletPlanFor } from '../domain/wallet.js';
 
 const REG = { id: 7, role: 'registrar', full_name: 'Регистратор' };
@@ -18,6 +19,7 @@ function seed({ percent = 10, spend_percent = null, spend_max = null } = {}) {
   const db = openDb(':memory:'); migrate(db);
   db.prepare("INSERT INTO users (id,username,password_hash,full_name,role) VALUES (7,'r','x','Регистратор','registrar')").run();
   db.prepare("INSERT INTO users (id,username,password_hash,full_name,role) VALUES (9,'c','x','Кассир','cashier')").run();
+  db.prepare("INSERT INTO users (id,username,password_hash,full_name,role) VALUES (1,'a','x','Админ','admin')").run();
   const pid = db.prepare("INSERT INTO patients (full_name, branch_id) VALUES ('Проба', 1)").run().lastInsertRowid;
   const svc = db.prepare("INSERT INTO services (name, price) VALUES ('Приём', 100000)").run().lastInsertRowid;
   db.prepare("INSERT INTO cashback_rules (name, percent, active, spend_percent, spend_max) VALUES ('Кэшбэк', ?, 1, ?, ?)").run(percent, spend_percent, spend_max);
@@ -203,5 +205,109 @@ test('раскладка по нескольким счетам одной го�
   assert.deepEqual(plan.map((x) => x.amount), [40000, 15000], '30 000 своих + 10 000, затем ещё 15 000 кэшбэка');
   for (const s of plan) spend(db, { id: s.invoice_id }, s.amount);
   assert.equal(cashbackLeft(db, pid), 25000);
+  db.close();
+});
+
+// ---- независимая проверка денег, 2026-12-16 ------------------------------------
+const walletPayment = (db, inv) => db.prepare("SELECT id FROM payments WHERE invoice_id = ? AND method = 'wallet' AND amount > 0").get(inv.id).id;
+const cashPayment = (db, inv) => db.prepare("SELECT id FROM payments WHERE invoice_id = ? AND method = 'cash' AND amount > 0").get(inv.id).id;
+/** Начислить пациенту кэшбэк sum (правило 10 %): счёт в десять раз больше, оплачен деньгами. */
+function earn(db, pid, svc, sum) {
+  const inv = billed(db, pid, svc, sum * 10);
+  recordPayment(db, { invoice_id: inv.id, amount: sum * 10, method: 'cash' }, CASH);
+  return inv;
+}
+
+test('оплату с баланса возвращают деньгами только в части своих денег: кэшбэк наличными не выходит', () => {
+  const { db, pid, svc } = earned({ spend_percent: 30 });
+  deposit(db, pid, 70000);
+  const b = billed(db, pid, svc, 100000);
+  spend(db, b, 100000);          // 70 000 своих + 30 000 кэшбэка
+  deposit(db, pid, 200000);      // на балансе хватает настоящих денег — прежде это снимало потолок
+  const p = walletPayment(db, b);
+  assert.throws(() => refundPayment(db, { payment_id: p, to_balance: false }, CASH), /не больше 70000: остальное оплачено кэшбэком/);
+  refundPayment(db, { payment_id: p, amount: 70000, to_balance: false, reopen_balance: true }, CASH);
+  assert.throws(() => refundPayment(db, { payment_id: p, amount: 1, to_balance: false, reopen_balance: true }, CASH), /не больше 0: остальное оплачено кэшбэком/);
+  refundPayment(db, { payment_id: p, to_balance: true, void_when_zero: false }, CASH);
+  assert.equal(cashbackLeft(db, pid), 50000, 'кэшбэк вернулся кэшбэком');
+  assert.equal(walletBalance(db, pid), 250000);
+  db.close();
+});
+
+test('объединение карт: долг по кэшбэку закрывает кэшбэк второй карты, а не будущий депозит', () => {
+  for (const debtorKept of [true, false]) {
+    const { db, pid: debtor, svc, first } = earned({ spend_percent: 30 });
+    db.prepare('UPDATE cashback_rules SET spend_percent = NULL').run();
+    spend(db, billed(db, debtor, svc, 48000), 48000);
+    refundPayment(db, { payment_id: cashPayment(db, first) }, CASH);
+    db.prepare('UPDATE cashback_rules SET spend_percent = 30').run();
+    assert.equal(wallet(db, debtor).debt, 48000);
+    const rich = db.prepare("INSERT INTO patients (full_name, branch_id) VALUES ('Проба', 1)").run().lastInsertRowid;
+    earn(db, rich, svc, 30000);
+    const [keep, drop] = debtorKept ? [debtor, rich] : [rich, debtor];
+    mergePatientsRpc(db, { keep_id: keep, drop_id: drop }, ADMIN);
+    assert.equal(wallet(db, keep).debt, 18000);
+    deposit(db, keep, 100000);
+    const w = wallet(db, keep);
+    assert.equal(w.balance, 82000);
+    assert.equal(w.cashback, 0, 'депозит назвали кэшбэком');
+    assert.equal(wallet(db, keep, billed(db, keep, svc, 100000).id).spendable, 82000);
+    db.close();
+  }
+});
+
+test('объединение без долга: кэшбэк обеих карт складывается', () => {
+  const { db, pid, svc } = earned();
+  const other = db.prepare("INSERT INTO patients (full_name, branch_id) VALUES ('Проба', 1)").run().lastInsertRowid;
+  earn(db, other, svc, 30000);
+  mergePatientsRpc(db, { keep_id: pid, drop_id: other }, ADMIN);
+  assert.equal(cashbackLeft(db, pid), 80000);
+  db.close();
+});
+
+test('предел визита освобождается и тогда, когда вернувшийся кэшбэк закрыл долг', () => {
+  const { db, pid, svc, first } = earned({ spend_max: 20000 });
+  const v = visit(db, pid);
+  const b = bill(db, v, svc, 40000);
+  spend(db, b, 20000);
+  refundPayment(db, { payment_id: cashPayment(db, first) }, CASH);
+  assert.equal(wallet(db, pid).debt, 20000);
+  refundPayment(db, { payment_id: walletPayment(db, b), to_balance: true, void_when_zero: false }, CASH);
+  assert.equal(wallet(db, pid).debt, 0);
+  assert.equal(cashbackLeft(db, pid), 0);
+  earn(db, pid, svc, 50000);
+  assert.equal(wallet(db, pid, b.id).spendable, 20000, 'по этому визиту кэшбэк сейчас не потрачен');
+  db.close();
+});
+
+test('потраченный кэшбэк по дням визитов — только при пределе «за визит», возвращённое не в счёт', () => {
+  const { db, pid, svc } = earned({ spend_max: 15000 });
+  const b = billed(db, pid, svc, 40000);
+  spend(db, b, 12000);
+  const day = db.prepare("SELECT date('now','localtime') d").get().d;
+  assert.deepEqual(wallet(db, pid).cashback_spent_days, { [day]: 12000 });
+  refundPayment(db, { payment_id: walletPayment(db, b), to_balance: true, void_when_zero: false }, CASH);
+  assert.deepEqual(wallet(db, pid).cashback_spent_days, {});
+  db.prepare('UPDATE cashback_rules SET spend_max = NULL').run();
+  assert.equal('cashback_spent_days' in wallet(db, pid), false);
+  db.close();
+});
+
+test('возврат депозита: отказ называет настоящую причину, у частичного возврата есть своя дата', () => {
+  const { db, pid, svc } = earned();
+  deposit(db, pid, 100000);
+  const dep = db.prepare("SELECT id FROM patient_deposits WHERE kind = 'deposit'").get().id;
+  assert.throws(() => refundDeposit(db, { deposit_id: dep, amount: 100000.5 }, CASH), /больше самого депозита/);
+  refundDeposit(db, { deposit_id: dep, amount: 10000 }, CASH);
+  const row = () => wallet(db, pid).rows.find((r) => r.id === dep);
+  assert.equal(row().closed_at, null, 'депозит остаётся принятым');
+  assert.match(row().refunded_at, /^\d{4}-\d{2}-\d{2}T/);
+  // Кэшбэк потрачен целиком, на балансе — только депозит.
+  spend(db, billed(db, pid, svc, 140000), 140000);
+  deposit(db, pid, 60000);
+  const dep2 = db.prepare("SELECT MAX(id) id FROM patient_deposits WHERE kind = 'deposit'").get().id;
+  assert.equal(wallet(db, pid).own, 60000);
+  assert.throws(() => refundDeposit(db, { deposit_id: dep2 }, CASH), /не больше 10000: пациент уже потратил кэшбэк/);
+  refundDeposit(db, { deposit_id: dep2, amount: 10000 }, CASH);
   db.close();
 });

@@ -712,3 +712,23 @@ test('V3120_FIX: депозит назван в окне; «Оплатить с 
   assert.ok(payment, 'оплата не ушла: ' + calls.map((c) => c.name).join(','));
   assert.deepStrictEqual(payment.args, { invoice_id: 41, amount: 450000, method: 'wallet' });
 });
+
+test('CASHBACK_LIMIT_V1: «долга не будет» обещают, только когда баланс закроет весь остаток', async () => {
+  const mod = await import('../views/discharge.js');
+  assert.equal(mod.depositSpendable(OWING_DEP, 750000), 750000, 'без числа сервера — сам баланс');
+  assert.equal(mod.depositSpendable({ ...OWING_DEP, deposit_spendable: 60000 }, 750000), 60000);
+  const open = async (row) => {
+    const view = await renderDischarge(mk('div'), { user: { role: 'cashier' } });
+    view.openFinalize(row);
+    const modal = document.body.children[document.body.children.length - 1];
+    return { text: textOf(modal).replace(/\s/g, ' '), pay: walk(modal).some((n) => n.tagName === 'BUTTON' && /Оплатить с баланса/.test(textOf(n))) };
+  };
+  const full = await open({ ...OWING_DEP, deposit_spendable: 750000 });
+  assert.ok(full.text.includes('тогда долга не будет') && full.pay);
+  const part = await open({ ...OWING_DEP, deposit_spendable: 60000 });
+  assert.ok(part.text.includes('С баланса можно оплатить 60 000'), part.text.slice(0, 700));
+  assert.ok(!part.text.includes('тогда долга не будет') && part.pay);
+  const none = await open({ ...OWING_DEP, deposit_spendable: 0 });
+  assert.ok(none.text.includes('С баланса сейчас ничего списать нельзя'));
+  assert.ok(!none.pay, 'кнопка, которая ничего не сделает');
+});

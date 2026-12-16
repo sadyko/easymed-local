@@ -26,7 +26,7 @@ import { ensureOpenShift } from './cashier.js';
 // уникальности у них обязано быть буквально одно.
 import { branchLetter, assertOwnBuilding } from './billing.js';
 // DEPOSIT_WALLET_V1 — формула баланса одна на весь сервер.
-import { walletBalance, walletDebt, realMoney, withLedgerToken, walletParts, walletForInvoice } from '../domain/wallet.js';
+import { walletBalance, walletDebt, realMoney, withLedgerToken, walletParts, walletForInvoice, cashbackLeft, cashbackSpentByDay } from '../domain/wallet.js';
 import { idemReplay, idemRemember } from '../domain/money.js';   // V3120_FIX — ключ повтора
 import { patientDataRefusal } from '../../db/patient-data-gate.js';   // V3120_FINAL (I1)
 
@@ -276,6 +276,12 @@ export function refundDeposit(db, args, user) {
         throw new RpcError('У пациента долг по кэшбэку ' + debt + ': кэшбэк за возвращённую оплату уже был потрачен,'
           + ' и новые деньги сначала закрывают этот долг. Вернуть сейчас можно ' + real + '.', 400);
       }
+      // CASHBACK_LIMIT_V1 — карта показывает здесь свои деньги, и «остальное —
+      // кэшбэк» было бы неправдой: кэшбэк пациент уже потратил, а его сумму
+      // наличными не выдают.
+      if (real + cashbackLeft(db, dep.patient_id) < balance - 0.005) {
+        throw rpcT(RpcError, 'Деньгами можно вернуть не больше {cap}: пациент уже потратил кэшбэк, и его сумма остаётся на балансе — ею можно оплатить услуги.', { cap: real }, 400);
+      }
       if (real < balance) {
         throw new RpcError('Деньгами можно вернуть не больше ' + real + ': остальное на балансе — кэшбэк,'
           + ' наличными его не выдают.', 400);
@@ -408,14 +414,19 @@ export function depositBalance(db, args, user) {
   const rows = db.prepare(`
     SELECT d.id, d.deposit_number, d.amount, d.refund_amount, d.status, d.kind, d.method, d.invoice_id,
            d.payment_id, d.reason, d.notes, d.created_at, d.received_at, d.closed_at, d.cashback_delta,
-           d.created_by_name, i.invoice_number
+           d.created_by_name, i.invoice_number,
+           CASE WHEN d.kind = 'deposit' AND d.refund_amount > 0
+                THEN (SELECT MAX(p.paid_at) FROM payments p WHERE p.invoice_id = d.invoice_id AND p.amount < 0) END AS refunded_at
       FROM patient_deposits d LEFT JOIN invoices i ON i.id = d.invoice_id
      WHERE d.patient_id = ? ORDER BY d.id DESC`).all(a.patient_id);
   // Четвёртая проверка, I1 — debt: долг по кэшбэку (0, если его нет).
   // CASHBACK_LIMIT_V1 — cashback / own: сколько на балансе кэшбэка и своих денег;
   // cashback_rule — правило пациента с ограничениями траты. С invoice_id —
   // spendable: сколько можно списать на этот счёт (cashback_cap: null — без ограничения).
+  // cashback_spent_days — сколько кэшбэка уже ушло на визит дня: предел «за визит»
+  // в смете новой записи считается вместе с ним.
   const out = { ...walletParts(db, a.patient_id), debt: walletDebt(db, a.patient_id), rows };
+  if (out.cashback_rule && out.cashback_rule.spend_max != null) out.cashback_spent_days = cashbackSpentByDay(db, a.patient_id);
   if (a.invoice_id !== undefined && a.invoice_id !== null) {
     const inv = isPositiveInt(a.invoice_id) ? db.prepare('SELECT * FROM invoices WHERE id = ? AND patient_id = ?').get(a.invoice_id, a.patient_id) : null;
     if (!inv) throw new RpcError('Счёт не найден.', 400);

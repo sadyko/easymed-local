@@ -40,7 +40,7 @@ import { voidReleasedDoseLines } from './treatment-orders.js';   // V3120_FINAL 
 import { issueQueueNumbers } from './queue.js';   // CASHIER_PAID_SWAP_V1 — номер очереди новому врачу сразу
 // DEPOSIT_WALLET_V1 — баланс пациента: списание при оплате «с баланса» и
 // зачисление при возврате «на баланс» — в той же транзакции, что платёж.
-import { spendWallet, creditWallet, moneyDocRefusal, walletBalance, realMoney, WalletError } from '../domain/wallet.js';
+import { spendWallet, creditWallet, moneyDocRefusal, walletBalance, realMoney, walletPaymentParts, WalletError } from '../domain/wallet.js';
 // Ревью I4 — возврат откатывает кэшбэк этого счёта.
 // CASHBACK_SERVER_V2 — кэшбэк начисляет оплата, возврат его подстраивает.
 import { creditCashbackOnPaid, adjustCashbackAfterRefund } from './cashback.js';
@@ -2796,6 +2796,13 @@ function issueRefund(db, { invoice, p, amt, refundable, toBalanceRaw, cardFallba
     const cap = realMoney(db, invoice.patient_id, refundable);   // одно правило с refund_deposit
     if (amt > cap) {
       throw rpcT(RpcError, 'Деньгами можно вернуть не больше {cap}: остальное на балансе — кэшбэк, его возвращают только на баланс.', { cap }, 400);
+    }
+    // CASHBACK_LIMIT_V1 — и не больше своих денег В ЭТОМ платеже: иначе кэшбэк
+    // выходил бы наличными, а депозит на балансе оставался бы целым — обход
+    // ограничения траты.
+    const { ownLeft } = walletPaymentParts(db, p);
+    if (amt > ownLeft) {
+      throw rpcT(RpcError, 'Деньгами можно вернуть не больше {cap}: остальное оплачено кэшбэком, его возвращают только на баланс.', { cap: ownLeft }, 400);
     }
   }
 

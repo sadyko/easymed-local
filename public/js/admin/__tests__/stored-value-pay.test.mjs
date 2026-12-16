@@ -9,9 +9,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {}, clear() {} };
+globalThis.localStorage = { getItem: (k) => (k === 'admin.lang' ? 'ru' : null), setItem() {}, removeItem() {}, clear() {} };
 globalThis.window = { location: { hostname: 'localhost' }, localStorage: globalThis.localStorage, addEventListener() {} };
-globalThis.document = { addEventListener() {}, getElementById: () => null, createElement: () => ({ style: {}, appendChild() {}, setAttribute() {} }) };
+globalThis.document = { documentElement: {}, addEventListener() {}, getElementById: () => null, createElement: () => ({ style: {}, appendChild() {}, setAttribute() {} }) };
 
 const { openDb } = await import('../../../../server/db/connection.js');
 const { migrate } = await import('../../../../server/db/migrate.js');
@@ -44,7 +44,7 @@ globalThis.fetch = async (url, opts) => {
   return { ok: false, status: 404, json: async () => ({ error: { message: 'no route ' + u } }) };
 };
 
-const { planStoredValue, payFromStoredValue, loadPatientBalance, loadPatientWallet, walletAvailable, canSpendStoredValue } = await import('../stored-value-pay.js');
+const { planStoredValue, payFromStoredValue, loadPatientBalance, loadPatientWallet, walletAvailable, walletKeptText, canSpendStoredValue } = await import('../stored-value-pay.js');
 
 function seed({ credit = 150000 } = {}) {
   const db = openDb(':memory:');
@@ -177,11 +177,31 @@ test('CASHBACK_LIMIT_V1: мастер списывает не больше ог�
   cashbackOnly(90000, { spend_percent: 30 });
   const w = await loadPatientWallet(3);
   assert.equal(w.balance, 90000);
-  assert.equal(walletAvailable(w, 200000), 60000, 'смета на 200 000 — доступно 30 %');
+  assert.equal(walletAvailable(w, [{ day: '2026-01-01', total: 200000 }]), 60000, 'смета на 200 000 — доступно 30 %');
   const res = await payFromStoredValue(INVOICES(), { wallet: w.balance, source: { ...w, patientId: 3 } });
   assert.deepEqual(res.errors, []);
   assert.equal(res.wallet, 60000, '90 000 на балансе; на каждый счёт по 100 000 — не больше 30 %');
   assert.deepEqual(DB.prepare("SELECT invoice_id, amount FROM payments WHERE method = 'wallet' ORDER BY invoice_id").all(), [{ invoice_id: 1, amount: 30000 }, { invoice_id: 2, amount: 30000 }]);
+  assert.equal(res.kept, 30000, 'сколько ограничение оставило на балансе');
+  assert.match(walletKeptText(res, String), /Ещё 30000 сум кэшбэка/);
+});
+
+test('CASHBACK_LIMIT_V1: предел исчерпан — списано 0, и об этом сказано, а не промолчано', async () => {
+  cashbackOnly(90000, { spend_max: 20000 });
+  DB.prepare("INSERT INTO visits (id, patient_id, visit_date) VALUES (5, 3, strftime('%Y-%m-%dT%H:%M:%SZ','now'))").run();
+  DB.prepare('UPDATE invoices SET visit_id = 5').run();
+  const [a, b] = INVOICES();
+  let w = await loadPatientWallet(3);
+  const one = await payFromStoredValue([a], { wallet: w.balance, source: { ...w, patientId: 3 } });
+  assert.equal(one.wallet, 20000);
+  w = await loadPatientWallet(3);
+  const day = Object.keys(w.spentDays)[0];
+  assert.deepEqual(w.spentDays, { [day]: 20000 });
+  assert.equal(walletAvailable(w, [{ day, total: 100000 }]), 0, 'смета на тот же день обещает ноль');
+  assert.equal(walletAvailable(w, [{ day: '2099-01-01', total: 100000 }]), 20000, 'у другого дня предел свой');
+  const two = await payFromStoredValue([b], { wallet: w.balance, source: { ...w, patientId: 3 } });
+  assert.deepEqual([two.wallet, two.kept, two.errors], [0, 70000, []]);
+  assert.ok(walletKeptText(two, String));
 });
 
 test('CASHBACK_LIMIT_V1: без ограничения лишних запросов к серверу нет', async () => {
@@ -190,5 +210,7 @@ test('CASHBACK_LIMIT_V1: без ограничения лишних запрос
   RPC.length = 0;
   const res = await payFromStoredValue(INVOICES(), { wallet: w.balance, source: { ...w, patientId: 3 } });
   assert.equal(res.wallet, 90000);
+  assert.equal(res.kept, 0);
+  assert.equal(walletKeptText(res, String), '');
   assert.deepEqual(RPC.map((r) => r.name), ['record_payment']);
 });

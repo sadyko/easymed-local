@@ -216,6 +216,27 @@ test('депозит: очередь и отказ называют баланс
   ctx.db.close();
 });
 
+test('CASHBACK_LIMIT_V1: на балансе кэшбэк с пределом — очередь, отказ и раскладка называют одну сумму', () => {
+  const ctx = seed();
+  const id = discharging(ctx, Date.now() - 25 * H);
+  const tok = ctx.db.prepare('INSERT INTO ledger_write_token DEFAULT VALUES').run().lastInsertRowid;
+  ctx.db.prepare(`INSERT INTO patient_deposits (patient_id, amount, method, status, kind, created_by, cashback_delta)
+                  VALUES (?, 1000000, 'cashback', 'received', 'cashback', 9, 1000000)`).run(ctx.pid);
+  ctx.db.prepare('DELETE FROM ledger_write_token WHERE id = ?').run(tok);
+  ctx.db.prepare("INSERT INTO cashback_rules (name, percent, active, spend_percent) VALUES ('Кэшбэк', 1, 1, 30)").run();
+
+  const q = admissionDischargeQueue(ctx.db, {}, SENIOR).rows.find((r) => r.admission_id === id);
+  assert.equal(q.deposit_balance, 1000000);
+  assert.equal(q.deposit_spendable, 45000, '30 % от 150 000 (услуга 50 000 + сутки 100 000)');
+  assert.throws(() => admissionDischargeFinalize(ctx.db, { admission_id: id }, SENIOR), /На балансе пациента 1000000 — касса может оплатить с баланса до выписки 45000 из 150000\./);
+  const prep = admissionPrepareWalletPayment(ctx.db, { admission_id: id }, CASH);
+  assert.equal(prep.wallet_plan.reduce((s, x) => s + x.amount, 0), 45000);
+  for (const s of prep.wallet_plan) recordPayment(ctx.db, { invoice_id: s.invoice_id, amount: s.amount, method: 'wallet' }, CASH);
+  assert.equal(admissionDischargeQueue(ctx.db, {}, SENIOR).rows.find((r) => r.admission_id === id).deposit_spendable, 0);
+  assert.throws(() => admissionDischargeFinalize(ctx.db, { admission_id: id }, SENIOR), (e) => !/На балансе пациента/.test(e.message));
+  ctx.db.close();
+});
+
 // ─── 5. Выключенный вид записи ──────────────────────────────────────────────
 
 test('выключенный в настройках вид записи называется выключенным, а не «неизвестным»', () => {

@@ -8,7 +8,7 @@ const el = () => ({ style: {}, appendChild() {}, setAttribute() {}, addEventList
 globalThis.document = { addEventListener() {}, getElementById: () => null, createElement: el, createElementNS: el, createTextNode: el, head: el(), body: el(), documentElement: el(), querySelector: () => null, querySelectorAll: () => [] };
 globalThis.Node = class {};
 
-const { cashbackCap, cashbackLimits, hasCashbackLimit, walletSpendable, planWallet } = await import('../../shared/cashback-limit.js');
+const { cashbackCap, cashbackLimits, hasCashbackLimit, walletSpendable, planWallet, walletOverVisits } = await import('../../shared/cashback-limit.js');
 const { walletEvents, cashbackEvents, cashbackLimitText } = await import('../wallet-history.js');
 const { LOOKUP_CONFIG, cashbackSpendText } = await import('../views/settings-hub.js');
 
@@ -39,6 +39,18 @@ test('свои деньги вне предела', () => {
     [{ invoice_id: 1, amount: 90 }, { invoice_id: 2, amount: 40 }]);
 });
 
+test('смета на несколько дней: у каждого дня свой предел, свои деньги уходят первыми', () => {
+  const rule = { spend_max: 20 };
+  const w = { balance: 130, cashback: 50, rule };
+  assert.equal(walletOverVisits([{ day: 'a', total: 100 }], w), 100, '80 своих + 20 кэшбэка');
+  assert.equal(walletOverVisits([{ day: 'a', total: 100 }, { day: 'b', total: 100 }], w), 120, 'два визита — два предела');
+  assert.equal(walletOverVisits([{ day: 'a', total: 100 }, { day: 'b', total: 100 }], { ...w, spentDays: { b: 15 } }), 105, 'по визиту дня b 15 уже потрачено');
+  assert.equal(walletOverVisits([{ day: 'a', total: 70 }], w), 80, 'своих денег хватает: кэшбэк не тронут, показаны все свои');
+  assert.equal(walletOverVisits([{ day: 'a', total: 100, due: 85 }], w), 85, 'часть заплатит карта');
+  assert.equal(walletOverVisits([{ day: 'a', total: 100 }], { balance: 130, cashback: 50 }), 130, 'без ограничения — весь баланс');
+  assert.equal(walletOverVisits([], w), 80);
+});
+
 test('ограничение словами', () => {
   assert.equal(cashbackLimitText({ spend_percent: 30 }, money), 'не больше 30% счёта');
   assert.equal(cashbackLimitText({ spend_max: 50000 }, money), 'не больше 50000 сум за визит');
@@ -62,6 +74,14 @@ test('движения: баланс нарастающим итогом, нео
     ['Начислен · INV-1', 300], ['Потрачен · #8', -100], ['Снят: оплату вернули · INV-1', -50], ['Вернулся на баланс · #8', 100],
   ]);
   assert.deepEqual(walletEvents(null), []);
+});
+
+test('часть депозита вернули позже — строка возврата стоит днём возврата, а не днём приёма', () => {
+  const rows = [
+    { id: 2, kind: 'cashback', status: 'received', amount: 10, created_at: '2026-01-03T00:00:00Z' },
+    { id: 1, kind: 'deposit', status: 'received', amount: 500, refund_amount: 200, refunded_at: '2026-01-05T00:00:00Z', received_at: '2026-01-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z' },
+  ];
+  assert.deepEqual(walletEvents(rows).map((e) => [e.t.slice(0, 10), e.amount, e.left]), [['2026-01-01', 500, 500], ['2026-01-03', 10, 510], ['2026-01-05', -200, 310]]);
 });
 
 test('«Настройки → Кэшбэк»: два поля ограничения, пусто и ноль — без ограничения, неверное не сохраняется', () => {

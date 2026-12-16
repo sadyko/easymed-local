@@ -1137,6 +1137,18 @@ export function admissionBalance(db, admissionId) {
   };
 }
 
+// CASHBACK_LIMIT_V1 — сколько из остатка госпитализации баланс пациента закроет
+// СЕЙЧАС: свои деньги целиком, кэшбэк — в пределах правила. Невыставленное
+// (вместе с проживанием, которое внесут при выписке) станет одним счётом — так
+// же, как его соберёт admissionPrepareWalletPayment.
+function admissionWalletSpendable(db, adm, unbilled) {
+  if (!(walletBalance(db, adm.patient_id) > 0)) return 0;
+  const bills = db.prepare(`SELECT id, total_amount, paid_amount, visit_id, admission_id FROM invoices
+                              WHERE admission_id = ? AND ${outstandingWhere('status')} ORDER BY id`).all(adm.id);
+  if (unbilled > 0) bills.push({ id: 0, total_amount: unbilled, paid_amount: 0, visit_id: null, admission_id: adm.id });
+  return round2(walletPlanFor(db, adm.patient_id, bills).reduce((s, x) => s + x.amount, 0));
+}
+
 /**
  * DEBT_FLOW_V1 — долг при выписке становится ДОЛГОМ СЧЁТА.
  *
@@ -1458,11 +1470,13 @@ export function admissionDischargeFinalize(db, args, user) {
       // Депозит пациента называется в отказе: долг, который покрывает его
       // собственный баланс, — не долг, а неоплаченный счёт.
       const wallet = walletBalance(db, adm.patient_id);
+      const can = admissionWalletSpendable(db, adm, round2(balance.unbilled + (gap.amount || 0)));   // CASHBACK_LIMIT_V1
       throw new RpcError(
         'По госпитализации есть неоплаченный остаток — ' + owedTotal
         + (gap.amount > 0.005 ? ' (в том числе проживание, ещё не внесённое в счёт, — ' + gap.amount + ')' : '')
         + '. Выписке это не мешает: подтвердите «Долг согласован (гарантия / рассрочка)».'
-        + (wallet > 0.005 ? ' На балансе пациента ' + wallet + ' — касса может оплатить с баланса до выписки.' : ''), 400);
+        + (can > 0.005 ? ' На балансе пациента ' + wallet + ' — касса может оплатить с баланса до выписки'
+          + (can < owedTotal - 0.005 ? ' ' + can + ' из ' + owedTotal : '') + '.' : ''), 400);
     }
     if (owes && debtAck) {
       billAccommodationCore(db, admissionId, { ...stayOpts, quiet: true });
@@ -1580,16 +1594,22 @@ export function admissionDischargeQueue(db, args, user) {
   return {
     ward_id: wardId,
     outcomes: DISCHARGE_OUTCOMES,
-    rows: rows.map((r) => ({
-      ...r,
-      balance: admissionBalance(db, r.admission_id),
-      active_orders: activeOrderCount(db, r.admission_id),
-      // V3120_FIX — проживание, которого ещё нет в остатке (по «сейчас»), и
-      // деньги на балансе пациента: окно называет оба ДО подписи под долгом и
-      // предлагает кассе оплатить с баланса.
-      accommodation_gap: accommodationGapOf(db, getAdm.get(r.admission_id)),
-      deposit_balance: walletBalance(db, r.patient_id),
-    })),
+    rows: rows.map((r) => {
+      const adm = getAdm.get(r.admission_id);
+      const balance = admissionBalance(db, r.admission_id);
+      const gap = accommodationGapOf(db, adm);
+      return {
+        ...r,
+        balance,
+        active_orders: activeOrderCount(db, r.admission_id),
+        // V3120_FIX — проживание, которого ещё нет в остатке (по «сейчас»), и
+        // деньги на балансе пациента: окно называет оба ДО подписи под долгом и
+        // предлагает кассе оплатить с баланса.
+        accommodation_gap: gap,
+        deposit_balance: walletBalance(db, r.patient_id),
+        deposit_spendable: admissionWalletSpendable(db, adm, round2(balance.unbilled + (Number(gap && gap.amount) || 0))),   // CASHBACK_LIMIT_V1
+      };
+    }),
   };
 }
 
