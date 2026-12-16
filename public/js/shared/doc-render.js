@@ -879,6 +879,14 @@ function actQueueHtml(d) {
     </div>`;
 }
 
+// INSURANCE_POLICY_V1 — скидка строки акта в деньгах. `off` — сумма из счёта: её берём как
+// есть, чтобы «Итого» акта совпало со счётом до сума (процент, округлённый до сотых, на
+// скидке «пакет + программа» уводил итог). Строка без `off` — по проценту, как раньше.
+function actLineOff(it) {
+    if (it.off != null) return Number(it.off) || 0;
+    return Math.round(Number(it.qty || 1) * Number(it.price || 0) * (Number(it.disc || 0) / 100));
+}
+
 // ACT_SHEET_V1 — номер очереди печатается ВНИЗУ бланка, под местами подписи
 // и печатью: так в образце владельца (2026-09-08). Сначала блок стоял выше —
 // «ради очереди документ несут дальше» — но это был мой довод, а не его, и
@@ -898,7 +906,7 @@ function actBody(s, d) {
     const items = (d.items || []).map(it => {
         const gross = Number(it.qty || 1) * Number(it.price || 0);
         const disc  = Number(it.disc || 0);
-        const net   = Math.round(gross * (1 - disc / 100));
+        const net   = gross - actLineOff(it);   // INSURANCE_POLICY_V1
         return `<div class="row ${it._alt ? 'alt' : ''}" style="grid-template-columns: 2fr 0.6fr 1fr 0.7fr 1fr 1.3fr;">
             <span class="name">${esc(it.name)}</span>
             <span class="val" style="font-weight:500;color:#55636d;">${esc(String(it.qty || 1))}</span>
@@ -909,7 +917,7 @@ function actBody(s, d) {
         </div>`;
     }).join('');
     const subtotal      = (d.items || []).reduce((a, it) => a + Number(it.qty || 1) * Number(it.price || 0), 0);
-    const discountTotal = (d.items || []).reduce((a, it) => { const g = Number(it.qty || 1) * Number(it.price || 0); return a + Math.round(g * (Number(it.disc || 0) / 100)); }, 0);
+    const discountTotal = (d.items || []).reduce((a, it) => a + actLineOff(it), 0);
     const total         = subtotal - discountTotal;
     return `
         ${headerHTML(s)}

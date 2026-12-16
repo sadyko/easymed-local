@@ -35,6 +35,8 @@ import { loadVisitOrders, orderedMatch, orderedLabel } from './dup-order-check.j
 import { h, Icon, clear, toast, fmtDate } from '../ui.js';   // fmtDate: REFERRAL_BILL_V1 — день визита в пояснении «со дня визита»
 import { tr, trf } from '../i18n.js';
 import { canFixCashierLines, canSwapPaidLines } from '../permissions.js';
+import { payerPolicyField } from './payer-policy-field.js';   // INSURANCE_POLICY_V1
+import { policiesOfPayer, policyMissing, defaultPolicyId } from '../../shared/payer-policy-rule.js';   // INSURANCE_POLICY_V1
 import { localYmd } from '../discount-rules.js';   // REFERRAL_BILL_V1 — местный день, как у остальной кассы
 import { TUBE_STATUSES } from './lab-tube.js';   // LAB_TUBE_LABEL_V1 (ревью U11, M3/L5) — статусы строк, у которых есть пробирка
 import { tierChipNodes, loadLineTiers } from './tier-chip.js';   // VISIT_TIER_SHOWN_CASHIER_V1 — «Второй визит» / «Повторный визит» у строк
@@ -123,8 +125,11 @@ function lineDoctorId(line) {
 let servicesCache = null;
 async function loadServices() {
     if (servicesCache) return servicesCache;
+    // is_lab, type — в ROUTE_SELECT: окно замены называет, что новый анализ уйдёт в лабораторию.
+    // SERVICE_LIST_FULL_V1 — «действующие» и порядок стояли ВНУТРИ комментария прежней строки:
+    // касса предлагала и выключенные услуги, вразнобой.
     const { data, error } = await supabase.from('services')
-        .select('id, name, price, requires_doctor, ' + ROUTE_SELECT)   // CASHIER_LINE_EDIT_V1 — type, is_lab — в ROUTE_SELECT (без повтора колонок).eq('active', 1).order('name', { ascending: true }).limit(5000);   // REFUND_SWAP_V1 — is_lab, type: окно замены называет, что новый анализ уйдёт в лабораторию
+        .select('id, name, price, requires_doctor, ' + ROUTE_SELECT).eq('active', 1).order('name', { ascending: true });
     if (error) throw error;
     servicesCache = data || [];
     return servicesCache;
@@ -1017,6 +1022,23 @@ export async function openRebill(row, { onBilled = null, title = null, preselect
     let seeded = false;
     let refunded = new Set();
     const canFix = canFixCashierLines();
+    // INSURANCE_POLICY_V1 — программа плательщика: из карты пациента, иначе единственная, иначе
+    // касса выбирает. От неё зависит сумма счёта, поэтому без ответа счёт не уходит.
+    let policies = [];
+    let policiesError = null;
+    let policyId = '';
+    let policiesFor = null;   // чьи программы прочитаны: карта могла не прочитаться при открытии
+    const loadPolicies = async () => {
+        policies = []; policiesError = null; policyId = ''; policiesFor = null;
+        if (!payer) return;
+        policiesFor = Number(payer.id);
+        const { data, error } = await supabase.from('payer_policies')
+            .select('id, name, payer_id, coverage_percent, active').eq('payer_id', Number(payer.id)).order('name');
+        if (error) { policiesError = error.message || String(error); return; }
+        policies = data || [];
+        policyId = defaultPolicyId(policies, payer.id, payer.policyId);
+    };
+    const pickedPolicy = () => (payer ? policiesOfPayer(policies, payer.id).find((p) => String(p.id) === String(policyId)) || null : null);
 
     // REFERRAL_BILL_V1 — «Кому счёт» и подпись кнопки по выбору.
     const paintTarget = () => {
@@ -1035,6 +1057,11 @@ export async function openRebill(row, { onBilled = null, title = null, preselect
             targetBox.appendChild(h('div', { class: 'muted', 'data-payer-locked': '', style: { flexBasis: '100%', fontSize: '12.5px' } },
                 trf('Счёт плательщику — со дня визита ({date}). Сейчас можно выставить только пациенту (предоплата).', { date: fmtDate(row.visit_date) })));
         }
+        if (target === 'payer') {   // INSURANCE_POLICY_V1
+            const f = payerPolicyField({ policies, payerId: payer.id, value: policyId, error: policiesError,
+                onChange: (v) => { policyId = v; paintTarget(); } });
+            if (f) { f.style.flexBasis = '100%'; f.style.marginTop = '0'; targetBox.appendChild(f); }
+        }
     };
     paintTarget();
 
@@ -1046,11 +1073,13 @@ export async function openRebill(row, { onBilled = null, title = null, preselect
         let live;
         try { live = await readCardPayer(patientId); }
         catch (e) { toast(tr('Не удалось проверить плательщика в карте — повторите.'), 'fail'); return false; }
+        if (payer && live && payer.policyId === undefined) payer = { ...payer, policyId: live.policyId };   // INSURANCE_POLICY_V1 — плательщик из строки списка программы не несёт
         if ((live ? Number(live.id) : null) === (payer ? Number(payer.id) : null)) return true;
         const was = payer;
         payer = live;
         payerLocked = lockedFor(payer);
         target = payer && !payerLocked ? 'payer' : 'patient';
+        await loadPolicies();   // INSURANCE_POLICY_V1 — у другого плательщика свои программы
         paintTarget();
         toast(payer
             ? trf('Плательщик в карте пациента изменился: теперь «{name}». Проверьте «Кому счёт».', { name: payer.name || '—' })
@@ -1133,10 +1162,18 @@ export async function openRebill(row, { onBilled = null, title = null, preselect
         // счётом: изменился — окно перерисовано и сказано, счёт не уходит.
         if (!(await recheckCardPayer())) { billBtn.disabled = !chosen.size; return; }
         const toPayer = target === 'payer' && !!payer && !payerLocked;   // REFERRAL_BILL_V1 — и только со дня визита
+        // INSURANCE_POLICY_V1 — программы этого плательщика ещё не прочитаны — прочитать и показать.
+        if (toPayer && policiesFor !== Number(payer.id)) { await loadPolicies(); paintTarget(); }
+        const policy = toPayer ? pickedPolicy() : null;
+        if (toPayer && policyMissing({ policies, payerId: payer.id, value: policyId, error: policiesError })) {
+            toast(tr('Выберите программу плательщика — от неё зависит сумма счёта.'), 'fail');
+            billBtn.disabled = !chosen.size;
+            return;
+        }
         const { data, error } = await supabase.rpc('create_invoice_for_visit', {
             visit_id: row.visit_id, visit_service_ids: ids,
             // REFERRAL_BILL_V1 — плательщику: без скидки пациента, как задание COVERAGE_SPLIT_V1 мастера.
-            ...(toPayer ? { payer_id: Number(payer.id), discount_amount: 0 } : {}),
+            ...(toPayer ? { payer_id: Number(payer.id), discount_amount: 0, ...(policy ? { payer_policy_id: Number(policy.id) } : {}) } : {}),   // payer_policy_id: INSURANCE_POLICY_V1
             ...(ids.some((id) => refunded.has(id)) ? { rebill_refunded: true } : {}),
         });
         if (error) {
@@ -1152,7 +1189,8 @@ export async function openRebill(row, { onBilled = null, title = null, preselect
             // окно остаётся с остатком — вторым проходом пациенту.
             toast(trf('Счёт плательщику {payer} выставлен — оплата по акту', { payer: payer.name || '—' }), 'ok');
             if (onBilled && data && data.invoice) {
-                try { await onBilled(data.invoice, { payer, items: (data && data.items) || [] }); }
+                try { await onBilled(data.invoice, { payer, items: (data && data.items) || [],
+                    policy: policy ? { name: policy.name, percent: policy.coverage_percent } : null }); }   // INSURANCE_POLICY_V1 — в акт
                 catch (e) { console.warn('[rebill] after payer bill:', e && e.message); }
             }
             target = 'patient';
@@ -1167,7 +1205,8 @@ export async function openRebill(row, { onBilled = null, title = null, preselect
         if (onBilled && data && data.invoice) await onBilled(data.invoice);
     });
 
-    await recheckCardPayer();   // REFBILL_REVIEW_V1 (ревью m2) — при открытии: список мог устареть
+    const samePayer = await recheckCardPayer();   // REFBILL_REVIEW_V1 (ревью m2) — при открытии: список мог устареть
+    if (samePayer && payer) { await loadPolicies(); paintTarget(); }   // INSURANCE_POLICY_V1
     await paint();
     return s;
 }
@@ -1177,10 +1216,10 @@ export async function openRebill(row, { onBilled = null, title = null, preselect
 // (cashier_unbilled, billing.js visitHasCardPayer): patients.payer_id на
 // плательщика с active = 1; выключенный — не плательщик.
 async function readCardPayer(patientId) {
-    const { data: p, error } = await supabase.from('patients').select('id, payer_id').eq('id', patientId).maybeSingle();
+    const { data: p, error } = await supabase.from('patients').select('id, payer_id, payer_policy_id').eq('id', patientId).maybeSingle();
     if (error) throw error;
     if (!p || p.payer_id == null) return null;
     const { data: py, error: e2 } = await supabase.from('payers').select('id, name, kind, active').eq('id', p.payer_id).maybeSingle();
     if (e2) throw e2;
-    return py && (py.active === true || Number(py.active) === 1) ? { id: Number(py.id), name: py.name, kind: py.kind } : null;
+    return py && (py.active === true || Number(py.active) === 1) ? { id: Number(py.id), name: py.name, kind: py.kind, policyId: p.payer_policy_id ?? null } : null;   // policyId: INSURANCE_POLICY_V1
 }

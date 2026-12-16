@@ -119,6 +119,7 @@ let payload = fullPayload();
 // Ответы прочих RPC — по имени: «Убрать» обязан РАССКАЗАТЬ, куда вернулся
 // товар, а рассказывает он это из ответа сервера (sources).
 let rpcAnswers = {};
+let dbTables = {};   // INSURANCE_POLICY_V1 — строки справочников по имени таблицы
 // V3120_FIX — отказ сервера по имени RPC: { status, error: { code, message } }.
 let rpcErrors = {};
 const rpcBodies = [];
@@ -137,7 +138,7 @@ globalThis.fetch = async (url, opts = {}) => {
   }
   if (u.startsWith('/api/db')) {
     dbCalls.push((body && body.table) || '?');
-    return ok({ data: [], count: 0 });
+    return ok({ data: (body && dbTables[body.table]) || [], count: 0 });
   }
   return ok({ data: null });
 };
@@ -287,4 +288,48 @@ test('V3120_FIX: окно депозита шлёт idempotency_key — один
   assert.match(String(k), /^[A-Za-z0-9_-]{8,80}$/, 'ключ не по формату сервера: ' + k);
   assert.equal(calls[1].idempotency_key, k, 'повтор из того же окна пришёл с другим ключом — сервер заведёт второй депозит');
   rpcAnswers = {};
+});
+
+// INSURANCE_POLICY_V1 (решение владельца 2026-12-16) — «adding a policy in the settings but not using
+// them anywhere»: в карте программу и номер полиса записывают, а не только читают список.
+test('INSURANCE_POLICY_V1: «Страховка» карты — плательщик, программа и номер полиса; смена плательщика не тащит чужую программу', async () => {
+  document.body.children.length = 0;
+  rpcErrors = {}; rpcAnswers = {};
+  dbTables = {
+    payers: [{ id: 5, name: 'Страховая А', kind: 'insurance' }, { id: 6, name: 'Завод Б', kind: 'corporate' }],
+    payer_policies: [{ id: 51, name: 'Базовая', payer_id: 5, coverage_percent: 85, active: 1 }, { id: 52, name: 'Полная', payer_id: 5, coverage_percent: 100, active: 1 },
+      { id: 53, name: 'Старая', payer_id: 5, coverage_percent: 0, active: 1 }],
+  };
+  const open = async (patient) => {
+    document.body.children.length = 0;
+    const box = await render({ ...fullPayload(), patient: { ...PATIENT, ...patient } });
+    findBtnByText(box, 'Страховка').click();
+    await tick();
+    const find = (k) => walk(document.body).find((n) => n.attrs && n.attrs[k] !== undefined);
+    const payer = walk(document.body).find((n) => n.tagName === 'SELECT' && n.attrs['data-policy-select'] === undefined);
+    return { find, payer, save: async () => { rpcBodies.length = 0; findBtnByText(document.body, 'Сохранить').click(); await tick(); return rpcBodies.filter(([n]) => n === 'patient_card_save').map(([, b]) => b.values); } };
+  };
+  const pick = (sel, v) => { sel.value = v; sel.dispatchEvent({ type: 'change', currentTarget: sel, target: sel }); };
+
+  // Пустая карта: выбрали страховую, программу и номер.
+  let m = await open({});
+  pick(m.payer, '5');
+  const options = walk(m.find('data-policy-select')).filter((n) => n.tagName === 'OPTION').map((n) => textOf(n).trim());
+  assert.ok(options.includes('Базовая — 85%') && options.includes('Полная — 100%'), options.join(' | '));
+  assert.ok(!options.some((t) => /Старая/.test(t)), 'программа без процента предложена');
+  pick(m.find('data-policy-select'), '51');
+  assert.match(modalText(), /Скидка плательщику 15%/);
+  m.find('data-card-policy-no').value = ' AB-1 ';
+  assert.deepEqual(await m.save(), [{ payer_id: 5, payer_policy_id: 51, insurance_policy_number: 'AB-1' }]);
+
+  // Карта с программой: открывается с ней; другой плательщик — без неё; самооплата снимает обе.
+  const card = { payer_id: 5, payer_policy_id: 52, insurance_policy_number: 'AB-1' };
+  m = await open(card);
+  assert.equal(m.find('data-policy-select').value, '52');
+  pick(m.payer, '6');
+  assert.deepEqual(await m.save(), [{ payer_id: 6, payer_policy_id: null, insurance_policy_number: 'AB-1' }]);
+  m = await open(card);
+  pick(m.payer, '');
+  assert.deepEqual(await m.save(), [{ payer_id: null, payer_policy_id: null }]);
+  dbTables = {};
 });

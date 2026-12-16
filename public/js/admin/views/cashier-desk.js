@@ -32,6 +32,7 @@ import { localYmd, cardRemaining } from '../discount-rules.js';   // CARD_BALANC
 import { searchTokens } from '../patient-search.js';   // CARD_SALE_V1 — поиск покупателя карты
 import { canOfferLineFix, openLineFix, openRebill, openRefundSwap, invoiceSwappable, openLabTubeLine } from './cashier-line-fix.js?v=refbill4';   // REFUND_SWAP_V1 — «Заменить услугу» в окне «Платежи»; CASHIER_HEAD_V1 — «Исправить услуги» по праву кассы; CASHIER_PAID_SWAP_V1 — «Выставить заново»; REFERRAL_BILL_V1 — «Выставить счёт» (title, «Кому счёт» со дня визита, штамп) · REFBILL_REVIEW_V1 — плательщик карты перечитывается, отказ перечитывает строки
 import { discountNoteText } from '../discount-note.js';   // DISCOUNT_V2 (ревью S1 L-4) — причина скидки на языке экрана
+import { newPayerBillsState, loadPayerBillsChip, ensurePayerBills, payerBillsView, paintPayerBills, payerBillsAoa } from './payer-bills.js';   // PAYER_BILLS_V1 — «Страховые и компании»: счета плательщиков и отметка оплаты многих сразу
 import { printInvoiceAct } from './payer-act.js?v=act1';   // REFERRAL_BILL_V1 — акт по счёту плательщику, та же сборка, что у мастера визита
 import { canCloseOtherShifts, canSwapPaidLines } from '../permissions.js';
 import { canCashierDiscount, canChangePaidDiscount } from '../permissions.js';   // CASHIER_DISCOUNT_V1 — «Кассир может давать скидку»; DISCOUNT_CHANGE_PAID_V1 — и денежная роль   // REFUND_SWAP_V1 — canSwapPaidLines: право строк и денежная роль; CASHIER_HEAD_V1 — «Старший кассир: Изменение» (явное) закрывает чужую смену
@@ -256,6 +257,7 @@ const state = {
     cards: [],      // CARD_SALE_V1 — подарочные карты и сертификаты (проданные и выданные без оплаты)
     refunds: { from: null, to: null, rows: [], totals: null },   // CASHIER_PAID_SWAP_V1 — «Возвраты и отмены» за период
     unbilled: { rows: [], totals: null, found: null, pendingQ: null },   // REFERRAL_BILL_V1 — «Ждут счёта»: визиты со строками без счёта (filter 'unbilled'); REFBILL_REVIEW_V1 — found: ответ поиска сервера { q, rows, totals, error }
+    payerBills: newPayerBillsState(),   // PAYER_BILLS_V1 — «Страховые и компании» (filter 'payers')
     found: { result: null, pendingQ: null },   // REFUND_ANY_V1 — счета за все дни по строке поиска (cashier_invoice_search): result { q, rows, has_more, error }
 };
 
@@ -283,6 +285,7 @@ export async function renderCashier(container) {
     clear(container);
     state.filter = 'unpaid';
     state.search = '';
+    state.payerBills = newPayerBillsState();   // PAYER_BILLS_V1 — фильтры и отмеченное прошлого захода не остаются
     const root = h('div', { class: 'fade-in' });
     container.appendChild(root);
     await paint(root);
@@ -900,6 +903,8 @@ async function loadInvoices({ quiet = false, seq = null } = {}) {
     } catch (e) { if (!quiet) state.cards = []; }   // LIVE_REFRESH_V1 — тихо: прежние
     await loadRefunds({ quiet, current });   // CASHIER_PAID_SWAP_V1 — сбой не прячет счета, плашка покажет 0
     await loadUnbilled({ quiet, current });   // REFERRAL_BILL_V1 — то же правило: сбой не прячет счета
+    if (!current()) return false;
+    await loadPayerBillsChip(state.payerBills, { quiet, current });   // PAYER_BILLS_V1 — то же правило
     return current();
 }
 
@@ -979,7 +984,7 @@ function unbilledView() {
 // ответ отбрасывается — как у «Ждут счёта» (ensureUnbilledSearch).
 let _foundSeq = 0;
 const FOUND_MIN = 2;
-const FOUND_OFF = ['unbilled', 'deposits', 'cards', 'refunds'];
+const FOUND_OFF = ['unbilled', 'payers', 'deposits', 'cards', 'refunds'];   // payers — PAYER_BILLS_V1: свой поиск за все дни
 function foundWanted() {
     return state.search.trim().length >= FOUND_MIN && !FOUND_OFF.includes(state.filter);
 }
@@ -1085,6 +1090,9 @@ const CHIPS = [
     { key: 'unpaid',    label: 'НЕ ОПЛАЧЕН', icon: 'Warning',  color: 'var(--crit-600, #dc2626)' },
     // REFERRAL_BILL_V1 — услуги записаны, счёта нет: касса выставит его здесь же.
     { key: 'unbilled',  label: 'ЖДУТ СЧЁТА', icon: 'Clock',    color: '#b45309' },
+    // PAYER_BILLS_V1 — счета страховым и компаниям: пациент по ним не платит, деньги приходят
+    // перечислением. Плашка есть, только если в клинике есть хоть один такой счёт.
+    { key: 'payers',    label: 'СТРАХОВЫЕ И КОМПАНИИ', icon: 'Shield', color: '#b45309', shown: () => state.payerBills.any || state.filter === 'payers' },
     { key: 'debt',      label: 'ДОЛГ',       icon: 'Receipt',  color: '#b45309' },
     { key: 'partial',   label: 'ЧАСТИЧНО',   icon: 'Activity', color: '#b45309' },
     { key: 'paid',      label: 'ОПЛАЧЕН',    icon: 'Check',    color: 'var(--ok-600, #16a34a)' },
@@ -1108,7 +1116,7 @@ function paintChips(el, onChange) {
     // дорожка, выбранный статус — приподнятый белый сегмент. Цвет статуса —
     // точка у подписи; число окрашено только у ненулевых тревожных статусов.
     el.appendChild(h('div', { class: 'cash-seg', role: 'tablist' },
-        ...CHIPS.map((chip) => {
+        ...CHIPS.filter((chip) => !chip.shown || chip.shown()).map((chip) => {
             const pendingDeps = (state.deposits || []).filter((d) => d.status === 'pending');
             const liveCards = (state.cards || []).filter((x) => x.active && Number(x.remaining) > 0);
             const agg = chip.key === 'deposits'
@@ -1119,9 +1127,10 @@ function paintChips(el, onChange) {
                         ? { n: (state.refunds.totals && state.refunds.totals.n) || 0, sum: (state.refunds.totals && state.refunds.totals.refunded) || 0 }
                         : chip.key === 'unbilled'   // REFERRAL_BILL_V1 — все ждущие (список — первые 300); сумма — до скидок
                             ? { n: (state.unbilled.totals && state.unbilled.totals.n) || 0, sum: (state.unbilled.totals && state.unbilled.totals.sum) || 0 }
+                            : chip.key === 'payers' ? state.payerBills.open   // PAYER_BILLS_V1 — ждут оплаты
                             : (c[chip.key] || { n: 0, sum: 0 });
             const active = state.filter === chip.key;
-            const alert = agg.n > 0 && ['unpaid', 'unbilled', 'debt', 'partial', 'refunds'].includes(chip.key);
+            const alert = agg.n > 0 && ['unpaid', 'unbilled', 'payers', 'debt', 'partial', 'refunds'].includes(chip.key);
             return h('button', {
                 type: 'button', title: chip.label, role: 'tab',
                 class: 'cash-seg-btn' + (active ? ' is-on' : ''),
@@ -1567,7 +1576,7 @@ function payAfterBilling(root, r) {
         if (invoice && invoice.payer_id != null) {   // REFERRAL_BILL_V1 — счёт плательщику: акт, окна оплаты нет
             try {
                 await printInvoiceAct({
-                    supabase, printableSheet: viewOnlyPrint, invoice, items: extra.items || [], payer: extra.payer || null,   // PRINT_AUTO_V1
+                    supabase, printableSheet: viewOnlyPrint, invoice, items: extra.items || [], payer: extra.payer || null, policy: extra.policy || null,   // PRINT_AUTO_V1 · INSURANCE_POLICY_V1
                     patient: { full_name: r.patient_name, mrn: r.mrn },
                     visitDay: r.visit_date ? ymdLocal(new Date(r.visit_date)) : '', policyNo: r.card_policy_no || '',
                 });
@@ -1713,6 +1722,7 @@ function paintSearch(el, onChange, onResults, { quiet = false } = {}) {   // qui
     // (ensureUnbilledSearch); «из» — всех найденных (или всех ждущих окна).
     const results = typeof onResults === 'function' ? onResults : onChange;
     if (state.filter === 'unbilled') ensureUnbilledSearch(results);
+    else if (state.filter === 'payers') ensurePayerBills(state.payerBills, state.search, results);   // PAYER_BILLS_V1
     else ensureInvoiceSearch(results);   // REFUND_ANY_V1 — счета за все дни
     paintSearchCount(el);
 }
@@ -1723,9 +1733,9 @@ function paintSearchCount(el) {
     const ui = el && el.__cashierSearch;
     if (!ui) return;
     const unbilled = state.filter === 'unbilled';
-    const view = unbilled ? unbilledView() : null;
-    const shown = unbilled ? view.rows.length : filteredRows().length;
-    const total = unbilled ? view.total : (state.counts ? state.counts.all.n : state.rows.length);
+    const view = unbilled ? unbilledView() : state.filter === 'payers' ? payerBillsView(state.payerBills, state.search) : null;   // PAYER_BILLS_V1
+    const shown = view ? view.rows.length : filteredRows().length;
+    const total = view ? view.total : (state.counts ? state.counts.all.n : state.rows.length);
     clear(ui.count);
     ui.count.appendChild(h('span', null, 'Показано ', h('strong', null, String(shown)), ' из ', String(total)));
 }
@@ -1736,6 +1746,13 @@ function paintTable(el, root, onChange) {   // REFUND_ANY_V1 — onChange: «П�
     if (state.filter === 'cards') { paintCards(el, root); return; }
     if (state.filter === 'refunds') { paintRefunds(el, root); return; }   // CASHIER_PAID_SWAP_V1
     if (state.filter === 'unbilled') { paintUnbilled(el, root); return; }   // REFERRAL_BILL_V1
+    if (state.filter === 'payers') {   // PAYER_BILLS_V1
+        paintPayerBills(el, {
+            pb: state.payerBills, search: state.search, money: fmtPrice, modal, idem: idemKeeper,
+            openVisit: (id) => openVisitWindow(id, () => paint(root)), reload: () => paint(root), repaint: onChange,
+        });
+        return;
+    }
     const rows = filteredRows();
     if (!rows.length) {
         el.appendChild(h('div', { class: 'empty' }, 'Нет счетов по выбранному фильтру.'));
@@ -3226,17 +3243,18 @@ function invoicesExportAoa(rows) {
 }
 
 async function exportInvoicesXlsx() {
-    const rows = filteredRows();
+    const payers = state.filter === 'payers';   // PAYER_BILLS_V1 — «Excel» выгружает то, что на экране: реестр для сверки с плательщиком
+    const rows = payers ? payerBillsView(state.payerBills, state.search).rows : filteredRows();
     if (!rows.length) { toast('Нет счетов для выгрузки.', 'fail'); return; }
     try {
         const XLSX = await import('../../vendor/xlsx-0.20.3.mjs');
-        const aoa = invoicesExportAoa(rows);
+        const aoa = payers ? payerBillsAoa(rows) : invoicesExportAoa(rows);
         const columns = aoa[0];
         const ws = XLSX.utils.aoa_to_sheet(aoa);
         ws['!cols'] = columns.map(c => ({ wch: c.length > 8 ? 20 : 13 }));
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, tr('Счета'));
-        XLSX.writeFile(wb, `cashier_${ymdLocal(new Date())}.xlsx`);
+        XLSX.writeFile(wb, `${payers ? 'payers' : 'cashier'}_${ymdLocal(new Date())}.xlsx`);
         toast('Файл скачан', 'ok');
     } catch (e) {
         console.error('[cashier] xlsx:', e);

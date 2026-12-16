@@ -423,7 +423,7 @@ export const GROUPS = [   // ROLE_REPORTS_SETTINGS_V1 — экспорт рад�
         key: 'payers', title: 'Управление плательщиками', icon: 'Coins', color: { bg: '#e9ebfb', fg: '#4b52b0' },
         items: [
             { label: 'Компании-плательщики',       desc: 'Кто платит за пациента: страховые и компании', icon: 'Coins', live: true, action: () => openSection('payers'), section: 'payers' },
-            { label: 'Страховые полисы',           desc: 'Что и на сколько процентов покрывает каждый плательщик',    icon: 'Doc',   live: true, action: () => openSection('payer_policies'), section: 'payer_policies' },
+            { label: 'Страховые полисы',           desc: 'Программы страховых и компаний: покрытие и скидка плательщику',    icon: 'Doc',   live: true, action: () => openSection('payer_policies'), section: 'payer_policies' },
             { label: 'Провайдеры онлайн-платежей', desc: 'Payme, Click, Uzum: какую комиссию платит клиника', icon: 'Coins', live: true, action: () => openSection('payment_providers'), section: 'payment_providers' },
             { label: 'Кэшбэк',                     desc: 'Сколько возвращать пациенту и за что',         icon: 'Coins', live: true, action: () => openSection('cashback_rules'), section: 'cashback_rules' },
         ],
@@ -930,12 +930,22 @@ export const LOOKUP_CONFIG = {   // DISCOUNT_V2 — экспорт ради те
     },
     payer_policies: {
         table: 'payer_policies', title: 'Страховые полисы', icon: 'Doc', embed: 'payers(name)',
+        // INSURANCE_POLICY_V1 (решение владельца 2026-12-16) — покрытие стало действовать: остаток до 100 %
+        // — скидка плательщику, и программу выбирают в визите. Экран говорит об этом там, где процент вводят.
+        intro: 'Покрытие 85% значит: счёт плательщику выставляется со скидкой 15% — только за услуги, которые платит он. Пациент эту разницу не доплачивает. Программу выбирают в визите, на шаге «Кто платит».',
         columns: [{ key: 'name', label: 'Полис' }, { key: 'payers', label: 'Плательщик', embed: true }, { key: 'coverage_percent', label: 'Покрытие, %' }],
         fields: [
             { key: 'name', label: 'Название полиса (например, Gold 2026)', type: 'text', required: true },
-            { key: 'payer_id', label: 'Компания-плательщик', type: 'fk', fkTable: 'payers', fkLabel: 'name' },
+            { key: 'payer_id', label: 'Компания-плательщик', type: 'fk', fkTable: 'payers', fkLabel: 'name', required: true },
             { key: 'coverage_percent', label: 'Покрытие, % (платит страховая)', type: 'number' },
         ],
+        // Программу без процента в визите не предложат — такая запись молча не работала бы. Прежнюю
+        // запись с нулём можно выключить (снять «Активен»), не придумывая ей процент.
+        beforeSave: (p) => {
+            if (p.active === 0) return undefined;
+            const n = Number(p.coverage_percent);
+            return n > 0 && n <= 100 ? undefined : tr('Укажите покрытие: больше 0 и не больше 100%. Без процента программу нельзя выбрать в визите.');
+        },
     },
     payment_providers: {
         table: 'payment_providers', title: 'Провайдеры онлайн-платежей', icon: 'Coins',
@@ -1414,7 +1424,7 @@ export function serviceRatesControl(initialRaw, hint) {
         if (Array.isArray(given)) services = given;
         else {
             try {
-                const { data, error } = await supabase.from('services').select('id,name,type').eq('active', 1).order('name').limit(2000);
+                const { data, error } = await supabase.from('services').select('id,name,type').eq('active', 1).order('name');
                 services = error ? [] : (data || []);
             } catch { services = []; }
         }
@@ -2012,13 +2022,13 @@ async function renderEditor(container, key) {
                 if (f.type === 'discount_rates') { payload[f.key] = controls[f.key].value; continue; }   // DISCOUNT_RATES_V1
                 if (f.type === 'fk') {
                     const raw = controls[f.key].value;
-                    if (f.required && !raw) { toast(`Choose ${f.label.toLowerCase()}.`, 'fail'); return; }
+                    if (f.required && !raw) { toast(trf('Выберите: {field}', { field: tr(f.label) }), 'fail'); return; }
                     payload[f.key] = raw ? Number(raw) : null;
                     continue;
                 }
                 const raw = controls[f.key].value;
                 const v = typeof raw === 'string' ? raw.trim() : raw;
-                if (f.required && !v) { toast(`Enter ${f.label.toLowerCase()}.`, 'fail'); return; }
+                if (f.required && !v) { toast(trf('Укажите: {field}', { field: tr(f.label) }), 'fail'); return; }
                 // REFERRAL_SOURCE_FORM_V2 — обязательно при условии (номер карты при выплате на карту).
                 if (typeof f.requiredWhen === 'function' && !v && f.requiredWhen(formValues())) { toast(trf('Укажите: {field}', { field: tr(f.label) }), 'fail'); return; }
                 if (v) payload[f.key] = v;   // skip empties — omitted, never sent as ''
@@ -2035,7 +2045,7 @@ async function renderEditor(container, key) {
 
             saveBtn.disabled = true;
             const prevLabel = saveBtn.textContent;
-            saveBtn.textContent = isEdit ? 'Saving…' : 'Adding…';
+            saveBtn.textContent = isEdit ? tr('Сохраняем…') : tr('Добавляем…');
             try {
                 const { data: saved, error } = isEdit
                     ? await supabase.from(cfg.table).update(payload).eq('id', row.id).select().single()

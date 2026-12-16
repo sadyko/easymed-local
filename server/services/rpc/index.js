@@ -36,6 +36,7 @@ import { navVisibilityGet, navVisibilitySave } from './nav-visibility.js';   // 
 import { openCashShift, closeCashShift, cashShiftSummary, cashMove, shiftReport, cashierInvoices, voidInvoice, deleteInvoice, cashierRefunds } from './cashier.js';   // cashierRefunds: CASHIER_PAID_SWAP_V1
 import { cashierUnbilled } from './cashier.js';   // REFERRAL_BILL_V1 — «Ждут счёта» кассы
 import { cashierLineTiers } from './cashier.js';   // VISIT_TIER_SHOWN_CASHIER_V1 — ярус цены у строк кассы
+import { payerBills, payerBillsPay, payerBillsUnpay } from './payer-bills.js';   // PAYER_BILLS_V1 — счета страховых и компаний
 import { cashierInvoiceSearch } from './cashier.js';   // REFUND_ANY_V1 — поиск счёта за любой день
 import { admitPatient, dischargePatient, setBedStatus, requestAdmission, transferAdmission, setAdmissionDiscount, cancelAdmissionRequest, admissionOrderCreate, admissionOrderCancel, admissionAdmit, admissionReferralDefault,
   admissionDischargeRequest, admissionDischargeCancelRequest, admissionDischargeFinalize, admissionDischargeQueue,
@@ -233,6 +234,11 @@ export const RPC = {
   cashier_line_rebill_quote:   (db, args, user) => rebillPaidLineQuote(db, args, user),
   cashier_refunds:             (db, args, user) => cashierRefunds(db, args, user),
   cashier_unbilled:            (db, args, user) => cashierUnbilled(db, args, user),   // REFERRAL_BILL_V1 — «Ждут счёта» кассы; только чтение
+  // PAYER_BILLS_V1 — счета страховых и компаний: список (только чтение), отметка оплаты многих
+  // одним перечислением и её снятие. Мимо смены кассира.
+  payer_bills:                 (db, args, user) => payerBills(db, args, user),
+  payer_bills_pay:             (db, args, user) => payerBillsPay(db, args, user),
+  payer_bills_unpay:           (db, args, user) => payerBillsUnpay(db, args, user),
   cashier_line_tiers:          (db, args, user) => cashierLineTiers(db, args, user),   // VISIT_TIER_SHOWN_CASHIER_V1 — «второй / повторный визит» у строк кассы; только чтение
   cashier_invoice_search:      (db, args, user) => cashierInvoiceSearch(db, args, user),   // REFUND_ANY_V1 — поиск счёта за любой день; только чтение
   refund_payment:           (db, args, user) => refundPayment(db, args, user),   // CASHIER_REFUND_V1 — возврат оплаты (отрицательный платёж)

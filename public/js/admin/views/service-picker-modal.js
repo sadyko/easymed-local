@@ -82,6 +82,10 @@ import { loadPatientBookings, bookedJoinFor, joinMinutes, joinExtensionNote } fr
 import { groupOf, discountChoiceOptions, choiceArgs, choiceFloorPct, choiceReason, fallbackChoiceKey } from '../discount-choice.js';   // DISCOUNT_V2 — одна скидка на выбор; fallbackChoiceKey — ревью S1 L-3
 import { ratedOutcome } from '../discount-rates.js';   // DISCOUNT_RATES_V1 — скидка по ставкам услуг, как посчитает счёт
 import { isAppended, invoiceAppendNote } from '../invoice-append.js';   // INVOICE_APPEND_V1 — «Добавлено в счёт № …»
+import { policyLineOff, policyOff, policiesOfPayer, policyMissing, defaultPolicyId, payerCardPatch } from '../../shared/payer-policy-rule.js';   // INSURANCE_POLICY_V1 — скидка по программе: одно правило с сервером
+import { payerPolicyField, policyLabel } from './payer-policy-field.js';   // INSURANCE_POLICY_V1
+import { printInvoiceAct } from './payer-act.js?v=act1';   // INSURANCE_POLICY_V1 — акт плательщика одной сборкой с мастером и кассой
+import { canSavePatientPayer } from '../permissions.js';   // INSURANCE_POLICY_V1
 import { printInvoiceSheetById } from './receipt-print.js?v=rp1';   // INVOICE_APPEND_V1 — дописанный счёт печатается целиком, из строк сервера
 
 // PROC_PERFORMER_V1 — роли, которым можно поручить процедуру. Врач сюда
@@ -288,7 +292,7 @@ export function openServicePickerModal({
     // generates an invoice at confirm; insurance/corporate/state just save the visit.
     const wiz = {
         step: 1,
-        payment: { mode: 'patient', discountPct: null, coverage: 'insurance', payerId: null, policyId: null, policyNumber: '', useBal: true },   // WIZ_POLICY_MANUAL_V1
+        payment: { mode: 'patient', discountPct: null, coverage: 'insurance', payerId: null, programId: '', policyNumber: '', useBal: true },   // programId: INSURANCE_POLICY_V1 — '' не выбрана · 'none' · id
         payers: null, policies: null, depositBalance: null, categoryPct: null, _prefilled: false,
         useBalance: false,   // DEPOSIT_WALLET_V1 — «Оплатить с баланса» (касса/админ)
         applied: [],   // CATALOG_WIZARD_V3 — applied promo/gift/cert rows
@@ -1732,7 +1736,7 @@ export function openServicePickerModal({
         refs.attachedPatient = p;
         closeAttach();
         renderCalcBar();
-        if (catListEl) { wiz.depositBalance = null; wiz.categoryPct = null; wiz._prefilled = false; wiz.applied = []; wiz.payment.discountPct = null; wiz.payment.discountChoice = null; wiz.payment.payerId = null; wiz.payment.policyId = null; wiz.payment.policyNumber = ''; paintCatalog(); }   // CATALOG_WIZARD_V4
+        if (catListEl) { wiz.depositBalance = null; wiz.categoryPct = null; wiz._prefilled = false; wiz.applied = []; wiz.payment.discountPct = null; wiz.payment.discountChoice = null; wiz.payment.payerId = null; wiz.payment.programId = ''; wiz.payment.policyNumber = ''; paintCatalog(); }   // CATALOG_WIZARD_V4
         refreshTierQuotes();   // VISIT_TIER_PRICING_V1 — the patient decides the tier
         const nm = (p.lastName || p.fullName || '').toString().trim();
         toast(nm ? trf('Пациент привязан: {name}', { name: nm }) : tr('Пациент привязан'));
@@ -2506,7 +2510,7 @@ export function openServicePickerModal({
                     h('div', { style: { fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, nm),
                     h('div', { class: 'muted', style: { fontSize: '12.5px' } }, [p.mrn, p.phone].filter(Boolean).join(' · ') || '—')),
                 patient ? null : h('button', { class: 'x', type: 'button', title: 'Отвязать пациента',
-                    onclick: () => { refs.attachedPatient = null; forgetCrmPrefill(); forgetTierQuotes(); wiz.depositBalance = null; wiz.categoryPct = null; wiz._prefilled = false; wiz.applied = []; wiz.payment.discountPct = null; wiz.payment.discountChoice = null; wiz.payment.payerId = null; wiz.payment.policyId = null; wiz.payment.policyNumber = ''; paintCatalog(); } }, '×')));   // VISIT_TIER_QUOTE_SETTLE_V1
+                    onclick: () => { refs.attachedPatient = null; forgetCrmPrefill(); forgetTierQuotes(); wiz.depositBalance = null; wiz.categoryPct = null; wiz._prefilled = false; wiz.applied = []; wiz.payment.discountPct = null; wiz.payment.discountChoice = null; wiz.payment.payerId = null; wiz.payment.programId = ''; wiz.payment.policyNumber = ''; paintCatalog(); } }, '×')));   // VISIT_TIER_QUOTE_SETTLE_V1
         }
         // CRM_SMETA_BADGE_V1 — владелец: «its there in the smeta but its not prominent». Под пациентом
         // (окно без карточки пациента — под заголовком) — «Записан из заявки на 10.11», пока в смете
@@ -2622,7 +2626,8 @@ export function openServicePickerModal({
                 : !cartComplete() ? 'у некоторых услуг не выбран врач или время'
                 : attachMode ? trf('всё готово — услуг: {n}', { n: state.added.length })
                 : !refs.attachedPatient ? 'привяжите пациента'
-                : !wizStep2Valid() ? 'выберите плательщика'
+                : !wiz.payment.payerId && wiz.payment.mode !== 'patient' ? 'выберите плательщика'
+                : !wizStep2Valid() ? 'выберите программу плательщика'   // INSURANCE_POLICY_V1
                 : trf('всё готово — услуг: {n}', { n: state.added.length });
         };
         wiz._railRefresh = refreshRail;
@@ -2706,8 +2711,9 @@ export function openServicePickerModal({
         function fill() {
             box.appendChild(h('div', { style: { fontWeight: 700, fontSize: '12.5px', marginBottom: '6px' } }, 'Кто платит'));
             // WIZ_PAY_RAIL_V3 — сначала ТИП покрытия, затем отдельным полем КОМПАНИЯ
-            // из Настроек (Payer management); номер полиса вводится ВРУЧНУЮ и
-            // сохраняется в payer_policies при создании визита (WIZ_POLICY_MANUAL_V1).
+            // из Настроек (Payer management); номер полиса вводится ВРУЧНУЮ.
+            // INSURANCE_POLICY_V1 — номер ложится в карту пациента (insurance_policy_number), а не
+            // строкой справочника программ: там копились «программы» с нулевым процентом.
             const modeSel = h('select', { class: 'tp-input', style: { width: '100%' } },
                 h('option', { value: 'patient' }, 'Пациент (самооплата)'),
                 h('option', { value: 'insurance' }, 'ДМС / Страховка'),
@@ -2716,26 +2722,34 @@ export function openServicePickerModal({
             modeSel.value = pm.mode === 'patient' ? 'patient' : pm.coverage;
             modeSel.addEventListener('change', () => {
                 const v = modeSel.value;
-                if (v === 'patient') { pm.mode = 'patient'; pm.payerId = null; pm.policyId = null; pm.policyNumber = ''; }
-                else { pm.mode = 'insurance'; pm.coverage = v; pm.payerId = null; pm.policyId = null; }
+                if (v === 'patient') { pm.mode = 'patient'; pm.payerId = null; pm.programId = ''; pm.policyNumber = ''; }
+                else { pm.mode = 'insurance'; pm.coverage = v; pm.payerId = null; pm.programId = ''; }
                 clear(box); fill(); refresh(); paintWizChips(); paintWizFooter();
             });
             box.appendChild(modeSel);
             if (pm.mode !== 'patient') {
-                const COV_TYPE = { insurance: 'insurance', corporate: 'corporate', state: 'government' };
                 const payerSel = h('select', { class: 'tp-input', style: { width: '100%', marginTop: '6px' } });
                 payerSel.appendChild(h('option', { value: '' }, wiz.payers === null ? 'Загрузка…' : '— выберите компанию —'));
-                const want = COV_TYPE[pm.coverage];
-                for (const x of (wiz.payers || []).filter(x => !want || (x.type || '') === want))
+                // INSURANCE_POLICY_V1 — компании отбирались по колонке `type`, которой офлайн нет
+                // (есть kind), и список всегда был пуст; id сравнивался с текстом поля.
+                for (const x of (wiz.payers || []).filter(x => payerCoverage(x) === pm.coverage))
                     payerSel.appendChild(h('option', { value: x.id, selected: pm.payerId === x.id ? true : null }, x.name || '—'));
-                payerSel.addEventListener('change', () => { pm.payerId = payerSel.value || null; pm.policyId = null; refresh(); });
-                const polIn = h('input', { class: 'tp-input', placeholder: 'Номер полиса / договора', value: pm.policyNumber || '',
+                payerSel.value = pm.payerId ? String(pm.payerId) : '';
+                payerSel.addEventListener('change', () => {
+                    pm.payerId = Number(payerSel.value) || null;
+                    pm.programId = defaultPolicyId(wiz.policies, pm.payerId, cardPayer().policyId);
+                    clear(box); fill(); refresh(); paintWizFooter();
+                });
+                const polIn = h('input', { class: 'tp-input', 'data-policy-no': '', placeholder: 'Номер полиса / договора', value: pm.policyNumber || '',
                     style: { width: '100%', marginTop: '6px' },
                     oninput: (e) => { pm.policyNumber = e.target.value; } });
                 box.appendChild(payerSel);
+                const program = pm.payerId ? payerPolicyField({ policies: wiz.policies, payerId: pm.payerId, value: pm.programId, error: wiz.policiesError,
+                    onChange: (v) => { pm.programId = v; clear(box); fill(); refresh(); paintWizFooter(); } }) : null;   // INSURANCE_POLICY_V1
+                if (program) { program.style.marginTop = '6px'; box.appendChild(program); }
                 box.appendChild(polIn);
                 box.appendChild(h('div', { class: 'muted', style: { fontSize: '12.5px', marginTop: '4px' } },
-                    'Визит сохраняется без счёта — расчёт с плательщиком отдельно (акт).'));
+                    'Счёт за покрытые услуги уйдёт плательщику, расчёт — по акту.'));
             } else {
                 const discIn = h('input', { class: 'tp-input', type: 'number', min: '0', max: '100', step: '1',
                     value: String(wizDiscountPct()), style: { width: '72px' },
@@ -2899,7 +2913,32 @@ export function openServicePickerModal({
 
     function wizStep2Valid() {
         if (wiz.payment.mode === 'patient') return true;
-        return !!wiz.payment.payerId;
+        // INSURANCE_POLICY_V1 — программ несколько и ни одна не выбрана: от ответа зависит сумма счёта.
+        return !!wiz.payment.payerId
+            && !policyMissing({ policies: wiz.policies || [], payerId: wiz.payment.payerId, value: wiz.payment.programId, error: wiz.policiesError });
+    }
+    // INSURANCE_POLICY_V1 — вид плательщика (payers.kind) словами поля «Кто платит».
+    function payerCoverage(x) {
+        const k = String((x && x.kind) || '').toLowerCase();
+        return k === 'corporate' || k === 'b2b' ? 'corporate' : k === 'government' || k === 'state' ? 'state' : 'insurance';
+    }
+    /** Плательщик и программа в карте привязанного пациента. */
+    function cardPayer() {
+        const raw = (refs.attachedPatient && refs.attachedPatient._raw) || {};
+        return { payerId: raw.payer_id ?? null, policyId: raw.payer_policy_id ?? null };
+    }
+    function chosenProgram() {
+        const pm = wiz.payment;
+        return pm.mode === 'patient' ? null : policiesOfPayer(wiz.policies, pm.payerId).find((p) => String(p.id) === String(pm.programId)) || null;
+    }
+    /** Сколько выставят плательщику за строку: цена − скидка пакета − скидка программы (как счёт). */
+    function payerLineDue(a) {
+        const gross = itemPrice(a);
+        const own = a.package && a.package.price != null && a.package.full != null && !(a.service && a.service.__consult)
+            && packageValidOn(a.package, localDayOf(cartVisitDateIso()))
+            ? Math.max(0, Number(a.package.full) - Number(a.package.price)) : 0;
+        const p = chosenProgram();
+        return Math.round((gross - own - (p ? policyLineOff(policyOff(p.coverage_percent), gross, own) : 0)) * 100) / 100;
     }
 
     function wizDiscountPct() {
@@ -3056,6 +3095,7 @@ export function openServicePickerModal({
             ]);
             wiz.payers = payers || [];
             wiz.policies = policies || [];
+            wiz.policiesError = policies === null ? tr('нет ответа') : null;   // INSURANCE_POLICY_V1 — это не «программ нет»
         }
         if (wiz.depositBalance === null && refs.attachedPatient) {
             wiz.depositBalance = await loadWizDeposit(refs.attachedPatient.id);
@@ -3081,13 +3121,10 @@ export function openServicePickerModal({
             if (wiz.payment.discountPct === null) wiz.payment.discountPct = Number(raw.personal_discount || 0);
             if (raw.payer_id && wiz.payers.some(x => x.id === raw.payer_id)) {
                 wiz.payment.payerId = raw.payer_id;
-                const pt = (wiz.payers.find(x => x.id === raw.payer_id) || {}).type;
-                wiz.payment.coverage = pt === 'government' ? 'state' : (pt === 'corporate' ? 'corporate' : 'insurance');
-                if (raw.payer_policy_id && wiz.policies.some(x => x.id === raw.payer_policy_id && x.payer_id === raw.payer_id)) {
-                    wiz.payment.policyId = raw.payer_policy_id;
-                    const _pp = wiz.policies.find(x => x.id === raw.payer_policy_id);   // WIZ_POLICY_MANUAL_V1 — префилл номера
-                    if (_pp && !wiz.payment.policyNumber) wiz.payment.policyNumber = _pp.policy_code || _pp.name || '';
-                }
+                // INSURANCE_POLICY_V1 — вид — из kind; программа и номер полиса — из карты.
+                wiz.payment.coverage = payerCoverage(wiz.payers.find(x => x.id === raw.payer_id));
+                wiz.payment.programId = defaultPolicyId(wiz.policies, raw.payer_id, raw.payer_policy_id);
+                if (!wiz.payment.policyNumber) wiz.payment.policyNumber = raw.insurance_policy_number || '';
             }
         }
     }
@@ -3194,7 +3231,7 @@ export function openServicePickerModal({
     function covHasPatient() { ensureCoverage(); return state.added.some((a, i) => covOf(i) === 'patient'); }
     function covSums() {
         let payer = 0, patient = 0;
-        state.added.forEach((a, i) => { const pr = itemPrice(a); if (covOf(i) === 'patient') patient += pr; else payer += pr; });
+        state.added.forEach((a, i) => { const pr = itemPrice(a); if (covOf(i) === 'patient') patient += pr; else payer += payerLineDue(a); });   // INSURANCE_POLICY_V1 — плательщику — со скидкой программы
         return { payer, patient };
     }
 
@@ -3208,7 +3245,7 @@ export function openServicePickerModal({
         const s = covSums();
         root.appendChild(h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '10px' } },
             wizPatientChip(),
-            h('div', { class: 'muted', style: { fontSize: '12.5px' } },
+            h('div', { class: 'muted', 'data-cov-sums': '', style: { fontSize: '12.5px' } },
                 payerName + ': ', h('b', null, formatMoney(s.payer)), ' · Пациент (в кассу): ',
                 h('b', { style: { color: 'var(--primary-700, #2a4a65)' } }, formatMoney(s.patient)))));
         if (selfPay) root.appendChild(h('div', { class: 'muted', style: { fontSize: '12.5px', marginBottom: '10px' } },
@@ -3228,7 +3265,7 @@ export function openServicePickerModal({
             };
             const seg = h('div', { style: { display: 'inline-flex', flex: '0 0 auto', maxWidth: '60%', border: '1px solid var(--ink-200, #d3d9de)', borderRadius: '8px', overflow: 'hidden' } },
                 mk('payer', payerName), mk('patient', 'Пациент'));
-            list.appendChild(h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center', gap: '12px', padding: '10px 12px', border: '1px solid var(--ink-100, #e7ebee)', borderRadius: '10px' } },
+            list.appendChild(h('div', { class: 'row', 'data-cov-row': '', style: { justifyContent: 'space-between', alignItems: 'center', gap: '12px', padding: '10px 12px', border: '1px solid var(--ink-100, #e7ebee)', borderRadius: '10px' } },
                 h('div', null,
                     h('div', { style: { fontWeight: 500 } }, a.service?.name || '—'),
                     h('div', { class: 'muted', style: { fontSize: '12.5px' } }, formatMoney(price))),
@@ -3246,7 +3283,6 @@ export function openServicePickerModal({
         const selfPay = pm.mode === 'patient';
         const t = wizTotals();
         const payer = (wiz.payers || []).find(x => x.id === pm.payerId);
-        const pol = (wiz.policies || []).find(x => x.id === pm.policyId);
         const covRu = { insurance: 'ДМС / Страховка', corporate: 'Корпоративный (B2B)', state: 'ОМС / госпрограмма' };
 
         const payerIdx = [], patIdx = [];
@@ -3302,8 +3338,11 @@ export function openServicePickerModal({
         const sectionTitle = (txt) => h('div', { style: { fontWeight: 700, fontSize: '12.5px', margin: '6px 0', color: 'var(--ink-700, #1f2d34)' } }, txt);
 
         if (payerIdx.length) {
-            const sum = payerIdx.reduce((acc, i) => acc + Number(state.added[i].service?.price || 0), 0);
-            root.appendChild(sectionTitle(trf('Плательщик (акт): {who} — {sum}', { who: (payer ? payer.name : '—') + ((pol && (pol.name || pol.policy_code)) || (pm.policyNumber || '').trim() ? ' · ' + ((pol && (pol.name || pol.policy_code)) || pm.policyNumber.trim()) : ''), sum: formatMoney(sum) })));   // WIZ_POLICY_MANUAL_V1
+            // INSURANCE_POLICY_V1 — сумма — та, что выставит счёт: цена строки сметы (ярус, своя цена врача) и скидка программы.
+            const sum = payerIdx.reduce((acc, i) => acc + payerLineDue(state.added[i]), 0);
+            const prog = chosenProgram();
+            const who = [payer ? payer.name : '—', prog ? policyLabel(prog) : '', (pm.policyNumber || '').trim()].filter(Boolean).join(' · ');
+            root.appendChild(sectionTitle(trf('Плательщик (акт): {who} — {sum}', { who, sum: formatMoney(sum) })));
             root.appendChild(tableFor(payerIdx, false));
         }
         if (patIdx.length) {
@@ -3314,7 +3353,7 @@ export function openServicePickerModal({
         const lines = [];
         if (scheduledISO) lines.push(trf('Время записи: {when}', { when: new Date(scheduledISO).toLocaleString('ru-RU') }));
         lines.push(trf('Направление: {ref}', { ref: refUniform ? refLabels[0] : tr('указано по каждой услуге (см. список выше).') }));   // SVC_REFERRAL_CONFIRM_V1
-        if (payerIdx.length) lines.push('Покрытые услуги: счёт не выставляется, печатается акт оказанных услуг.');
+        if (payerIdx.length) lines.push('Покрытые услуги: счёт — плательщику, печатается акт оказанных услуг.');
         if (patIdx.length) {
             if (selfPay) {
                 if (t.promoOff > 0) lines.push(trf('Промокод: −{sum}.', { sum: formatMoney(t.promoOff) }));
@@ -3322,7 +3361,7 @@ export function openServicePickerModal({
                 if (t.bal > 0) lines.push(trf('Списание баланса: −{sum} (кешбэк и возвраты).', { sum: formatMoney(t.bal) }));
                 lines.push(trf('Счёт на {sum} — к оплате в кассе {due}.', { sum: formatMoney(t.payable), due: formatMoney(t.due) }));
             } else {
-                const patBase = patIdx.reduce((acc, i) => acc + Number(state.added[i].service?.price || 0), 0);
+                const patBase = patIdx.reduce((acc, i) => acc + itemPrice(state.added[i]), 0);   // INSURANCE_POLICY_V1 — цена строки сметы, не каталога
                 lines.push(trf('Счёт пациенту на {sum} — к оплате в кассе.', { sum: formatMoney(patBase) }));
             }
         }
@@ -3350,21 +3389,12 @@ export function openServicePickerModal({
     async function wizSave(btn) {
         const p = refs.attachedPatient;
         if (!p || state.added.length === 0) { toast('Добавьте услуги и привяжите пациента.', 'fail'); return; }
-        if (!wizStep2Valid()) { toast('Выберите плательщика.', 'fail'); wizGoto(1); return; }   // WIZ_4STEPS_V1 — payer выбирается в смете (шаг 1)
+        if (!wizStep2Valid()) { toast(wiz.payment.payerId ? 'Выберите программу плательщика — от неё зависит сумма счёта.' : 'Выберите плательщика.', 'fail'); wizGoto(1); return; }   // WIZ_4STEPS_V1 — payer выбирается в смете (шаг 1)
         if (btn) btn.disabled = true;
         await settleTierQuotes();   // VISIT_TIER_QUOTE_SETTLE_V1 — ярус и цена строк (и счёт по ним) — по котировке дня визита
         const pm = wiz.payment;
         const isPatient = pm.mode === 'patient';
         try {
-            // WIZ_POLICY_MANUAL_V1 — полис вводится вручную при регистрации: найти
-            // или создать строку payer_policies с этим номером (policy_code) у
-            // выбранного плательщика и использовать её id как payer_policy_id.
-            if (!isPatient && pm.payerId && (pm.policyNumber || '').trim()) {
-                // LIVE_AUDIT_FIX_V1 — resolvePolicyId (ниже, экспортирована ради теста).
-                const pol = await resolvePolicyId({ payerId: pm.payerId, number: pm.policyNumber });
-                if (pol.id) pm.policyId = pol.id;
-                else if (pol.error) toast(trf('Полис не сохранён: {msg}', { msg: pol.error.message || pol.error }), 'fail');
-            }
             // CATALOG_WIZARD_V2 — the visits row anchors on the EARLIEST item that has
             // a doctor+slot (a no-doctor lab item first in the cart must not produce a
             // doctorless 09:00 visit). lockedDoctor bookings occupy the slot for the sum
@@ -3738,10 +3768,10 @@ export function openServicePickerModal({
                 }
             }
             if (payerRows.length) {
-                // ACT_PRINT_V1 — covered services: НЕ выставляем счёт. Освобождаем услуги
-                // в очередь (пациент идёт к врачу сразу) и печатаем акт оказанных услуг —
-                // его подписывают после приёма и используют для сверки с плательщиком.
+                // ACT_PRINT_V1 — покрытые услуги: счёт — плательщику, пациент идёт к врачу сразу, и
+                // печатается акт оказанных услуг — его подписывают после приёма и сверяют с плательщиком.
                 const ids = payerRows.map(r => r.vs && r.vs.id).filter(Boolean);
+                let pay = null;
                 if (ids.length) {
                     // V3120_FINAL (G1) — в очередь их ставит СЕРВЕР, выставляя счёт
                     // плательщику (create_invoice_for_visit с payer_id). Прежняя запись
@@ -3751,45 +3781,30 @@ export function openServicePickerModal({
                     // счёт контрагента (payer_id) и больше не могут попасть в счёт
                     // пациента. Флага payer_covered в офлайн-базе нет — его запись
                     // молча выбрасывалась.
-                    const pay = await invoicePayerLines({ visitId: visit.id, ids, payerId: pm.payerId });
+                    pay = await invoicePayerLines({ visitId: visit.id, ids, payerId: pm.payerId, policyId: chosenProgram() ? chosenProgram().id : null });
                     if (pay.error) {
                         toast(trf('Счёт плательщику не выставлен: {msg}', { msg: pay.error.message || pay.error }), 'fail');
+                    } else if (canSavePatientPayer()) {
+                        // INSURANCE_POLICY_V1 — плательщик, программа и номер полиса — в карту, как у мастера визита.
+                        const { error: cErr } = await supabase.from('patients').update(payerCardPatch({ payerId: pm.payerId, policyId: pm.programId,
+                            policyNo: pm.policyNumber, cardPayerId: cardPayer().payerId, cardPolicyId: cardPayer().policyId })).eq('id', p.id).select().single();
+                        if (cErr) toast(trf('Плательщик в карте пациента не сохранён: {msg}', { msg: cErr.message || cErr }), 'fail');
                     }
                 }
-                try {
-                    const payer = (wiz.payers || []).find(x => x.id === pm.payerId);
-                    const pol   = (wiz.policies || []).find(x => x.id === pm.policyId);
-                    const covRu = { insurance: 'ДМС / Страховка', corporate: 'Корпоративный (B2B)', state: 'ОМС / госпрограмма' };
+                // INSURANCE_POLICY_V1 — акт — по выставленному счёту (номер, строки и скидка — серверные),
+                // той же сборкой, что мастер визита и касса. Счёт не выставлен — печатать нечего.
+                if (pay && pay.data && pay.data.invoice) try {
+                    const payer = (wiz.payers || []).find(x => x.id === pm.payerId) || null;
+                    const prog = chosenProgram();
                     const fullName = [p.last_name, p.first_name, p.middle_name].filter(Boolean).join(' ').trim()
-                        || p.full_name || p.name || '—';
-                    const dobRaw = p.date_of_birth || p.birth_date || (p._raw && p._raw.date_of_birth) || '';
-                    const actItems = payerRows.map((r, i) => ({
-                        name: r.a.service?.name || 'Услуга', qty: 1, price: Number(r.unitPrice || 0), _alt: i % 2 === 1,
-                    }));
-                    const actTotal = actItems.reduce((sx, it) => sx + it.price, 0);
-                    const actNo = visit.visit_number || String(visit.id);   // RPC_PORT_V1 — id офлайн целый: .slice() ронял печать акта
-                    /* i18n-exempt-end */
-                    /* i18n-exempt-start: печатный акт оказанных услуг — печатный документ */
-                    // PRINT_AUTO_V1 — акт открывается сам после сохранения: только показ.
-                    printableSheet({ type: 'act', idLine: actNo, autoPrint: false, data: {
-                        title: 'Акт оказанных медицинских услуг',
-                        docNo: actNo,
-                        issueDate: 'Дата ' + new Date(visit.visit_date || Date.now()).toLocaleDateString('ru-RU'),
-                        coverage: covRu[pm.coverage] || 'По договору',
-                        patient: [
-                            ['ФИО', fullName],
-                            ['Карта №', p.mrn || (p._raw && p._raw.mrn) || '—'],
-                            ['Дата рождения', dobRaw ? new Date(dobRaw).toLocaleDateString('ru-RU') : '—'],
-                        ],
-                        payer: [
-                            ['Организация', payer ? payer.name : '—'],
-                            ['Полис', (pol && (pol.name || pol.policy_code)) || (pm.policyNumber || '').trim() || '—'],   // WIZ_POLICY_MANUAL_V1
-                            ['Покрытие', '100%'],
-                        ],
-                        items: actItems, total: actTotal,
-                    } });
+                        || p.full_name || p.fullName || p.name || '—';
+                    await printInvoiceAct({ supabase, printableSheet: (o) => printableSheet({ ...o, autoPrint: false }),   // PRINT_AUTO_V1 — только показ
+                        invoice: pay.data.invoice, items: pay.data.items || [], payer,
+                        patient: { full_name: fullName, mrn: p.mrn || (p._raw && p._raw.mrn) || '—' },
+                        visitDay: localDayOf(visit.visit_date || visitDate), policyNo: pm.policyNumber,
+                        policy: prog ? { name: prog.name, percent: prog.coverage_percent } : null });
                 } catch (e) { console.warn('[wizard] act print:', e); }
-                note += ' · акт оказанных услуг';
+                if (pay && pay.data && pay.data.invoice) note += ' · акт оказанных услуг';
             }
             if (patientRows.length && !isPatient) {
                 // Payer/mixed visit: patient-paid services are NOT auto-invoiced here —
@@ -4356,42 +4371,16 @@ export async function invoicePickerLines({ visitId, lines, pct = 0, promo = null
  * строка с invoice_item_id в счёт пациента не попадает (сервер отказывает
  * «already invoiced»), а касса такой счёт не показывает.
  */
-export async function invoicePayerLines({ visitId, ids, payerId }) {
+export async function invoicePayerLines({ visitId, ids, payerId, policyId = null }) {   // policyId: INSURANCE_POLICY_V1
     const list = (ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
     const payer = Number(payerId);
     if (!list.length) return { data: null, error: null };
     if (!Number.isInteger(payer) || payer <= 0) return { data: null, error: { message: tr('Плательщик не выбран.') } };
     try {
         const res = await supabase.rpc('create_invoice_for_visit',
-            { visit_id: visitId, visit_service_ids: list, discount_amount: 0, payer_id: payer });
+            { visit_id: visitId, visit_service_ids: list, discount_amount: 0, payer_id: payer,
+                ...(policyId ? { payer_policy_id: Number(policyId) } : {}) });
         return { data: res.data || null, error: res.error || null };
     } catch (e) { return { data: null, error: e }; }
 }
 
-/**
- * WIZ_POLICY_MANUAL_V1 / LIVE_AUDIT_FIX_V1 — полис по номеру: найти у
- * плательщика действующий полис с этим номером или завести новый.
- *
- * CLOUD_LEFTOVER_COLUMNS_V1 — офлайн у полиса нет отдельной колонки
- * `policy_code`: номер и есть его название (`name`). Два прежних сбоя:
- * поиск спрашивал только `id` и сравнивал `name`, которого в ответе не было,
- * — совпадения не находилось никогда, и каждый ввод заводил НОВЫЙ полис; а
- * вставка была только у администратора — у регистратуры отказ глотался.
- * Реестр теперь даёт регистратуре вставку (номер, плательщик, активность).
- */
-export async function resolvePolicyId({ payerId, number }) {
-    const num = String(number || '').trim();
-    const payer = Number(payerId);
-    if (!num || !Number.isInteger(payer) || payer <= 0) return { id: null, error: null };
-    try {
-        const { data: ex, error: exErr } = await supabase.from('payer_policies')
-            .select('id, name').eq('payer_id', payer).eq('active', true);
-        if (exErr) return { id: null, error: exErr };
-        const hit = (ex || []).find(r => String(r.name || '').trim() === num);
-        if (hit) return { id: hit.id, error: null };
-        const { data: crt, error: cErr } = await supabase.from('payer_policies')
-            .insert({ payer_id: payer, name: num, active: true }).select('id').single();
-        if (cErr) return { id: null, error: cErr };
-        return { id: crt && crt.id, error: null };
-    } catch (e) { return { id: null, error: e }; }
-}

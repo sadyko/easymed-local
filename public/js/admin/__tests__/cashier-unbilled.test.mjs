@@ -450,6 +450,56 @@ test('плательщик в карте: карточка говорит «Пл
     desk.__test_cardState.filter = 'unpaid';
 });
 
+// INSURANCE_POLICY_V1 (2026-12-16) — программа плательщика: единственная или из карты — сама; несколько —
+// касса выбирает, и без ответа счёт не уходит (от неё зависит сумма).
+const policySelect = (dlg) => walk(dlg).find((e) => e.tagName === 'SELECT' && e.getAttribute('data-policy-select') !== null);
+const openBill = async () => {
+    buttonByText(byAttr(openInsuredBill(), 'data-unbilled-row', '50'), 'Выставить счёт').click();
+    await tick(80);
+    return lastModal();
+};
+test('программа: единственная подставлена и уходит в счёт плательщику, а в акт — её процент', async () => {
+    asCashier(); closeAll(); insuredWorld();
+    tables.payer_policies = [{ id: 71, name: 'Базовая', payer_id: 5, coverage_percent: 85, active: 1 }, { id: 72, name: 'Чужая', payer_id: 6, coverage_percent: 50, active: 1 }, { id: 73, name: 'AB-1', payer_id: 5, coverage_percent: 0, active: 1 }];
+    const dlg = await openBill();
+    const sel = policySelect(dlg);
+    assert.ok(sel, 'нет выбора программы');
+    assert.ok(!/Чужая|AB-1/.test(textOf(sel)), 'предлагает чужую программу или номер без процента: ' + textOf(sel));
+    assert.match(textOf(dlg), /Скидка плательщику 15%/);
+    buttonByText(dlg, 'Выставить счёт плательщику').click();
+    await tick(250);
+    assert.deepEqual(rpcCalls('create_invoice_for_visit')[0][1], { visit_id: 50, visit_service_ids: [401, 402], payer_id: 5, discount_amount: 0, payer_policy_id: 71 });
+    const act = printed.find((x) => /Акт оказанных медицинских услуг/.test(x));
+    assert.match(act, /Базовая/); assert.match(act, /85% \(скидка 15%\)/);
+});
+test('программ две — без выбора счёт не уходит; выбрана — уходит с ней; пациенту — без программы', async () => {
+    asCashier(); closeAll(); insuredWorld();
+    tables.payer_policies = [{ id: 71, name: 'Базовая', payer_id: 5, coverage_percent: 85, active: 1 }, { id: 74, name: 'Премиум', payer_id: 5, coverage_percent: 90, active: 1 }];
+    let dlg = await openBill();
+    buttonByText(dlg, 'Выставить счёт плательщику').click();
+    await tick(150);
+    assert.equal(rpcCalls('create_invoice_for_visit').length, 0, 'счёт ушёл без программы');
+    assert.ok(TOASTS.some((t) => /Выберите программу плательщика/.test(t)), JSON.stringify(TOASTS));
+    const sel = policySelect(dlg);
+    sel.value = '74'; sel.fire('change');
+    await tick(30);
+    const b402 = lineBox(dlg, 402); b402.fire('change');
+    buttonByText(dlg, 'Выставить счёт плательщику').click();
+    await tick(250);
+    assert.equal(rpcCalls('create_invoice_for_visit')[0][1].payer_policy_id, 74);
+    buttonByText(dlg, 'Выставить счёт и принять оплату').click();
+    await tick(250);
+    assert.deepEqual(rpcCalls('create_invoice_for_visit')[1][1], { visit_id: 50, visit_service_ids: [402] });
+});
+test('программа из карты пациента — сама, даже если у плательщика их несколько', async () => {
+    asCashier(); closeAll(); insuredWorld();
+    tables.payer_policies = [{ id: 71, name: 'Базовая', payer_id: 5, coverage_percent: 85, active: 1 }, { id: 74, name: 'Премиум', payer_id: 5, coverage_percent: 90, active: 1 }];
+    tables.patients[0].payer_policy_id = 74;
+    const dlg = await openBill();
+    assert.equal(policySelect(dlg).value, '74');
+    desk.__test_cardState.filter = 'unpaid';
+});
+
 test('раздельно: анализ — плательщику (тост, акт, без окна оплаты, окно остаётся), приём — пациенту (окно оплаты)', async () => {
     asCashier();
     closeAll();

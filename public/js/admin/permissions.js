@@ -1553,6 +1553,12 @@ export function canWriteServiceTemplates() {
 export const VISIT_LINE_ROLES = Object.freeze(['admin', 'registrar', 'doctor']);
 export function canAddVisitLines() { return hasActorRole(VISIT_LINE_ROLES); }
 
+// LIVE_AUDIT_FIX_V1 · INSURANCE_POLICY_V1 — зеркало patients.update (реестр): плательщик пациента
+// (patients.payer_id, программа, номер полиса) пишется только этими ролями. Список один на мастер
+// визита и окно записи календаря.
+export const PATIENT_PAYER_ROLES = Object.freeze(['admin', 'registrar']);
+export function canSavePatientPayer() { return hasActorRole(PATIENT_PAYER_ROLES); }
+
 // DIAG_ROUTE_V1 (D8; ревью L-1, M-1) — ЗЕРКАЛО server/services/domain/line-referral.js
 // VISIT_SOURCE_ROLES: кто называет направившего ВИЗИТА («Кто направил» / «Пациент по
 // направлению» мастера записи, шаг «Направление» мастера календаря). Источник визита

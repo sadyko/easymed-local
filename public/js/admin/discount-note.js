@@ -15,6 +15,8 @@ const RE_PROMO_PCT = /^Промокод «(.*)» — (\d+(?:,\d+)?)%$/;
 // Ревью S5 L-1 — скидка по ставкам (server/services/domain/discount-rates.js ratedNote).
 const RE_GROUP_RATED = /^Скидка группы «(.*)» — по услугам \(по умолчанию (\d+(?:,\d+)?)%\)$/;
 const RE_PROMO_RATED = /^Промокод «(.*)» — по услугам \(по умолчанию (\d+(?:,\d+)?)%\)$/;
+// INSURANCE_POLICY_V1 — скидка плательщику по программе (server/services/domain/payer-policy.js policyNote).
+const RE_POLICY = /^Программа «(.*)» — покрытие (\d+(?:,\d+)?)%: скидка плательщику (\d+(?:,\d+)?)%$/;
 const RE_PROMO_SUM = /^Промокод «(.*)» — (\d[\d\s ]*) сум$/;
 const RE_DESK = /^Касса: (.+?) — (?:(\d+(?:,\d+)?)% — )?(\d[\d\s ]*) сум( \(доля врача — от цены до скидки\))?$/;
 const MANUAL = /^Скидка вручную$/;
@@ -25,6 +27,7 @@ const RE_DESK_CHANGE = /^Касса после оплаты: (.+?) — было 
 function piece(p) {
     let m;
     if (MANUAL.test(p)) return tr('Скидка вручную');
+    if ((m = RE_POLICY.exec(p))) return trf('Программа «{name}» — покрытие {pct}%: скидка плательщику {off}%', { name: m[1], pct: m[2], off: m[3] });
     if ((m = RE_GROUP_RATED.exec(p))) return trf('Скидка группы «{name}» — по услугам (по умолчанию {pct}%)', { name: m[1], pct: m[2] });
     if ((m = RE_PROMO_RATED.exec(p))) return trf('Промокод «{name}» — по услугам (по умолчанию {value}%)', { name: m[1], value: m[2] });
     if ((m = RE_GROUP.exec(p))) return trf('Скидка группы «{name}» — {pct}%', { name: m[1], pct: m[2] });

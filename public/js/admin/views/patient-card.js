@@ -22,6 +22,8 @@ import { matrixGroupPart } from '../../shared/lab-matrix.js';   // LAB_MATRIX_PA
 import { labShownValue, labRoundOn } from '../../shared/lab-round.js';   // LAB_ROUND_V1 (ревью S3, L-3) — значение прибора по настройке клиники
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, Tag, StatusTag, fmtDate, fmtDateTime, field, Avatar, avColor, initials } from '../ui.js';
+import { payerPolicyField } from './payer-policy-field.js';   // INSURANCE_POLICY_V1 — «Программа» в окне «Страховка»
+import { defaultPolicyId, NO_POLICY } from '../../shared/payer-policy-rule.js';
 import { tr, trf } from '../i18n.js';   // I18N_COVERAGE_V1 — перевод СНАЧАЛА, подстановка ПОТОМ
 import { labFlagCell, labPosCell, fmtDMY, labSexRu, labRefLines, labRefText, matchResultsToAnalytes, labAccession, labIssueDates, labMaxDate,
          namedRangeCell, ageYears } from './lab-doc.js?v=labshared1';
@@ -1276,7 +1278,7 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
                     const btn = ev.currentTarget;
                     btn.disabled = true;
                     const { data: svcList, error: svcErr } = await supabase.from('services')
-                        .select('id, name, price').eq('active', 1).order('name').limit(1000);
+                        .select('id, name, price').eq('active', 1).order('name');
                     btn.disabled = false;
                     if (svcErr || !svcList || !svcList.length) { toast('Каталог услуг не загрузился.', 'fail'); return; }
                     const sel = h('select', { style: { padding: '5px 8px', border: '1px solid var(--ink-200)', borderRadius: '8px', fontFamily: 'inherit', fontSize: '12.5px', maxWidth: '220px' } },
@@ -2237,40 +2239,46 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
     async function openInsuranceModal() {
         const p = patient;
         let payers = [];
+        // INSURANCE_POLICY_V1 (решение владельца 2026-12-16) — программу и номер полиса записывают в карту
+        // здесь: мастер визита и касса подставят их сами. Прежде окно программы только перечисляло.
+        let policies = [];
+        let policiesError = null;
         try {
-            const { data } = await supabase.from('payers').select('id, name, kind').eq('active', true).order('name');
-            payers = data || [];
-        } catch (e) { /* list stays empty */ }
+            const [py, pp] = await Promise.all([
+                supabase.from('payers').select('id, name, kind').eq('active', true).order('name'),
+                supabase.from('payer_policies').select('id, name, payer_id, coverage_percent, active').order('name'),
+            ]);
+            payers = py.data || [];
+            policies = pp.data || [];
+            policiesError = pp.error ? (pp.error.message || String(pp.error)) : null;
+        } catch (e) { policiesError = (e && e.message) || String(e); }
 
         const sel = h('select', null,
             h('option', { value: '' }, '— Самооплата (без страховки) —'),
             ...payers.map(py => h('option', { value: py.id, selected: p.payer_id === py.id }, py.name)));
+        sel.value = payers.some(py => py.id === p.payer_id) ? String(p.payer_id) : '';
 
         const policiesEl = h('div', { class: 'muted', style: { fontSize: '12.5px', minHeight: '20px' } });
-        async function showPolicies() {
+        let policyId = defaultPolicyId(policies, p.payer_id, p.payer_policy_id);
+        const noInp = h('input', { type: 'text', value: p.insurance_policy_number || '', 'data-card-policy-no': '' });
+        const noField = field('Номер полиса', noInp);
+        function showPolicies() {
             clear(policiesEl);
             const pid = Number(sel.value);
-            if (!pid) { policiesEl.textContent = payers.length ? tr('') : tr('Плательщики не настроены (Настройки → Плательщики).'); return; }
-            try {
-                const { data } = await supabase.from('payer_policies')
-                    .select('name, coverage_percent').eq('payer_id', pid).eq('active', true).order('name');
-                const rows = data || [];
-                if (!rows.length) { policiesEl.textContent = tr('У плательщика нет активных полисов.'); return; }
-                policiesEl.appendChild(h('div', null,
-                    h('div', { style: { fontWeight: 700, fontSize: '12.5px', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '6px' } }, 'Полисы'),
-                    ...rows.map(r => h('div', { class: 'row', style: { padding: '5px 0', borderBottom: '1px solid var(--ink-50)', gap: '10px' } },
-                        h('span', { style: { flex: 1, color: 'var(--ink-800)' } }, r.name),
-                        h('span', { class: 'num', style: { fontWeight: 600 } }, trf('покрытие {n}%', { n: r.coverage_percent || 0 })))),
-                ));
-            } catch (e) { policiesEl.textContent = ''; }
+            noField.style.display = pid ? '' : 'none';
+            if (!pid) { policiesEl.textContent = payers.length ? '' : tr('Плательщики не настроены (Настройки → Плательщики).'); return; }
+            const fld = payerPolicyField({ policies, payerId: pid, value: policyId, error: policiesError, onChange: (v) => { policyId = v; showPolicies(); } });
+            if (fld) policiesEl.appendChild(fld);
+            else policiesEl.textContent = tr('У плательщика нет активных полисов.');
         }
-        sel.addEventListener('change', showPolicies);
+        sel.addEventListener('change', () => { policyId = defaultPolicyId(policies, sel.value, p.payer_policy_id); showPolicies(); });
         showPolicies();
 
         const saveBtn = h('button', { class: 'btn btn-primary', type: 'button' }, 'Сохранить');
         const m = infoModal('Страховка', 'ID', [
             field('Плательщик', sel),
             policiesEl,
+            noField,
         ], [saveBtn]);
         saveBtn.addEventListener('click', async () => {
             saveBtn.disabled = true;
@@ -2279,7 +2287,9 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
                 // PATIENT_TAB_ACCESS_V1 — правка карточки = «Изменение» вкладки
                 // «Деталь»; проверяет сервер (rpc patient_card_save).
                 const { error } = await supabase.rpc('patient_card_save',
-                    { patient_id: p.id, values: { payer_id: sel.value ? Number(sel.value) : null } });
+                    { patient_id: p.id, values: sel.value
+                        ? { payer_id: Number(sel.value), payer_policy_id: policyId && policyId !== NO_POLICY ? Number(policyId) : null, insurance_policy_number: String(noInp.value || '').trim() || null }
+                        : { payer_id: null, payer_policy_id: null } });
                 if (error) { toast(rpcMsg(error), 'fail'); saveBtn.disabled = false; saveBtn.textContent = tr('Сохранить'); return; }
                 toast('Сохранено');
                 m.close();

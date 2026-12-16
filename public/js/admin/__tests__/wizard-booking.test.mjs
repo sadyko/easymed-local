@@ -822,17 +822,13 @@ test('LIVE_AUDIT_FIX_V1: строка услуги не легла — заве�
   assert.equal(countVisits(), 0, 'за отказом строки остался пустой визит');
 });
 
-test('LIVE_AUDIT_FIX_V1: регистратура заводит полис по номеру; второй ввод того же номера — тот же полис; процент покрытия не её', async () => {
+// INSURANCE_POLICY_V1 — номер полиса пациента больше не заводит «программу» плательщика с
+// покрытием 0%: он лежит в карте (patients.insurance_policy_number), а программу стойка
+// ВЫБИРАЕТ из заведённых администратором (payer-policy-calculator.test.mjs).
+test('INSURANCE_POLICY_V1: стойка не заводит программ плательщика; процент покрытия — не её решение', async () => {
   seed();
   DB.prepare("INSERT INTO payers (id, name, kind) VALUES (7, 'Страховая', 'insurance')").run();
-  const a = await SPM.resolvePolicyId({ payerId: 7, number: ' AB-123 ' });
-  assert.equal(a.error, null, 'регистратуре отказано: ' + (a.error && a.error.message));
-  assert.ok(a.id, 'полис не заведён');
-  const b = await SPM.resolvePolicyId({ payerId: 7, number: 'AB-123' });
-  assert.equal(b.id, a.id, 'тот же номер завёл второй полис');
-  assert.equal(DB.prepare('SELECT COUNT(*) c FROM payer_policies').get().c, 1);
-  assert.equal(DB.prepare('SELECT coverage_percent p FROM payer_policies').get().p, 0);
-  // процент покрытия — не решение стойки
+  assert.equal(SPM.resolvePolicyId, undefined, 'окно снова заводит программу по номеру полиса');
   const { compile } = await import('../../../../server/db/query-compiler.js');
   assert.throws(() => compile({ table: 'payer_policies', op: 'insert', values: { payer_id: 7, name: 'X', coverage_percent: 100 } },
     { id: 1, role: 'registrar', extra_roles: [] }, { db: DB }), /меняет только администратор/);

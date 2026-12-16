@@ -432,7 +432,7 @@ export const REGISTRY = {
   invoices: {
     // payer_id: COVERAGE_SPLIT_V1 (mig 054) — кому выставлен счёт (null = пациенту)
     read:  { roles: ALL_STAFF, columns: ['id','invoice_number','visit_id','patient_id','branch_id','subtotal','discount_amount','post_sale_discount','total_amount','paid_amount','status','created_by','created_at','voided_at','paid_at','admission_id','payer_id',
-             'sync_origin','discount_source','discount_note','doctor_discount_share'] },   // DISCOUNT_V2 (мигр. 273) — какая скидка, почему, доля скидки, уменьшающая долю врача   // admission_id: BED_CONSOLE_V1 (mig 040); sync_origin: BUILDING_REPORTS_V1 — из какого ЗДАНИЯ счёт (мигр. 087); ставится только приёмом порции, поэтому не writable
+             'sync_origin','discount_source','discount_note','doctor_discount_share','payer_policy_id','policy_percent'] },   // INSURANCE_POLICY_V1 (мигр. 303) — программа страховой и её процент   // DISCOUNT_V2 (мигр. 273) — какая скидка, почему, доля скидки, уменьшающая долю врача   // admission_id: BED_CONSOLE_V1 (mig 040); sync_origin: BUILDING_REPORTS_V1 — из какого ЗДАНИЯ счёт (мигр. 087); ставится только приёмом порции, поэтому не writable
     write: { insert: { roles: [] }, update: { roles: [] }, delete: { roles: [] } },  // invoices are created/updated ONLY via billing RPCs (server-computed money)
     // created_at/created_by: REPORT_PERIOD_V1 — выручка и «мои счета» считаются
     // ЗА ПЕРИОД и ПО КАССИРУ. Обе колонки и так читаются (см. read выше); без них

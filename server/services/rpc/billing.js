@@ -25,6 +25,7 @@ import { grantAllowsAdminOr, grantAllowsOr, isAdminUser } from '../grants.js';
 import { cashierDiscountByRole } from '../gate-fallbacks.js';   // CASHIER_DISCOUNT_V1 — прежнее правило строки «Кассир может давать скидку»
 import { floorApplies, groupNote, patientGroupDiscount, resolveDiscountChoice, restDiscountOf } from '../domain/discount-choice.js';   // DISCOUNT_V2
 import { ratedChoice, invoiceRateSource, rateInvoiceItems, invoiceFloorBase, deskPartOf, rerateChangedLine, rateReducesOf } from '../domain/discount-rates.js';   // DISCOUNT_RATES_V1; ревью S5 H-1; DISCOUNT_CHANGE_PAID_V1 — rateReducesOf
+import { payerPolicyOf, policyDiscount } from '../domain/payer-policy.js';   // INSURANCE_POLICY_V1 — программа страховой на счёте плательщика
 import { requireServicesEdit, requireServicesDelete } from './patient-card.js';   // CASHIER_HEAD_V1 (ревью I2) — вкладка «Услуги» у регистратуры/администратора
 import { surgeryWithoutBedRefusal } from '../domain/surgery-bed.js';   // CASHIER_HEAD_V1 (ревью I4)
 // BILLING_AUDIT_FIX_V1 (B3) — тариф заменённой услуги спрашивается заново.
@@ -615,6 +616,10 @@ function issueVisitInvoice(db, args, user, { doctorOnly = false, append = true }
     // контрагенту. Ручная скидка кассира и скидка пакета остаются.
     const payerSet = args && args.payer_id !== undefined && args.payer_id !== null;
     let categoryPercent = payerSet ? 0 : patientCategoryDiscount(db, visit.patient_id);
+    // INSURANCE_POLICY_V1 (решение владельца 2026-12-16) — программа страховой: покрытие 85 % —
+    // скидка 15 % на строки ЭТОГО счёта (domain/payer-policy.js). Счёта пациента она не касается.
+    // Без payer_policy_id — как раньше: прежние экраны денег молча не меняют.
+    const policy = payerPolicyOf(db, { policyId: args && args.payer_policy_id, payerId: payerSet ? args.payer_id : null });
     // PACKAGES_V1 (2026-09-26) — СКИДКА ПАКЕТА ПОСТРОЧНО: строка пакета со
     // скидкой получает СВОЮ скидку (invoice_items.discount_amount).
     // SERVICES_PACKAGES_V1 (решение владельца 1, 2026-10-06) — ЦЕНА ПАКЕТА
@@ -650,7 +655,9 @@ function issueVisitInvoice(db, args, user, { doctorOnly = false, append = true }
     // строка без своей скидки пакета получает СВОЮ скидку своим процентом; скидки счёта
     // на остаток нет. Своя скидка «вручную» больше скидки по ставкам — прежнее правило
     // без пола группы (пол и так меньше присланного).
-    const rated = ratedChoice(db, choice, {
+    // INSURANCE_POLICY_V1 — у счёта плательщику ставок группы нет (choice.group пуст), и на их
+    // месте — процент программы: одна скидка на строку, присланная сумма сверх неё не берётся.
+    const rated = policyDiscount(policy, priced) || ratedChoice(db, choice, {
       sent: discountRaw, discountId: args && args.discount_id,
       lines: priced.filter((p) => !(p.ownDiscount > 0)),
     });
@@ -739,8 +746,8 @@ function issueVisitInvoice(db, args, user, { doctorOnly = false, append = true }
     const insertInvoice = db.prepare(`
       INSERT INTO invoices
         (invoice_number, visit_id, patient_id, branch_id, subtotal, discount_amount, total_amount, paid_amount, status, created_by, paid_at, payer_id, manual_discount, manual_base,
-         discount_source, discount_note, doctor_discount_share)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         discount_source, discount_note, doctor_discount_share, payer_policy_id, policy_percent)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const info = insertInvoice.run(
       invoiceNumber,
@@ -762,6 +769,9 @@ function issueVisitInvoice(db, args, user, { doctorOnly = false, append = true }
       choice.source,
       chosen.note,
       chosen.share,
+      // INSURANCE_POLICY_V1 (мигр. 303) — программа и её процент в миг выставления.
+      policy ? policy.id : null,
+      policy ? policy.percent : null,
     );
     const invoiceId = info.lastInsertRowid;
 
@@ -995,7 +1005,7 @@ const RELEASE_MAX = 500;
 // 'queued' — «Забор» заново — и оживлял отменённую строку счёта. Одно правило
 // для всех мест, где счёт становится оплаченным: оплата, оплата частями,
 // возврат строки, счёт на ноль, замена и скидка.
-function releaseWholeInvoice(db, invoiceId) {
+export function releaseWholeInvoice(db, invoiceId) {
   db.prepare(`UPDATE visit_services SET status = 'queued'
                WHERE invoice_item_id IN (SELECT id FROM invoice_items WHERE invoice_id = ?)
                  AND status = 'added'`).run(invoiceId);
@@ -1935,7 +1945,7 @@ function lineLabel(db, vs, item = null) {
   return '«' + (name || '—') + '»' + (doc && doc.full_name ? ', ' + doc.full_name : '');
 }
 
-function lineAudit(db, { inv, number, visitId, action, fromStatus, toStatus, amount, notes, refundAmount = 0, reason = null }, user) {
+export function lineAudit(db, { inv, number, visitId, action, fromStatus, toStatus, amount, notes, refundAmount = 0, reason = null }, user) {
   // Автор — только настоящий сотрудник: внешний ключ на users.
   const actor = user && user.id != null ? db.prepare('SELECT id, full_name, role FROM users WHERE id = ?').get(user.id) : null;
   db.prepare(`

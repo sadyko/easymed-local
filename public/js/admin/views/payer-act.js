@@ -13,6 +13,9 @@
 // вызывающим, как в receipt-print.js.
 import { loadInvoiceLines } from './receipt-print.js?v=rp1';
 import { dateNumeric } from '../../shared/date-words.js';
+import { coverageOf, policyOff } from '../../shared/payer-policy-rule.js';   // INSURANCE_POLICY_V1
+
+const pctText = (p) => String(p).replace('.', ',');
 
 // Страховая платит по полису; организация и госпрограмма — по договору.
 // Пустой kind — страховая (так его читает и мастер визита).
@@ -30,11 +33,12 @@ export function isDmsPayer(p) {
  * @param {object} [a.patient] { full_name, mrn }
  * @param {string} [a.visitDay] 'YYYY-MM-DD' — местный день услуг
  * @param {string} [a.policyNo] номер полиса (только у страховой)
- * @param {Array}  [a.items]   [{ name, qty, price, disc?, _alt? }]
+ * @param {object} [a.policy]  { name, percent } — программа счёта (INSURANCE_POLICY_V1)
+ * @param {Array}  [a.items]   [{ name, qty, price, disc?, off?, _alt? }] — off: скидка строки в сумах
  * @param {Array}  [a.queue]   талоны очереди по услугам АКТА (ACT_SHEET_V1)
  */
 /* i18n-exempt-start: печатный акт — печатный документ, намеренно русский */
-export function actSheet({ invoice, payer = null, patient = {}, visitDay = '', policyNo = '', items = [], queue = [] } = {}) {
+export function actSheet({ invoice, payer = null, patient = {}, visitDay = '', policyNo = '', policy = null, items = [], queue = [] } = {}) {
     const no = (invoice && (invoice.invoice_number || String(invoice.id))) || '—';
     const dms = payer ? isDmsPayer(payer) : false;
     const p = patient || {};
@@ -55,7 +59,11 @@ export function actSheet({ invoice, payer = null, patient = {}, visitDay = '', p
             payer: [
                 ['Организация', payer ? payer.name : '—'],
                 [dms ? 'Полис' : 'Договор', dms ? (String(policyNo || '').trim() || '—') : ('счёт ' + no)],
-                ['Покрытие', '100% от суммы акта'],
+                // INSURANCE_POLICY_V1 — программа: её процент и скидка плательщику, как в счёте.
+                ...(policy && coverageOf(policy.percent) !== null
+                    ? [['Программа', policy.name || '—'],
+                        ['Покрытие', pctText(coverageOf(policy.percent)) + '%' + (policyOff(policy.percent) > 0 ? ' (скидка ' + pctText(policyOff(policy.percent)) + '%)' : '')]]
+                    : [['Покрытие', '100% от суммы акта']]),
             ],
             items: Array.isArray(items) ? items : [],
             queue: Array.isArray(queue) ? queue : [],
@@ -69,7 +77,7 @@ export function actSheet({ invoice, payer = null, patient = {}, visitDay = '', p
  * процентах, как её читает бланк), исполнитель и талоны очереди — тем же
  * запросом, что у чека и счёта (receipt-print.js loadInvoiceLines).
  */
-export async function printInvoiceAct({ supabase, printableSheet, invoice, items, payer, patient, visitDay, policyNo }) {
+export async function printInvoiceAct({ supabase, printableSheet, invoice, items, payer, patient, visitDay, policyNo, policy = null }) {
     const list = Array.isArray(items) ? items : [];
     const lines = await loadInvoiceLines(supabase, invoice.id, list.map((it) => it.id));
     const actItems = list.map((it, i) => {
@@ -82,9 +90,10 @@ export async function printInvoiceAct({ supabase, printableSheet, invoice, items
             name: (it.description || 'Услуга') + (perf && perf.performer ? ' · ' + perf.performer : ''),
             qty, price,
             disc: gross > 0 && off > 0 ? Math.round(off / gross * 10000) / 100 : 0,
+            off,   // INSURANCE_POLICY_V1 — сумма из счёта: итог акта равен счёту до сума
             _alt: i % 2 === 1,
         };
     });
-    printableSheet(actSheet({ invoice, payer, patient, visitDay, policyNo, items: actItems, queue: lines.queue }));
+    printableSheet(actSheet({ invoice, payer, patient, visitDay, policyNo, policy, items: actItems, queue: lines.queue }));
 }
 /* i18n-exempt-end */

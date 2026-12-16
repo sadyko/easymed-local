@@ -376,7 +376,7 @@ test('предпросмотр шаблона в «Документах» — т
 test('мастера записи и касса: документы, открытые сами после сохранения, — только показ; кнопки «Печать» — печать сразу', () => {
   const spm = src('public/js/admin/views/service-picker-modal.js');
   assert.match(spm, /printableSheet\(\{ type: 'invoice', idLine: invNo, autoPrint: false, data: \{/, 'счёт пациента мастера');
-  assert.match(spm, /printableSheet\(\{ type: 'act', idLine: actNo, autoPrint: false, data: \{/, 'акт плательщику мастера');
+  assert.match(spm, /printInvoiceAct\(\{ supabase, printableSheet: \(o\) => printableSheet\(\{ \.\.\.o, autoPrint: false \}\),/, 'акт плательщику мастера');
   const wiz = src('public/js/admin/views/visit-wizard.js');
   assert.match(wiz, /printInvoiceSheetById\(\{ supabase, printableSheet, invoiceId: pInv\.id, withPerformer: true, extraPatient, extraBilling, autoPrint: false \}\)/, 'счета мастера — в цикле');
   assert.match(sliceFn(wiz, 'function printAkt(', '\n    }\n'), /printableSheet\(\{ \.\.\.actSheet\(\{[\s\S]*\}\), autoPrint: false \}\);/, 'акты мастера');

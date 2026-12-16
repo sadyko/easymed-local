@@ -1072,7 +1072,7 @@ const UNBILLED_NAMES = 5;
 
 // REFBILL_REVIEW_V1 (ревью M1) — «содержит» для LIKE из строки человека: % и _
 // — буквы, а не шаблон (ESCAPE '\').
-function likeContains(s) {
+export function likeContains(s) {
   return '%' + String(s).replace(/[\\%_]/g, (c) => '\\' + c) + '%';
 }
 

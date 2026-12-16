@@ -106,3 +106,13 @@ test('DISCOUNT_CHANGE_PAID_V1: ru — как есть; en и uz — неизме
     assert.doesNotMatch(discountNoteText(CHANGE_PART).replace('жалоба', ''), /[Ѐ-ӿ]/, 'русское слово в узбекской записи');
   } finally { setLang('ru'); }
 });
+
+// INSURANCE_POLICY_V1 — причина скидки плательщику собирается сервером; образец разбора здесь обязан ей отвечать.
+test('программа плательщика: запись сервера — на языке экрана, имя программы — как ввели', async () => {
+  const { policyNote } = await import('../../../../server/services/domain/payer-policy.js');
+  const note = policyNote({ name: 'Базовая', percent: 87.5, off: 12.5 });
+  setLang('ru');
+  assert.equal(discountNoteText(note), 'Программа «Базовая» — покрытие 87,5%: скидка плательщику 12,5%');
+  setLang('en');
+  try { assert.equal(discountNoteText(note), 'Programme “Базовая” — coverage 87,5%: a 12,5% discount for the payer'); } finally { setLang('ru'); }
+});

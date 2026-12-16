@@ -2170,6 +2170,9 @@ function logActionTag(action) {
         discount_change: { kind: 'warn', text: 'Изменение скидки' },
         // RELEASE_SELECT_V1 — кассир отпустил услуги в работу до полной оплаты (какие — в «Detail»).
         release_unpaid: { kind: 'warn', text: tr('Отпущено в работу до оплаты') },
+        // PAYER_BILLS_V1 — страховая перечислила деньги / отметку сняли (rpc/payer-bills.js).
+        payer_paid: { kind: 'ok', text: tr('Оплачено плательщиком') },
+        payer_unpaid: { kind: 'warn', text: tr('Снята отметка об оплате') },
     };
     const m = map[action] || { kind: 'muted', text: action };
     return h('span', { class: 'tag tag-' + m.kind }, m.text);

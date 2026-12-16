@@ -29,6 +29,7 @@
 import { hasRates, lineDiscountPct } from '../../../public/js/admin/discount-rates.js';
 import { isStoredValueCard } from '../../../public/js/admin/discount-rules.js';
 import { floorApplies } from './discount-choice.js';   // ревью S5 H-1
+import { invoicePolicySource } from './payer-policy.js';   // INSURANCE_POLICY_V1
 
 const round2 = (n) => Math.round(n * 100) / 100;
 const pctText = (p) => String(Math.round(Number(p) * 100) / 100).replace('.', ',') + '%';
@@ -126,7 +127,11 @@ export function ratedChoice(db, choice, a) {
 // (две скидки сразу, вопреки «одна скидка»; копейки в счёте): 200 000 вручную на 300 000,
 // касса заменила консультацию на ОАК — 98 666,67 к оплате вместо 80 000.
 export function invoiceRateSource(db, inv, group) {
-  if (!inv || inv.payer_id || inv.admission_id) return null;
+  if (!inv) return null;
+  // INSURANCE_POLICY_V1 — счёт плательщику ставок пациента не знает, но помнит процент своей
+  // программы: заменённая услуга получает ту же скидку страховой, что и остальные строки.
+  if (inv.payer_id) return invoicePolicySource(inv);
+  if (inv.admission_id) return null;
   const s = inv.discount_source;
   if (!(s == null || s === '' || s === 'group' || s === 'manual')) return null;
   if ((s == null || s === '' || s === 'manual') && Number(inv.manual_discount) > 0
@@ -188,6 +193,9 @@ export function rateReducesOf(db, inv, group) {   // DISCOUNT_CHANGE_PAID_V1 —
  *   ставкам или части кассы на ней нет.
  */
 export function deskPartOf(db, inv, group, item) {
+  // INSURANCE_POLICY_V1 — касса счёту плательщика скидок не даёт; сверх ставки на его строке
+  // лежит только скидка пакета, и с услугой пакета она и уходит.
+  if (inv && inv.payer_id) return null;
   if (!item || item.discount_rate == null) return null;
   const total = Math.max(0, Number(item.total) || 0);
   const byRate = round2(total * Number(item.discount_rate) / 100);

@@ -76,7 +76,9 @@ function clinic({ upgrading = false } = {}) {
   if (upgrading) {
     const stage = tmpDir('em-rfp-');
     for (const f of fs.readdirSync(MIGRATIONS)) {
-      if (parseInt(f, 10) >= 283 || !f.endsWith('.sql')) continue;
+      // INSURANCE_POLICY_V1 — счета здесь выписывает нынешний код, а ему нужны колонки
+      // мигр. 303 (программа на счёте); с правилом вознаграждения она не связана.
+      if ((parseInt(f, 10) >= 283 && parseInt(f, 10) !== 303) || !f.endsWith('.sql')) continue;
       fs.copyFileSync(path.join(MIGRATIONS, f), path.join(stage, f));
     }
     migrate(db, stage);

@@ -969,7 +969,7 @@ test('LIVE_AUDIT_FIX_V1: калькулятор больше не пишет pay
     assert.ok(!/payer_covered\s*:/.test(src) && !/r\.payer_covered/.test(src), f + ' всё ещё опирается на несуществующую колонку payer_covered');
   }
   const src = fs.readFileSync(new URL('../views/service-picker-modal.js', import.meta.url), 'utf8');
-  assert.match(src, /await invoicePayerLines\(\{ visitId: visit\.id, ids, payerId: pm\.payerId \}\)/);
+  assert.match(src, /await invoicePayerLines\(\{ visitId: visit\.id, ids, payerId: pm\.payerId, policyId: chosenProgram\(\) \? chosenProgram\(\)\.id : null \}\)/);
 });
 
 // ─── LIVE_AUDIT_FIX_V1 — вкладка «Детали» окна визита ───────────────────────
