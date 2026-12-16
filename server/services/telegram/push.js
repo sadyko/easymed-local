@@ -10,11 +10,15 @@
 
 import { deliver } from './flow.js';
 import { findPatientsByPhone } from './documents.js';
+import { labDocs, labRefIds } from './lab-docs.js';   // TG_LAB_BATCH_V1
 
 const PUSH_KINDS = ['lab', 'conclusion', 'diag'];
 const MAX_PER_SCAN = 10;      // чтобы одна пачка не заняла цикл опроса надолго
 const LOOKBACK_DAYS = 7;      // старое не досылаем: включённый через месяц бот
                               // не должен обрушить на пациента архив за год
+// TG_LAB_BATCH_V1 — лаборант подтверждает анализы один за другим; минута тишины по
+// заказу — и пациент получает один документ, а не по одному на каждое нажатие.
+const LAB_SETTLE_MS = 60_000;
 
 function pushEnabled(db) {
   const r = db.prepare('SELECT push_enabled, doc_kinds FROM telegram_settings WHERE id = 1').get();
@@ -24,23 +28,23 @@ function pushEnabled(db) {
 }
 
 // Что созрело для отправки за последние LOOKBACK_DAYS.
-export function pendingDocuments(db, kinds) {
+export function pendingDocuments(db, kinds, { now = Date.now() } = {}) {
   const since = `-${LOOKBACK_DAYS} days`;
   const out = [];
 
   if (kinds.includes('lab')) {
-    const rows = db.prepare(
-      `SELECT vs.id AS vsid, v.patient_id, MAX(lr.verified_at) AS ready_at,
-              COALESCE(s.name,'Лабораторное исследование') AS title
-         FROM lab_results lr
-         JOIN visit_services vs ON vs.id = lr.visit_service_id
-         JOIN visits v          ON v.id  = vs.visit_id
-         LEFT JOIN services s   ON s.id  = vs.service_id
-        WHERE lr.verified_at IS NOT NULL
-          AND lr.verified_at > strftime('%Y-%m-%dT%H:%M:%SZ','now',?)
-        GROUP BY vs.id
-        ORDER BY ready_at ASC`).all(since);
-    for (const r of rows) out.push({ kind: 'lab', ref: `lab:${r.vsid}`, patientId: r.patient_id, title: r.title });
+    // TG_LAB_BATCH_V1 — документами, а не по анализу (lab-docs.js): готовый заказ —
+    // один, подтверждённые порознь — каждый свой.
+    const from = new Date(now - LOOKBACK_DAYS * 86400_000).toISOString().slice(0, 19) + 'Z';
+    for (const d of labDocs(db, { since: from })) {
+      // Отметка из будущего (спешат часы другого здания) ждать не заставляет.
+      const quiet = d.lastAt == null ? LAB_SETTLE_MS : now - d.lastAt;
+      if (quiet >= 0 && quiet < LAB_SETTLE_MS) continue;
+      // В визите, где сегодня что-то подтвердили, может лежать и прошлый заказ.
+      if (!(Date.parse(d.readyAt) > now - LOOKBACK_DAYS * 86400_000)) continue;
+      out.push({ kind: 'lab', ref: d.ref, patientId: d.patientId, title: d.names.join(', '),
+        orderIds: d.orderIds, complete: d.complete });
+    }
   }
 
   const docTypes = [];
@@ -81,6 +85,20 @@ function alreadySent(db, chatId, kind, ref) {
   return row.status === 'sent' || row.attempts >= MAX_ATTEMPTS;
 }
 
+// TG_LAB_BATCH_V1 — какие анализы этот чат уже получил — в любом документе: и
+// 'lab:25' прежних версий, и 'labs:25,26'. Документ анализов уходит, если в нём
+// есть хоть один анализ, которого у пациента ещё нет: общий документ — с
+// последним подтверждением, а разосланное до обновления вторым разом не придёт.
+function labSent(db, chatId) {
+  const ids = new Set();
+  for (const r of db.prepare(
+    `SELECT doc_ref FROM telegram_deliveries
+      WHERE chat_id = ? AND doc_kind = 'lab' AND trigger = 'push' AND status = 'sent'`).all(String(chatId))) {
+    for (const id of labRefIds(r.doc_ref)) ids.add(id);
+  }
+  return ids;
+}
+
 // PUSH_SCAN_PERF_V1 — связки разбираются ОДИН раз на проход, а не на каждый
 // документ.
 //
@@ -113,13 +131,14 @@ export async function runPushScan(db, token, deps = {}) {
   const kinds = pushEnabled(db);
   if (!kinds) return { sent: 0, skipped: 0 };
 
-  const docs = pendingDocuments(db, kinds);
+  const docs = pendingDocuments(db, kinds, deps.now != null ? { now: deps.now } : {});
   if (!docs.length) return { sent: 0, skipped: 0 };
 
   const targets = linkPatientMap(db);
   if (!targets.length) return { sent: 0, skipped: 0 };
 
   let sent = 0, skipped = 0, seen = 0;
+  const labByChat = new Map();   // TG_LAB_BATCH_V1 — чат → анализы, которые он уже получил
   for (const doc of docs) {
     if (sent >= MAX_PER_SCAN) break;
     for (const { link, patientIds } of targets) {
@@ -128,9 +147,16 @@ export async function runPushScan(db, token, deps = {}) {
       // индексу, и он избавляет от всей остальной работы для документа,
       // который пациент уже получил.
       if (alreadySent(db, link.chat_id, doc.kind, doc.ref)) { skipped++; continue; }
+      if (doc.orderIds) {
+        if (!labByChat.has(link.chat_id)) labByChat.set(link.chat_id, labSent(db, link.chat_id));
+        const got = labByChat.get(link.chat_id);
+        if (doc.orderIds.every((id) => got.has(id))) { skipped++; continue; }
+      }
       try {
-        await deliver(db, token, link.chat_id, link, doc.patientId, doc.ref, deps, 'push');
+        const ok = await deliver(db, token, link.chat_id, link, doc.patientId, doc.ref, deps, 'push');
+        if (!ok) continue;   // документ успели изменить — следующий проход решит заново
         sent++;
+        if (doc.orderIds) for (const id of doc.orderIds) labByChat.get(link.chat_id).add(id);
       } catch (e) {
         // Отметка о неудаче уже легла в журнал внутри deliver(); здесь важно
         // только не дать одному сломанному документу остановить всю рассылку.
@@ -145,4 +171,4 @@ export async function runPushScan(db, token, deps = {}) {
   return { sent, skipped };
 }
 
-export { PUSH_KINDS, LOOKBACK_DAYS };
+export { PUSH_KINDS, LOOKBACK_DAYS, LAB_SETTLE_MS };

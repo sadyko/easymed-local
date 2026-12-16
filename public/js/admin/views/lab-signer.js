@@ -8,12 +8,8 @@
 // показателя), с ролью «Врач-лаборант». Несколько подтвердивших — через запятую.
 // Не подтверждено — подписи нет («—»), чужого имени тоже нет.
 import { supabase } from '../../supabase.js';
-
-/* i18n-exempt-start: подпись печатного бланка — двуязычная (ru · uz), не текст экрана */
-export const LAB_SIGNER_ROLE = 'Врач-лаборант';
-export const LAB_SIGNER_ROLE_UZ = 'Laborant shifokor';
-export const LAB_SIGNER_SPEC = 'Проверил и выдал';
-/* i18n-exempt-end */
+// TG_LAB_BATCH_V1 — имя и роль подписи — общие с ботом (shared/lab-signer-data.js).
+export { LAB_SIGNER_ROLE, LAB_SIGNER_ROLE_UZ, LAB_SIGNER_SPEC, labSignerData } from '../../shared/lab-signer-data.js';
 
 /** Номера подтвердивших — по порядку первого появления, без пустых и повторов. */
 export function signerIds(list) {
@@ -24,13 +20,6 @@ export function signerIds(list) {
         if (!out.includes(k)) out.push(k);
     }
     return out;
-}
-
-/** Данные подписи бланка: имена подтвердивших; пусто — подписи нет. */
-export function labSignerData(names) {
-    const list = (names || []).map((n) => String(n || '').trim()).filter(Boolean);
-    if (!list.length) return { labChief: '', labChiefSpec: '', labChiefRole: LAB_SIGNER_ROLE, labChiefRoleUz: LAB_SIGNER_ROLE_UZ };
-    return { labChief: list.join(', '), labChiefSpec: LAB_SIGNER_SPEC, labChiefRole: LAB_SIGNER_ROLE, labChiefRoleUz: LAB_SIGNER_ROLE_UZ };
 }
 
 /** Имена подтвердивших по их номерам (users.full_name). Не прочиталось — без имён. */

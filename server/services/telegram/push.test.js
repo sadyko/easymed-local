@@ -20,12 +20,14 @@ function seed() {
 }
 
 const ALL = ['lab', 'conclusion', 'diag'];
+// TG_LAB_BATCH_V1 — анализ уходит через минуту тишины по заказу: «сейчас» — чуть позже.
+const later = () => ({ now: Date.now() + 2 * 60_000 });
 
 test('неподтверждённый анализ не рассылается', () => {
   const { db, vs } = seed();
   // Введён лаборантом, но НЕ подтверждён: пациенту такого показывать нельзя.
   db.prepare("INSERT INTO lab_results (visit_service_id, value, parameter) VALUES (?,'11','WBC')").run(vs);
-  assert.deepEqual(pendingDocuments(db, ALL), []);
+  assert.deepEqual(pendingDocuments(db, ALL, later()), []);
   db.close();
 });
 
@@ -36,7 +38,7 @@ test('подтверждённый анализ попадает в рассыл
   ins.run(vs, '11', 'WBC');
   ins.run(vs, '4.2', 'RBC');   // вторая строка того же анализа
 
-  const out = pendingDocuments(db, ALL);
+  const out = pendingDocuments(db, ALL, later());
   assert.equal(out.length, 1, 'бланк один, сколько бы показателей в нём ни было');
   assert.equal(out[0].kind, 'lab');
   assert.equal(out[0].ref, 'lab:' + vs);
@@ -69,7 +71,7 @@ test('выключенный вид документа не рассылаетс
   db.prepare("INSERT INTO lab_results (visit_service_id, value, parameter, verified_at) VALUES (?,'11','WBC', strftime('%Y-%m-%dT%H:%M:%SZ','now'))").run(vs);
   db.prepare("INSERT INTO visit_documents (patient_id, visit_id, doc_type, title, body) VALUES (?,?,'diag','УЗИ','{\"conclusion\":\"норма\"}')").run(p, v);
 
-  assert.deepEqual(pendingDocuments(db, ['lab']).map((d) => d.kind), ['lab']);
+  assert.deepEqual(pendingDocuments(db, ['lab'], later()).map((d) => d.kind), ['lab']);
   assert.deepEqual(pendingDocuments(db, ['diag']).map((d) => d.kind), ['diag']);
   assert.deepEqual(pendingDocuments(db, []), []);
   db.close();
@@ -82,7 +84,7 @@ test('старые документы не досылаются', () => {
   db.prepare(
     `INSERT INTO lab_results (visit_service_id, value, parameter, verified_at)
      VALUES (?,'11','WBC', strftime('%Y-%m-%dT%H:%M:%SZ','now','-${LOOKBACK_DAYS + 1} days'))`).run(vs);
-  assert.deepEqual(pendingDocuments(db, ALL), []);
+  assert.deepEqual(pendingDocuments(db, ALL, later()), []);
   db.close();
 });
 
@@ -131,7 +133,7 @@ test('связки разбираются один раз на проход, а 
   // сервер не отвечает на запросы, и сохранение анализов «подвисает».
   let ticks = 0;
   const timer = setInterval(() => { ticks++; }, 5);
-  const res = await runPushScan(db, 'tok', { fetchImpl: async () => { throw new Error('сеть не нужна'); } });
+  const res = await runPushScan(db, 'tok', { ...later(), fetchImpl: async () => { throw new Error('сеть не нужна'); } });
   clearInterval(timer);
 
   assert.equal(res.sent, 0);

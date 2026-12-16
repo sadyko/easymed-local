@@ -1560,20 +1560,12 @@ async function verifyGroup(g) {
     if (!confirm(prompt)) return;
 
     try {
-        const u = currentUser();
-        const stamp = nowIso();
-        for (const p of panels) {
-            const results = state.resultsByVs[p.id] || [];
-            if (!results.length) continue;
-            for (const x of results) {
-                const { error } = await supabase.from('lab_results')
-                    .update({ verified_by: u.id || null, verified_at: stamp }).eq('id', x.id).select().single();
-                if (error) throw error;
-            }
-            const { error: stErr } = await supabase.from('visit_services')
-                .update({ status: 'completed', verified_by: u.id || null, verified_at: stamp }).eq('id', p.id);
-            if (stErr) throw stErr;
-        }
+        // LAB_TOGETHER_V1 — все анализы — ОДНОЙ записью: время ставит сервер
+        // (LAB_CONFIRMED_TIME_V1), и по одной записи на анализ отметки расходились на
+        // секунду — подтверждённое вместе уходило несколькими документами.
+        const ready = panels.filter((p) => (state.resultsByVs[p.id] || []).length);
+        if (!ready.length) { toast('Нет результатов для подтверждения.', 'fail'); return; }
+        await stampVerified(ready.flatMap((p) => state.resultsByVs[p.id]), ready.map((p) => p.id));
         toast(critical.length
             ? trf('Подтверждено — {n} критич. значений отмечено для врача.', { n: critical.length })
             : 'Подтверждено и выдано.', 'ok');
@@ -1582,6 +1574,23 @@ async function verifyGroup(g) {
     } catch (e) {
         toast(trf('Не удалось подтвердить: {msg}', { msg: (e && e.message) || e }), 'fail');
     }
+}
+
+// LAB_TOGETHER_V1 — отметка подтверждения: показатели — одной записью, строки заказа —
+// одной. Вернёт время, которое записал сервер.
+async function stampVerified(results, orderIds) {
+    const u = currentUser();
+    const stamp = nowIso();
+    const mark = { verified_by: u.id || null, verified_at: stamp };
+    const { data, error } = await supabase.from('lab_results')
+        .update(mark).in('id', results.map((x) => x.id)).select('id, verified_at');
+    if (error) throw error;
+    // Отмечены не все показатели — строку «Выдан» не получает: иначе на бланк ушла бы часть.
+    if ((data || []).length !== results.length) throw new Error(tr('Часть показателей не подтвердилась. Обновите страницу и подтвердите ещё раз.'));
+    const { error: stErr } = await supabase.from('visit_services')
+        .update({ status: 'completed', ...mark }).in('id', orderIds);
+    if (stErr) throw stErr;
+    return (data[0] && data[0].verified_at) || stamp;
 }
 
 // -----------------------------------------------------------------------------
@@ -2486,19 +2495,9 @@ function verifyDialog(r, patient, results) {
         okBtn.textContent = tr('Подтверждаем…');
         try {
             const u = currentUser();
-            const stamp = nowIso();
             // LAB_CONFIRMED_TIME_V1 — время подтверждения ставит сервер (routes/db.js
             // stampVerifiedServerTime); бланк, напечатанный сразу, берёт записанное.
-            let printStamp = stamp;
-            for (const x of results) {
-                const { data: saved, error } = await supabase.from('lab_results')
-                    .update({ verified_by: u.id || null, verified_at: stamp }).eq('id', x.id).select().single();
-                if (error) throw error;
-                if (saved && saved.verified_at) printStamp = saved.verified_at;
-            }
-            const { error: stErr } = await supabase.from('visit_services')
-                .update({ status: 'completed', verified_by: u.id || null, verified_at: stamp }).eq('id', r.id);
-            if (stErr) throw stErr;
+            const printStamp = await stampVerified(results, [r.id]);   // LAB_TOGETHER_V1
             toast(trf('Результаты выданы — {acc}', { acc: accession(r) }), 'ok');
             m.close();
             if (printCb.checked) printReport(r, patient, results, { verifiedAt: printStamp, verifiedBy: u.full_name || u.username || '' });

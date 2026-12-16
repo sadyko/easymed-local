@@ -92,6 +92,7 @@ let VISIT_SERVICES = [];
 let LAB_PANELS = [];
 let LAB_RESULTS = [];   // К4 — результат у возвращённой строки
 let REFUNDED = [];
+let dropOne = false;   // LAB_TOGETHER_V1
 const writes = [];      // К4 — номера строк «услуга возвращена» (rpc refunded_lines)
 function statusFilter(body) {
   for (const f of (body && body.filters) || []) if (f && f.col === 'status') return f;
@@ -102,6 +103,11 @@ globalThis.fetch = async (url, opts) => {
   const body = opts && opts.body ? JSON.parse(opts.body) : null;
   if (u.startsWith('/api/db')) {
     if (body && body.op === 'update') writes.push(body);   // LAB_DOC_SPLIT_V1
+    // LAB_TOGETHER_V1 — подтверждение показателей возвращает отмеченные строки (dropOne — одна не отметилась).
+    if (body && body.op === 'update' && body.table === 'lab_results') {
+      const ids = ((body.filters || []).find((f) => f.col === 'id') || {}).val || [];
+      return { ok: true, json: async () => ({ data: [].concat(ids).slice(dropOne ? 1 : 0).map((id) => ({ id, verified_at: '2026-12-16T09:00:00Z' })) }) };
+    }
     const table = body && body.table;
     let rows = {
       visit_services: VISIT_SERVICES, visits: VISITS, lab_results: LAB_RESULTS, admissions: [],
@@ -163,14 +169,30 @@ test('отметили один анализ — «Подтвердить» по
   const vs = writes.filter((w) => w.table === 'visit_services');
   assert.equal(vs.length, 1, JSON.stringify(writes));
   assert.equal(vs[0].values.status, 'completed');
-  assert.deepEqual(vs[0].filters.filter((f) => f.col === 'id').map((f) => f.val), [28], JSON.stringify(vs[0]));
+  assert.deepEqual(vs[0].filters.filter((f) => f.col === 'id').map((f) => f.val), [[28]], JSON.stringify(vs[0]));
+  assert.deepEqual(writes.filter((w) => w.table === 'lab_results').map((w) => w.filters.find((f) => f.col === 'id').val), [[1]]);
 });
 
 test('ничего не отмечено — «Подтвердить» подтверждает все, как прежде', async () => {
   const root = await card();
   actBtn(root, 'Подтвердить').click();
   await tick(120);
-  assert.equal(writes.filter((w) => w.table === 'visit_services').length, 2);
+  // LAB_TOGETHER_V1 — одной записью: время ставит сервер, и по записи на анализ отметки
+  // расходились на секунду — подтверждённое вместе уходило несколькими документами.
+  const ids = (t) => writes.filter((w) => w.table === t).map((w) => [...w.filters.find((f) => f.col === 'id').val].sort());
+  assert.deepEqual(ids('visit_services'), [[28, 29]]);
+  assert.deepEqual(ids('lab_results'), [[1, 2]]);
+});
+
+test('LAB_TOGETHER_V1: отметились не все показатели — анализ «Выдан» не становится, лаборант видит ошибку', async () => {
+  const root = await card();
+  dropOne = true;
+  try {
+    actBtn(root, 'Подтвердить').click();
+    await tick(120);
+  } finally { dropOne = false; }
+  assert.equal(writes.filter((w) => w.table === 'visit_services').length, 0);
+  assert.match(toastMsg, /не подтвердилась/);
 });
 
 test('отметили один анализ — «Бланк» печатает только его', async () => {

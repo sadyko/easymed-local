@@ -17,6 +17,15 @@
 // Источник — уже существующие поля строки заказа (status, verified_at):
 // хранить новое не нужно. Правило одно для карты пациента, раздела
 // «Документы» и окна выбора печати. Модуль чистый: без DOM, сети и импортов.
+//
+// LAB_TOGETHER_V1 (2026-12-16) — «вместе» — не дальше TOGETHER_MS друг от друга.
+// С 3.27.0 время подтверждения ставит сервер (LAB_CONFIRMED_TIME_V1), а экран слал
+// отметку по анализу отдельной записью: пять анализов, подтверждённых одним
+// нажатием, получали отметки с разницей в секунду-две — и ложились в несколько
+// документов. Экран теперь подтверждает одной записью; допуск собирает то, что уже
+// сохранено, и вкладку, открытую до обновления. Подтвердить два анализа ПОРОЗНЬ
+// (окно, просмотр значений, кнопка) быстрее этого не успеть.
+export const TOGETHER_MS = 5000;
 export const ISSUED_LEGACY = '';
 const SKIP = new Set(['cancelled', 'canceled', 'refunded']);
 
@@ -80,8 +89,15 @@ export function labDocBatches(orders, { hasResult = () => false } = {}) {
                 printable: kind === 'issued' && complete,   // LAB_DOC_NOT_READY_V1 — «готовится» не печатается
             };
         };
-        const stamps = [...issued.keys()].sort();
-        for (const k of stamps) out.push(doc('issued', k, issued.get(k)));
+        // LAB_TOGETHER_V1 — соседние отметки сходятся в один документ; его время — последняя.
+        const sets = [];
+        for (const k of [...issued.keys()].sort()) {
+            const prev = sets[sets.length - 1];
+            const gap = prev ? Date.parse(k) - Date.parse(prev.stamp) : NaN;
+            if (gap >= 0 && gap <= TOGETHER_MS) { prev.stamp = k; prev.xs.push(...issued.get(k)); }
+            else sets.push({ stamp: k, xs: [...issued.get(k)] });
+        }
+        for (const s of sets) out.push(doc('issued', s.stamp, s.xs.sort((a, b) => Number(a.id) - Number(b.id))));
         if (pending.length) out.push(doc('pending', null, pending));
     }
     return out;

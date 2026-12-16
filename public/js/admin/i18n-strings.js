@@ -14221,6 +14221,7 @@ export const STRINGS = {
   "Печать…": {"en":"Print…","ru":"Печать…","uz":"Chop etish…"},   // LAB_PRINT_PICK_V1
   "Готовых документов анализов нет — печатать нечего.": {"en":"No lab documents are ready — nothing to print.","ru":"Готовых документов анализов нет — печатать нечего.","uz":"Tayyor tahlil hujjatlari yo‘q — chop etadigan narsa yo‘q."},   // LAB_PRINT_PICK_V1
   "выдан": {"en":"issued","ru":"выдан","uz":"berilgan"},   // LAB_DOC_SPLIT_V1
+  "Часть показателей не подтвердилась. Обновите страницу и подтвердите ещё раз.": {"en":"Some results were not confirmed. Refresh the page and confirm again.","ru":"Часть показателей не подтвердилась. Обновите страницу и подтвердите ещё раз.","uz":"Ba’zi ko‘rsatkichlar tasdiqlanmadi. Sahifani yangilab, qayta tasdiqlang."},   // LAB_TOGETHER_V1
   "внесены, не подтверждены": {"en":"entered, not confirmed","ru":"внесены, не подтверждены","uz":"kiritilgan, tasdiqlanmagan"},   // LAB_DOC_SPLIT_V1
   "Готовых результатов нет — печатать нечего.": {"en":"No results are ready — nothing to print.","ru":"Готовых результатов нет — печатать нечего.","uz":"Tayyor natijalar yo‘q — chop etadigan narsa yo‘q."},   // LAB_PRINT_PICK_V1
   "Таблица панели пуста — добавьте раздел, графы и строки.": {"en":"The panel table is empty — add a section, columns and rows.","ru":"Таблица панели пуста — добавьте раздел, графы и строки.","uz":"Panel jadvali bo‘sh — bo‘lim, ustunlar va qatorlar qo‘shing."},   // LAB_MATRIX_PANEL_V1

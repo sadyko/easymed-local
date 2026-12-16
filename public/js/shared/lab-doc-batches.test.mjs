@@ -2,7 +2,7 @@
 // заказа — ОТДЕЛЬНЫЙ документ; остальное — свой документ, пока не будет готово.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { labDocBatches, labDocIssued, ISSUED_LEGACY } from './lab-doc-batches.js';
+import { labDocBatches, labDocIssued, ISSUED_LEGACY, TOGETHER_MS } from './lab-doc-batches.js';
 
 const o = (id, status, verifiedAt = null, visitId = 20) => ({ id, visitId, status, verifiedAt });
 const has = (ids) => (id) => ids.includes(id);
@@ -79,4 +79,16 @@ test('LAB_DOC_NOT_READY_V1: документы визита делятся те�
     const docs = labDocBatches([o(1, 'resulted', T), o(2, 'resulted')], { hasResult: has([1, 2]) });
     assert.deepEqual(brief(docs), [['issued', [1], 1, 1], ['pending', [2], 1, 1]]);
     assert.deepEqual(docs.map((d) => d.printable), [true, false]);
+});
+
+// LAB_TOGETHER_V1 — с 3.27.0 время ставит сервер, по записи на анализ: отметки одного
+// нажатия расходились на секунду-две, и документ рассыпался на несколько.
+test('LAB_TOGETHER_V1: отметки в пределах нескольких секунд — один документ, его время — последнее; дальше — отдельный', () => {
+    const at = (sec) => new Date(Date.UTC(2026, 11, 16, 9, 0, sec)).toISOString().slice(0, 19) + 'Z';
+    const docs = labDocBatches([o(3, 'completed', at(0)), o(1, 'completed', at(1)), o(2, 'completed', at(4)), o(4, 'completed', at(30))], { hasResult: has([1, 2, 3, 4]) });
+    assert.deepEqual(brief(docs), [['issued', [1, 2, 3], 3, 3], ['issued', [4], 1, 1]]);
+    assert.equal(docs[0].verifiedAt, at(4));
+    assert.equal(TOGETHER_MS, 5000);
+    // Без отметки (выданы до обновления) — сами по себе, к подтверждённым не липнут.
+    assert.deepEqual(brief(labDocBatches([o(1, 'completed', null), o(2, 'completed', at(0))], { hasResult: has([1, 2]) })), [['issued', [1], 1, 1], ['issued', [2], 1, 1]]);
 });

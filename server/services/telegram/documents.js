@@ -24,6 +24,8 @@ import { matchResultsToAnalytes, labRefText, namedRangeCell, labFlagCell, labPos
 // значение прибора — с тем же округлением, что на бумаге (LAB_ROUND_V1).
 import { matrixGroupPart } from '../../../public/js/shared/lab-matrix.js';
 import { labShownValue, labRoundOn } from '../../../public/js/shared/lab-round.js';
+import { labSignerData } from '../../../public/js/shared/lab-signer-data.js';   // TG_LAB_BATCH_V1 — подпись, как на стойке
+import { labDocs, labRef, labRefIds } from './lab-docs.js';   // TG_LAB_BATCH_V1 — подтверждённые вместе — один документ
 
 export { digitsOf };
 
@@ -92,21 +94,15 @@ export function listDocuments(db, patientId, kinds = ['lab', 'conclusion', 'diag
 
   // Анализы: у лаборатории НЕТ строки в visit_documents (результат выводится из
   // lab_results — см. комментарий в laboratory.js), поэтому собираем сами.
-  // Единица выдачи — одна лабораторная услуга: это то, что пациент сдавал.
+  // TG_LAB_BATCH_V1 — единица выдачи — ДОКУМЕНТ анализов (lab-docs.js): готовый
+  // заказ — один, подтверждённые порознь — каждый свой. Было — по строке на анализ.
+  // 'labo:<анализ>' — «документ, где сейчас этот анализ»: все номера в кнопку не
+  // поместились бы (callback_data — 64 байта), а заказ с тех пор мог стать готовым.
   if (allow.has('lab')) {
-    const rows = db.prepare(
-      `SELECT vs.id AS vsid, MAX(lr.verified_at) AS ready_at, COUNT(*) AS n,
-              COALESCE(s.name,'Лабораторное исследование') AS service_name, v.visit_date
-         FROM lab_results lr
-         JOIN visit_services vs ON vs.id = lr.visit_service_id
-         JOIN visits v          ON v.id  = vs.visit_id
-         LEFT JOIN services s   ON s.id  = vs.service_id
-        WHERE v.patient_id = ? AND lr.verified_at IS NOT NULL
-        GROUP BY vs.id
-        ORDER BY ready_at DESC`).all(patientId);
-    for (const r of rows) {
-      out.push({ kind: 'lab', ref: `lab:${r.vsid}`, title: r.service_name,
-        date: r.ready_at || r.visit_date, count: r.n });
+    for (const d of labDocs(db, { patientId })) {
+      const n = d.orderIds.length;
+      out.push({ kind: 'lab', ref: n === 1 ? d.ref : 'labo:' + d.orderIds[0],
+        title: d.names.join(', '), date: d.readyAt, count: n });
     }
   }
 
@@ -166,19 +162,70 @@ export function listDocuments(db, patientId, kinds = ['lab', 'conclusion', 'diag
 export function buildDocument(db, ref, patientId) {
   const [kind, idRaw] = String(ref || '').split(':');
   const id = Number(idRaw);
-  if (!kind || !Number.isInteger(id) || id <= 0) return null;
+  const several = kind === 'labs';   // TG_LAB_BATCH_V1 — 'labs:25,26,27'
+  if (!kind || (!several && (!Number.isInteger(id) || id <= 0))) return null;
 
   const patient = db.prepare('SELECT * FROM patients WHERE id = ?').get(patientId);
   if (!patient) return null;
 
-  if (kind === 'lab') return buildLab(db, id, patient);
+  if (several) return buildLabSet(db, labRefIds(ref), patient);
+  if (kind === 'labo') {
+    const doc = labDocs(db, { patientId: patient.id }).find((d) => d.orderIds.includes(id));
+    return doc ? buildLabSet(db, doc.orderIds, patient, doc.complete) : null;
+  }
+  if (kind === 'lab') return buildLabSet(db, [id], patient);
   if (kind === 'doc') return buildSigned(db, id, patient);
   if (kind === 'file') return buildFile(db, id, patient);
   if (kind === 'invoice') return buildInvoice(db, id, patient);
   return null;
 }
 
-function buildLab(db, vsid, patient) {
+// TG_LAB_BATCH_V1 — один документ на несколько анализов: у каждого своя таблица
+// со своим номером, как у «Бланка» лаборатории и печати в карте пациента.
+// Один анализ — документ прежний (имя услуги, номер заявки в шапке).
+// Хоть один анализ не собрался (чужой, снова открыт на правку) — документа нет:
+// молча выдать неполный набор хуже, чем не выдать.
+function buildLabSet(db, ids, patient, complete = null) {
+  if (!ids.length || new Set(ids).size !== ids.length) return null;
+  const parts = ids.map((id) => labPart(db, id, patient));
+  if (parts.some((p) => !p)) return null;
+  const one = parts.length === 1 ? parts[0] : null;
+  const rows = parts.flatMap((p) => p.rows);
+  // LAB_SHEET_HEAD_V1 — шапка та же, что в лаборатории и карте: «Заявка
+  // LAB-xxxxxx» (раньше бот печатал голый номер без префикса), «Приём» —
+  // забор или день визита, «Выдан» — проверка или последний ввод. Пациент
+  // в Telegram получает ТОТ ЖЕ документ, что и на стойке. Номер заявки — только
+  // у одного анализа: общего номера у нескольких нет.
+  const { dateIn, dateOut, confirmedAt } = labIssueDates({   // LAB_CONFIRMED_TIME_V1 — и время подтверждения
+    visitDate: parts[0].head.visit_date,
+    collectedAt: parts.map((p) => p.head.sample_collected_at).filter(Boolean).sort()[0] || null,
+    verifiedAt: labMaxDate(rows, 'verified_at'),
+    lastEnteredAt: labMaxDate(rows, 'entered_at'),
+  });
+  const signers = [...new Set(rows.map((r) => r.verified_by).filter((v) => v != null))]
+    .map((id) => (db.prepare('SELECT full_name FROM users WHERE id = ?').get(id) || {}).full_name || '');
+  const ready = complete != null ? complete
+    : !one && labDocs(db, { patientId: patient.id }).some((d) => d.complete && d.ref === labRef(ids));
+  return {
+    mode: 'pdf', type: 'lab',
+    ref: labRef(ids),
+    title: one ? one.head.service_name : 'Результаты анализов',
+    idLine: one ? labAccession(ids[0]) : '',
+    ...(one ? {} : { fileTag: dateOut || '', names: parts.map((p) => p.head.service_name), complete: ready }),
+    data: {
+      ...patientHead(patient),
+      requestNo: one ? labAccession(ids[0]) : '',
+      dateIn,
+      dateOut,
+      confirmedAt,   // LAB_CONFIRMED_TIME_V1
+      ...labSignerData(signers),   // PRINT_PERFORMER_V1
+      groups: parts.map((p) => p.group),
+    },
+  };
+}
+
+// Один анализ: строка заказа, его подтверждённые показатели и таблица бланка.
+function labPart(db, vsid, patient) {
   // Принадлежность услуги пациенту проверяем ЗАПРОСОМ, а не доверяем ссылке:
   // ref приходит из callback-кнопки Telegram, то есть снаружи.
   const head = db.prepare(
@@ -246,34 +293,9 @@ function buildLab(db, vsid, patient) {
     } catch { matrixPart = {}; }
   }
 
-  const verifier = db.prepare(
-    `SELECT u.full_name FROM lab_results lr LEFT JOIN users u ON u.id = lr.verified_by
-      WHERE lr.visit_service_id = ? AND lr.verified_by IS NOT NULL LIMIT 1`).get(vsid);
-
-  // LAB_SHEET_HEAD_V1 — шапка та же, что в лаборатории и карте: «Заявка
-  // LAB-xxxxxx» (раньше бот печатал голый номер без префикса), «Приём» —
-  // забор или день визита, «Выдан» — проверка или последний ввод. Пациент
-  // в Telegram получает ТОТ ЖЕ документ, что и на стойке.
-  const { dateIn, dateOut, confirmedAt } = labIssueDates({   // LAB_CONFIRMED_TIME_V1 — и время подтверждения
-    visitDate: head.visit_date,
-    collectedAt: head.sample_collected_at,
-    verifiedAt: labMaxDate(rows, 'verified_at'),
-    lastEnteredAt: labMaxDate(rows, 'entered_at'),
-  });
   return {
-    mode: 'pdf', type: 'lab',
-    title: head.service_name,
-    idLine: labAccession(vsid),
-    data: {
-      ...patientHead(patient),
-      requestNo: labAccession(vsid),
-      dateIn,
-      dateOut,
-      confirmedAt,   // LAB_CONFIRMED_TIME_V1
-      labChief: (verifier && verifier.full_name) || '',
-      labChiefSpec: 'Врач клинической лабораторной диагностики',
-      groups: [{ title: head.service_name + ' · № ' + labAccession(vsid), tests, ...matrixPart }],   // TG_LAB_MATRIX_V1
-    },
+    head, rows,
+    group: { title: head.service_name + ' · № ' + labAccession(vsid), tests, ...matrixPart },   // TG_LAB_MATRIX_V1
   };
 }
 

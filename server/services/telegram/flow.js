@@ -379,7 +379,8 @@ async function showDocuments(db, token, chatId, link, patientId, deps) {
   }
 
   const rows = docs.map((d) => [{
-    text: `${KIND_LABEL[d.kind] || '📄'} · ${shortDate(d.date)} · ${trim(d.title, 28)}`,
+    // TG_LAB_BATCH_V1 — общий документ анализов: сколько их в нём
+    text: `${KIND_LABEL[d.kind] || '📄'}${d.kind === 'lab' && d.count > 1 ? ` (${d.count})` : ''} · ${shortDate(d.date)} · ${trim(d.title, 28)}`,
     callback_data: `g:${patient.id}:${d.ref}`,
   }]);
   return reply(db, token, chatId,
@@ -431,11 +432,15 @@ export async function deliver(db, token, chatId, link, patientId, ref, deps = {}
   if (trigger === 'pull' && rateExceeded(db, chatId)) {
     return reply(db, token, chatId, T.tooFast, {}, deps);
   }
+  // TG_LAB_BATCH_V1 — пациент документ не просил (push) — «не удалось» ему не пишем:
+  // анализ могли открыть на правку, пока очередь до него дошла. false — не отправлено.
+  const push = trigger === 'push';
   const patient = assertOwned(db, link, patientId);
-  if (!patient) return reply(db, token, chatId, T.noPatients, {}, deps);
+  if (!patient) return push ? false : reply(db, token, chatId, T.noPatients, {}, deps);
 
   const built = buildDocument(db, ref, patient.id);
-  if (!built) return reply(db, token, chatId, T.failed, {}, deps);
+  if (!built) return push ? false : reply(db, token, chatId, T.failed, {}, deps);
+  ref = built.ref || ref;   // TG_LAB_BATCH_V1 — в журнал выдач — какие именно анализы ушли
 
   // Вид определяем ПО СОБРАННОМУ документу, а не по префиксу ref: ref пришёл
   // из кнопки, то есть снаружи, а 'doc:' раскрывается в conclusion или diag
@@ -446,7 +451,7 @@ export async function deliver(db, token, chatId, link, patientId, ref, deps = {}
     : built.type === 'lab' ? 'lab'
     : built.type === 'invoice' ? 'invoice' : 'conclusion';
   if (!allowedKinds(db).includes(docKind)) {
-    return reply(db, token, chatId, T.failed, {}, deps);
+    return push ? false : reply(db, token, chatId, T.failed, {}, deps);
   }
 
   // Автоотправка защищена уникальным индексом «один документ в чат — один раз»,
@@ -473,19 +478,20 @@ export async function deliver(db, token, chatId, link, patientId, ref, deps = {}
       await sendDocument(token, chatId, fs.readFileSync(abs), built.name,
         { caption: escapeHtml(built.title || ''), ...deps });
     } else {
-      const pdf = await renderPdf(db, {
+      const pdf = await (deps.renderPdf || renderPdf)(db, {
         type: built.type, data: built.data, title: built.title, idLine: built.idLine,
         chromePath: chromePath(db),
       });
       await sendDocument(token, chatId, pdf, fileNameFor(built),
-        { caption: `<b>${escapeHtml(built.title || '')}</b>`, ...deps });
+        { caption: captionFor(built), ...deps });
     }
     db.prepare(
       `UPDATE telegram_deliveries SET status='sent', sent_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
         WHERE id = ?`).run(deliveryId);
     // В ленте переписки выданный документ виден строкой — иначе сотрудник
     // читает вопрос пациента «где мой анализ?» и не видит, что анализ ушёл.
-    logMessage(db, chatId, 'out', '📄 ' + (built.title || 'Документ'), { kind: 'document' });
+    logMessage(db, chatId, 'out', '📄 ' + (built.title || 'Документ') + (built.names ? ': ' + built.names.join(', ') : ''), { kind: 'document' });
+    return true;
   } catch (e) {
     db.prepare('UPDATE telegram_deliveries SET status=?, error=? WHERE id = ?')
       .run('failed', String((e && e.message) || e).slice(0, 500), deliveryId);
@@ -514,9 +520,22 @@ function touch(db, chatId) {
   db.prepare(`UPDATE telegram_links SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
                WHERE chat_id = ? AND revoked_at IS NULL`).run(String(chatId));
 }
+// TG_LAB_BATCH_V1 — под общим документом анализов — что в нём, и «все готовы», когда
+// готов весь заказ: часть этих анализов пациент мог получить раньше отдельно.
+// Подпись к файлу в Telegram — не длиннее 1024 знаков, поэтому список с пределом.
+const CAPTION_NAMES = 12;
+function captionFor(built) {
+  const lines = ['<b>' + escapeHtml(built.title || '') + '</b>'];
+  if (built.names) {
+    if (built.complete) lines.push('Barcha tahlillar tayyor · Все анализы готовы');
+    lines.push(...built.names.slice(0, CAPTION_NAMES).map((n) => '• ' + escapeHtml(trim(n, 60))));
+    if (built.names.length > CAPTION_NAMES) lines.push('… +' + (built.names.length - CAPTION_NAMES));
+  }
+  return lines.join('\n');
+}
 function fileNameFor(built) {
   const safe = String(built.title || 'document').replace(/[^\wА-Яа-яЁё\- ]+/g, '').trim().slice(0, 40) || 'document';
-  return `${safe} ${built.idLine || ''}`.trim() + '.pdf';
+  return `${safe} ${built.idLine || built.fileTag || ''}`.trim() + '.pdf';   // TG_LAB_BATCH_V1 — у общего документа вместо номера — дата
 }
 function shortDate(iso) {
   if (!iso) return '';
