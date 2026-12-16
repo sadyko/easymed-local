@@ -850,7 +850,7 @@ function bedDetailModal(bed, ward, adm, root) {
 
         // Каталог и врачи грузятся параллельно; список услуг рисуем сразу, как
         // он пришёл, — ждать врачей незачем, фильтр по врачу просто появится.
-        supabase.from('services').select('id, name, price, is_lab, type').eq('active', 1).order('name').limit(2000)
+        supabase.from('services').select('id, name, price, is_lab, type').eq('active', 1).order('name')
             .then(({ data }) => { servicesAll = data || []; paintChips(); paintCatalog(); });
         supabase.from('users').select('id, full_name, service_rates').eq('role', 'doctor').eq('is_active', 1).order('full_name')
             .then(({ data }) => {

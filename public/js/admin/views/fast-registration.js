@@ -1587,7 +1587,7 @@ export function openFastRegistrationDialog({ onNavigate, onSaved, openWizard = n
     (async () => {
         try {
             const [svcRes, docRes, srcRes] = await Promise.all([
-                supabase.from('services').select('id, name, price, tax_rate, requires_doctor, active, category_id, ' + ROUTE_SELECT).eq('active', true).order('name').limit(1000),   // ROUTE_SELECT: DIAG_ROUTE_V1 — маршрут группы «Консультации»
+                supabase.from('services').select('id, name, price, tax_rate, requires_doctor, active, category_id, ' + ROUTE_SELECT).eq('active', true).order('name'),   // ROUTE_SELECT: DIAG_ROUTE_V1 — маршрут группы «Консультации»
                 // EASYMED_DOCTOR_DETECTION — список врачей проверяет is_doctor, а
                 // не role: у администратора-врача роли 'doctor' нет вовсе.
                 // DIAG_ROUTE_V1 (D1) — и все, кому услуга отмечена в «Услугах и ставках» (медсестра на УЗИ):

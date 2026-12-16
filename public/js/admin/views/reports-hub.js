@@ -327,7 +327,7 @@ export function selectChoices(o, loaded) {
 // JOURNALS_V1_SERVICE — каталог для окна выбора: все услуги, и отключённые
 // тоже — журнал за прошлый год спрашивает и про снятую с прайса услугу.
 function loadServiceCatalog() {
-    return supabase.from('services').select('id, name, active').order('name').limit(10000)
+    return supabase.from('services').select('id, name, active').order('name')
         .then(({ data, error }) => {
             if (error) throw new Error(error.message || String(error));
             return data || [];

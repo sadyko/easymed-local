@@ -134,7 +134,7 @@ export async function renderPackagesEditor(container, { onBack = null, readOnly 
     async function load() {
         const [p, s] = await Promise.all([
             supabase.from('service_templates').select('*').eq('is_package', 1).order('name').limit(500),
-            supabase.from('services').select('id, name, name_uz, price, type, is_lab, active, online_booking').order('name').limit(5000),
+            supabase.from('services').select('id, name, name_uz, price, type, is_lab, active, online_booking').order('name'),
         ]);
         if (p.error) throw p.error;
         if (s.error) throw s.error;

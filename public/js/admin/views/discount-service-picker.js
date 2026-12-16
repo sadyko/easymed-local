@@ -184,7 +184,7 @@ export function discountServicesField(initialIds, emptyHint = 'Ничего не
   el.load = async () => {
     try {
       const [s, t, c] = await Promise.all([
-        supabase.from('services').select('id,name,type,type_id,category_id').eq('active', 1).order('name').limit(5000),
+        supabase.from('services').select('id,name,type,type_id,category_id').eq('active', 1).order('name'),
         supabase.from('service_types').select('id,name').order('name'),
         supabase.from('service_categories').select('id,name').order('name'),
       ]);
@@ -274,7 +274,7 @@ export function discountRatesField(initialRates) {
   el.load = async () => {
     try {
       const [s, t, c] = await Promise.all([
-        supabase.from('services').select('id,name,type,type_id,category_id').eq('active', 1).order('name').limit(5000),
+        supabase.from('services').select('id,name,type,type_id,category_id').eq('active', 1).order('name'),
         supabase.from('service_types').select('id,name').order('name'),
         supabase.from('service_categories').select('id,name').order('name'),
       ]);

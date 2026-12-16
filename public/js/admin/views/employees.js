@@ -420,7 +420,7 @@ async function paint(root) {
             const [dep, br, sv, st, sc] = await Promise.all([
                 supabase.from('departments').select('id, name').eq('active', 1).order('name'),
                 supabase.from('branches').select('id, name, show_public').eq('active', 1).order('name'),   // DOCTOR_PROFILE_V1 — скрытое здание прячет врача (карточка и список)
-                supabase.from('services').select('id, name, price, is_lab, type, type_id, category_id').eq('active', 1).order('name').limit(1000),
+                supabase.from('services').select('id, name, price, is_lab, type, type_id, category_id').eq('active', 1).order('name'),
                 // RATES_FILTERS_V2 — type and category, the clinic's own words,
                 // as filters next to the group (owner: «add not only groups,
                 // but category and type filters too for editing»).

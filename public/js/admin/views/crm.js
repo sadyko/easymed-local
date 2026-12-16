@@ -2674,7 +2674,7 @@ async function paint() {
             .then(({ data }) => { svcTypes = data || []; paintSvcChips(); });
         // CRM_REAL_BOOKING_V1 — duration_minutes: слот спрашивается на ту же
         // длительность, которую возьмёт сервер при записи.
-        supabase.from('services').select('id, name, price, requires_doctor, duration_minutes, type, type_id, is_lab').eq('active', 1).order('name').limit(1000).then(({ data }) => {
+        supabase.from('services').select('id, name, price, requires_doctor, duration_minutes, type, type_id, is_lab').eq('active', 1).order('name').then(({ data }) => {
             svcCatalog = data || [];
             paintSvcChips();
             // Правка существующей заявки — подтягиваем её строки услуг.

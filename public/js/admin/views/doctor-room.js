@@ -254,7 +254,7 @@ function orderServiceModal(visit, onOrdered) {
         h('footer', { class: 'modal-foot' }, h('span', { class: 'grow' }), h('button', { class: 'btn', type: 'button', onclick: close }, 'Close')),
     ));
     document.body.appendChild(overlay);
-    supabase.from('services').select('id, name, price, is_lab').eq('active', 1).order('name').limit(500).then(({ data, error }) => {
+    supabase.from('services').select('id, name, price, is_lab').eq('active', 1).order('name').then(({ data, error }) => {
         if (error) { listWrap.appendChild(h('div', { style: { color: 'var(--crit-600)', padding: '12px' } }, error.message)); return; }
         all = data || []; renderList();
     });
