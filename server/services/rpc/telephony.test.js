@@ -363,9 +363,10 @@ test('provider RPCs: admin-only counting extra roles; the secret never crosses t
   assert.equal(saved.kind, 'onlinepbx');
   assert.deepEqual(saved.secret_set, { auth_key: true });
   const list = telephonyProvidersList(db, {}, admin);
-  // MOIZVONKI_V1 — видов два: экран предлагает завести и «Мои Звонки».
+  // MOIZVONKI_V1, ASTERISK_V1 — экран предлагает завести и «Мои Звонки», и свою АТС.
   assert.deepEqual(list.kinds, [{ kind: 'onlinepbx', label: 'onlinePBX' },
-                                { kind: 'moizvonki', label: 'Мои Звонки' }]);
+                                { kind: 'moizvonki', label: 'Мои Звонки' },
+                                { kind: 'asterisk', label: 'Asterisk' }]);
   assert.equal(list.providers.length, 1);
   assert.equal(JSON.stringify(list).includes('AUTH'), false, 'auth_key is server-only');
 

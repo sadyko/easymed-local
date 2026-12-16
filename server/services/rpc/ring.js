@@ -62,7 +62,8 @@ function ownCalls(db, user, calls) {
   const row = db.prepare('SELECT pbx_extension FROM users WHERE id = ?').get(user && user.id ? user.id : 0) || {};
   const ext = String(row.pbx_extension || '').trim();
   if (!ext) return [];
-  return calls.filter((c) => String(c.callee || '') === ext || String(c.caller || '') === ext);
+  return calls.filter((c) => String(c.callee || '') === ext || String(c.caller || '') === ext
+    || (Array.isArray(c.exts) && c.exts.includes(ext)));   // ASTERISK_V1 — звонит группе, и моей трубке тоже
 }
 
 function clinicIdOf(dataDir) {

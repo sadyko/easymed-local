@@ -29,6 +29,8 @@ import { ensureMoizvonkiRouting } from './moizvonki-routing.js';   // MOIZVONKI_
 import { pbxOptions, recordProviderPoll, noteProviderCall, providerKind, providerConfig, providerSecrets,
          providerCursor, saveProviderCursor, getProviderRow } from './providers.js';   // FIX_318_V1 (C6) — свой курсор у подключения
 import { recordingUrlOf } from './recording.js';   // CALL_RECORDING_V1
+import { syncAsterisk, closeAsterisk } from './asterisk.js';   // ASTERISK_V1 — своя АТС клиники
+import { noteEvent } from './live.js';   // ASTERISK_V1 — «Звонит» из её же событий
 import { uzE164 } from '../../../public/js/admin/views/crm-phone-match.js';   // UZ_PHONE_V1
 
 // Cursor overlap. Binotel's since-methods key on the call's startTime; a call
@@ -223,9 +225,28 @@ async function performPoll(db, opts = {}) {
   // Licence check every tick, not once at boot: a module granted at the next
   // check-in (or lapsing mid-day) must take effect without a restart. One
   // licence for the whole feature: Binotel and every other provider alike.
-  if (!hasModule(db)) return;
+  if (!hasModule(db)) { closeAsterisk(db); return; }   // ASTERISK_V1 — модуля нет, и соединения с АТС нет
+  // ASTERISK_V1 — первой: у неё нет истории, и каждая секунда без соединения — это
+  // незаписанные звонки; медленный ответ облачной телефонии её не задерживает.
+  await pollAsterisk(db, opts);
   await pollBinotel(db, opts);
   await pollProviders(db, opts);
+}
+
+// ASTERISK_V1 — у своей АТС опрашивать нечего: проход лишь следит, что соединения
+// включённых линий живы (asterisk.js), а звонки приходят сами, событиями. Звонки
+// между своими сюда не доходят вовсе: их отсеивает asterisk-calls.js.
+async function pollAsterisk(db, { asteriskOpts } = {}) {
+  let rows = [];
+  try { rows = db.prepare('SELECT * FROM telephony_providers WHERE enabled = 1 ORDER BY id').all().filter((p) => providerKind(p) === 'asterisk'); }
+  catch { return; }
+  await syncAsterisk(db, rows, {
+    onCall: (id, c) => {
+      try { recordCall(db, { ...c, general_call_id: `asterisk:${id}:${c.id}`, is_new_call: null, raw: c }, 'poll', { id, kind: 'asterisk' }); }
+      catch (e) { console.warn('[telephony] asterisk call not recorded:', e && e.message); }
+    },
+    onLive: (id, ev) => noteEvent(db, { ...ev, uuid: `asterisk:${id}:${ev.id}` }),
+  }, asteriskOpts);
 }
 
 async function pollBinotel(db, { fetchImpl, timeoutMs, maxBytes } = {}) {
@@ -548,6 +569,7 @@ export function schedulePolling(db, opts = {}) {
       if (timer) clearTimeout(timer);
       timer = null;
       armFn = null;
+      closeAsterisk(db);   // ASTERISK_V1
     },
   };
 }

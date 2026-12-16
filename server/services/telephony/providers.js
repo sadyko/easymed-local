@@ -23,6 +23,10 @@
 import { pbxAuthShared, pbxCall, pbxHistory, normalizeDomain } from './onlinepbx.js';   // ONLINEPBX_KEY_SHARE_V1 — pbxAuthShared
 import { mzHistory, normalizeMzDomain } from './moizvonki.js';   // MOIZVONKI_V1
 import { ensureMoizvonkiRouting } from './moizvonki-routing.js';   // MOIZVONKI_V2 — свои правила «звонок → заявка»
+import { amiTest, normalizeAmiAddress } from './ami.js';   // ASTERISK_V1
+import { parseStaffNumbers } from './asterisk-calls.js';   // ASTERISK_V1
+import { rpcT } from '../server-message.js';   // ASTERISK_V1
+import { ensureAsteriskRouting } from './asterisk-routing.js';   // ASTERISK_V1 — свои статусы «звонок → заявка»
 
 export class ProviderError extends Error {
   constructor(message, status = 400) { super(message); this.message = message; this.status = status; }
@@ -52,7 +56,44 @@ export const KINDS = {
     requiredToEnable: { config: ['domain', 'user_name'], secret: ['api_key'] },
     requiredMessage: 'Чтобы включить «Мои Звонки», укажите адрес, почту сотрудника и ключ API.',
   },
+  // ASTERISK_V1 (2026-12-16, владелец: «telephony is local and not cloud version …
+  // build on asterisk and similar to pbx, isabell or any other») — своя АТС в сети
+  // клиники: FreePBX, Issabel, чистый Asterisk. Поля, которых нет у облачных:
+  //   user_name + ami_secret — пользователь AMI (станция заводит его отдельно);
+  //   context, out_prefix, number_format — как эта станция звонит наружу;
+  //   staff_numbers — номера своих сверх коротких внутренних: звонки с ними в CRM
+  //   не идут (asterisk-calls.js parseStaffNumbers).
+  asterisk: {
+    label: 'Asterisk',
+    publicFields: ['domain', 'user_name', 'default_extension', 'context', 'out_prefix', 'number_format', 'staff_numbers'],
+    secretFields: ['ami_secret'],
+    requiredToEnable: { config: ['domain', 'user_name'], secret: ['ami_secret'] },
+    requiredMessage: 'Чтобы включить свою АТС, укажите её адрес, имя пользователя AMI и пароль.',
+  },
 };
+
+// ASTERISK_V1 — поле «своей АТС» в том виде, в каком его можно хранить; непонятное
+// не сохраняется с тихой поправкой, а называется вслух.
+function asteriskField(f, raw) {
+  const v = String(raw == null ? '' : raw).trim();
+  if (f === 'domain') {
+    const d = normalizeAmiAddress(v);
+    if (v && !d) throw new ProviderError('Адрес АТС — вида 192.168.1.50: адрес станции в сети клиники.', 400);
+    return d;
+  }
+  if (f === 'context') {
+    if (v && !/^[\w.-]{1,80}$/.test(v)) throw new ProviderError('Контекст исходящих — одно слово латиницей, например from-internal.', 400);
+    return v;
+  }
+  if (f === 'staff_numbers') {
+    const { bad } = parseStaffNumbers(v);
+    if (bad.length) throw rpcT(ProviderError, 'Не разобрали номера сотрудников: {list}. Пишите через запятую: 100000-100099, 998901234567.', { list: bad.slice(0, 3).join(', ') }, 400);
+    return v.slice(0, 2000);
+  }
+  if (f === 'out_prefix') return v.replace(/\D+/g, '').slice(0, 6);
+  if (f === 'number_format') return v === 'short' ? 'short' : 'full';
+  return v.replace(/[\r\n\0]+/g, ' ').slice(0, 200);
+}
 
 const MIN_POLL = 10;
 const MAX_POLL = 3600;
@@ -116,6 +157,10 @@ export function saveProvider(db, args = {}, userId = null) {
   const inCfg = args.config && typeof args.config === 'object' ? args.config : {};
   const inSec = args.secret && typeof args.secret === 'object' ? args.secret : {};
   for (const f of def.publicFields) {
+    if (kind === 'asterisk') {   // ASTERISK_V1 — у каждого поля значение по умолчанию есть сразу
+      cfg[f] = asteriskField(f, inCfg[f] === undefined ? cfg[f] : inCfg[f]);
+      continue;
+    }
     if (inCfg[f] === undefined) continue;
     // ADMIN_ROWS_GRANTABLE_V1 (ревью I2) — адрес «Моих Звонков» только *.moizvonki.ru.
     if (f === 'domain' && kind === 'moizvonki') {
@@ -156,6 +201,7 @@ export function saveProvider(db, args = {}, userId = null) {
     // MOIZVONKI_V2 — у «Моих Звонков» свои правила «звонок → заявка»; заводятся
     // при сохранении подключения, чтобы карточка правил показывала их сразу.
     if (kind === 'moizvonki') ensureMoizvonkiRouting(db);
+    if (kind === 'asterisk') ensureAsteriskRouting(db);   // ASTERISK_V1
     return rowToPublic(getProviderRow(db, existing.id));
   }
   // kind ЗАПОЛНЯЕТСЯ ЛЕГЕНДОЙ: старый CHECK принимает только 'onlinepbx', а
@@ -164,6 +210,7 @@ export function saveProvider(db, args = {}, userId = null) {
       VALUES ('onlinepbx', @vendor, @name, @enabled, @config, @secret, @poll)`)
     .run({ vendor: kind, name, enabled: enabled ? 1 : 0, config: JSON.stringify(cfg), secret: JSON.stringify(sec), poll });
   if (kind === 'moizvonki') ensureMoizvonkiRouting(db);   // MOIZVONKI_V2
+  if (kind === 'asterisk') ensureAsteriskRouting(db);   // ASTERISK_V1
   return rowToPublic(getProviderRow(db, info.lastInsertRowid));
 }
 
@@ -245,7 +292,20 @@ export const TEST_MESSAGES = {
 // Тот же набор причин, но ИМЕНЕМ ПРОВАЙДЕРА: администратор видит «Нет связи с
 // „Моими Звонками“», а не «Нет связи с onlinePBX» на экране «Моих Звонков».
 // TEST_MESSAGES остаётся как есть — на него уже ссылаются экран и тесты.
+// ASTERISK_V1 — станция стоит в клинике: интернет ни при чём, и каждая причина
+// называет, что проверить на самой АТС.
+const ASTERISK_TEST_MESSAGES = {
+  bad_credentials: 'АТС не приняла вход. Проверьте имя и пароль пользователя AMI и что в его настройке «permit» разрешён адрес этого компьютера.',
+  pbx_offline:     'АТС не отвечает по этому адресу. Проверьте адрес, что АТС включена, что на ней включён AMI и что порт 5038 открыт для этого компьютера.',
+  no_permission:   'АТС приняла вход, но не разрешает читать звонки. Дайте пользователю AMI право read: call.',
+  old_version:     'На АТС слишком старый Asterisk: нужна версия 12 или новее.',
+  bad_response:    'По этому адресу отвечает не АТС Asterisk. Проверьте адрес и порт: обычно это 5038.',
+  server_error:    'АТС ответила отказом. Проверьте права пользователя AMI.',
+};
+const ASTERISK_NO_DIAL = 'Звонки в журнал пойдут, но кнопка «Позвонить» работать не будет: дайте пользователю AMI право write: originate.';
+
 export function testMessage(reason, kind = 'onlinepbx') {
+  if (kind === 'asterisk') return ASTERISK_TEST_MESSAGES[reason] || ASTERISK_TEST_MESSAGES.server_error;
   const name = (KINDS[kind] && KINDS[kind].label) || 'телефония';
   const by = {
     bad_credentials: `Адрес или ключ API не подходят. Проверьте данные в личном кабинете «${name}».`,
@@ -263,7 +323,7 @@ export function testMessage(reason, kind = 'onlinepbx') {
  * сохранённые. Проверка — настоящий запрос истории за последнюю минуту:
  * ключ выдан, домен отвечает, история читается.
  */
-export async function testProvider(db, args = {}, { pbxHistoryImpl = pbxHistory, pbxAuthImpl = pbxAuthShared, mzHistoryImpl = mzHistory } = {}) {   // ONLINEPBX_KEY_SHARE_V1 — общий ключ, new=true лишь запасным
+export async function testProvider(db, args = {}, { pbxHistoryImpl = pbxHistory, pbxAuthImpl = pbxAuthShared, mzHistoryImpl = mzHistory, amiTestImpl = amiTest, amiTimeouts } = {}) {   // ONLINEPBX_KEY_SHARE_V1 — общий ключ, new=true лишь запасным
   const row = args.id ? getProviderRow(db, args.id) : null;
   const cfg = row ? providerConfig(row) : {};
   const sec = row ? providerSecrets(row) : {};
@@ -273,6 +333,17 @@ export async function testProvider(db, args = {}, { pbxHistoryImpl = pbxHistory,
   // каждом запросе. Поэтому проверка короче — один безобидный запрос истории,
   // который никому не звонит.
   const kind = providerKind(row) || String(args.kind || 'onlinepbx');
+  // ASTERISK_V1 — войти и выйти: истории у станции нет, спрашивать нечего, зато видно права.
+  if (kind === 'asterisk') {
+    const r = await amiTestImpl({
+      address: typed(args.config && args.config.domain) || cfg.domain,
+      username: typed(args.config && args.config.user_name) || cfg.user_name || '',
+      secret: typed(args.secret && args.secret.ami_secret) || sec.ami_secret || '',
+      timeouts: amiTimeouts,
+    });
+    if (!r.ok) return { ok: false, reason: r.reason, message: testMessage(r.reason, 'asterisk') };
+    return { ok: true, can_dial: r.can_dial, note: r.can_dial === false ? ASTERISK_NO_DIAL : '' };
+  }
   if (kind === 'moizvonki') {
     const mzDomain = normalizeMzDomain(typed(args.config && args.config.domain) || cfg.domain);
     const userName = typed(args.config && args.config.user_name) || cfg.user_name || '';

@@ -28,6 +28,7 @@ import { buildSyncContext, call as syncCall, vendorBlocker } from '../api/public
 import { loadSyncIdentity, SYNC_KEY_FILE } from '../api/sync-identity.js';
 import { readSettingsRow } from './settings.js';
 import { RING, ANSWER, END } from './pbx-event.js';
+import { asteriskLive } from './asterisk.js';   // ASTERISK_V1
 import path from 'node:path';
 
 /** Спрос панели живёт полминуты: опрос раз в 2 с продлевает его, закрытая программа — нет. */
@@ -107,6 +108,12 @@ export function noteEvent(db, ev, now = Date.now()) {
       state: 'ringing', was_answered: false, since: ev.at, answered_at: null, ended_at: null, updated: now, ...enrich(db, number) };
     calls.set(ev.uuid, c);
   }
+  // ASTERISK_V1 — своя АТС говорит, у каких трубок звонит сейчас (exts) и кто снял:
+  // группа звонит сразу многим, и список меняется, пока звонок идёт.
+  if (Array.isArray(ev.exts) && ev.event !== END && c.state !== 'ended') {
+    c.exts = ev.exts.slice();
+    if (ev.direction === 'in') c.callee = ev.callee; else c.caller = ev.caller;
+  }
   if (ev.event === ANSWER) { c.state = 'answered'; c.was_answered = true; c.answered_at = ev.at; }
   else if (ev.event === END) {
     c.state = 'ended'; c.ended_at = ev.at;
@@ -160,6 +167,7 @@ export function liveSource(db, dataDir, { keyPath = path.join(dataDir, SYNC_KEY_
   if (!reason) return { source: 'relay', reason: '' };
   const row = readSettingsRow(db) || {};
   if (row.ring_token && row.public_base_url) return { source: 'direct', reason };
+  if (asteriskLive(db)) return { source: 'direct', reason };   // ASTERISK_V1 — события своей АТС приходят сюда сами
   return { source: 'off', reason };
 }
 

@@ -32,6 +32,8 @@
 import { binotelDial } from './binotel.js';
 import { pbxCallNow, normalizeDomain } from './onlinepbx.js';
 import { mzDial, normalizeMzDomain } from './moizvonki.js';
+import { asteriskDial } from './asterisk.js';   // ASTERISK_V1
+import { parseAmiAddress } from './ami.js';   // ASTERISK_V1
 import { getCredentials, readSettingsRow } from './settings.js';
 import { listProviders, getProviderRow, pbxOptions, providerConfig, providerSecrets } from './providers.js';
 
@@ -47,6 +49,11 @@ export const DIAL_MESSAGES = {
   bad_response:    'Ответ телефонии не удалось разобрать. Попробуйте ещё раз.',
   rate_limited:    'Телефония просит звонить реже: подождите несколько секунд.',
   not_auth:        'Телефония не приняла ключ доступа. Проверьте настройки подключения.',
+  // ASTERISK_V1 — своя АТС в клинике.
+  pbx_offline:     'АТС клиники не отвечает. Проверьте, что она включена и в одной сети с главным компьютером.',
+  no_permission:   'АТС не разрешает программе звонить. Дайте пользователю AMI право write: originate.',
+  old_version:     'На АТС слишком старый Asterisk: нужна версия 12 или новее.',
+  phone_busy:      'Ваша трубка занята. Завершите разговор и позвоните ещё раз.',
 };
 
 export function dialMessage(reason) {
@@ -133,7 +140,8 @@ export function dialProvider(db) {
     const full = getProviderRow(db, p.id);
     const cfg = providerConfig(full);
     const ok = (p.kind === 'onlinepbx' && normalizeDomain(cfg.domain))
-            || (p.kind === 'moizvonki' && normalizeMzDomain(cfg.domain));
+            || (p.kind === 'moizvonki' && normalizeMzDomain(cfg.domain))
+            || (p.kind === 'asterisk' && parseAmiAddress(cfg.domain));   // ASTERISK_V1
     if (ok) lines.push({ key: 'pbx:' + p.id, kind: p.kind, row: full, lastCall: p.last_call_at || '' });
   }
   if (!lines.length) return null;
@@ -164,7 +172,7 @@ export function dialProvider(db) {
  * Не бросает НИКОГДА: отказ — это слово из словаря выше, а не исключение.
  */
 export async function dialCall(db, { extension = '', phone = '' } = {}, seams = {}) {
-  const { binotelDialImpl = binotelDial, pbxCallNowImpl = pbxCallNow, mzDialImpl = mzDial } = seams;
+  const { binotelDialImpl = binotelDial, pbxCallNowImpl = pbxCallNow, mzDialImpl = mzDial, asteriskOpts } = seams;
 
   const ext = String(extension || '').trim();
 
@@ -212,6 +220,7 @@ export async function dialCall(db, { extension = '', phone = '' } = {}, seams = 
       const { key, secret } = getCredentials(db);
       return binotelDialImpl(fromExt, dial, { key, secret });
     }
+    if (via.kind === 'asterisk') return asteriskDial(db, via.row, fromExt, dial, asteriskOpts);   // ASTERISK_V1
     const c = providerConfig(via.row);
     return pbxCallNowImpl(normalizeDomain(c.domain), fromExt, dial, pbxOptions(db, via.row));
   };
@@ -226,7 +235,7 @@ export async function dialCall(db, { extension = '', phone = '' } = {}, seams = 
     for (const fromExt of tried) {
       const r = await attempt(fromExt);
       if (r.ok) {
-        const id = via.kind === 'binotel' ? (r.call_id || '') : ((r.data && (r.data.data || r.data.uuid)) || '');
+        const id = via.kind !== 'onlinepbx' ? (r.call_id || '') : ((r.data && (r.data.data || r.data.uuid)) || '');
         // `from` возвращается наверх: оператор должен знать, какая трубка сейчас
         // зазвонит, особенно когда номер выбрала программа, а не человек.
         return { ok: true, provider: via.kind, call_id: String(id || ''), from: fromExt };

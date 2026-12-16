@@ -316,6 +316,7 @@ const READ_ONLY_RPCS = new Set([
 // для журнала входа от имени это действие — он выдаёт пароль трубки.
 const LOCKED_READS = new Set([
   'telephony_settings_get', 'telephony_providers_list', 'telephony_recent_calls', 'telephony_dispositions',
+  'telephony_station_calls',   // ASTERISK_V1 — последние звонки АТС из памяти соединения
 ]);
 
 // The way back in. These must work while locked or a clinic that wants to pay

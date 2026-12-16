@@ -52,7 +52,7 @@ import { askRecordingUntilReady, recordingMessage, RECORDING_WAITING, RECORDING_
 import { MIN_DIGITS, POLL_MS, DIAL_CARD_TTL_MS, digitsOf, tail9, cleanTyped, groupTyped, canDial, outcomeOf, talkLabel,
          timeLabel, groupCalls, filterCalls, justCalled, matchDialed, initialsOf, whoIs } from '../crm-phone-logic.js';
 // CALL_RING_V1 — блок «Звонит»: какой живой звонок показать, как назвать, когда пискнуть.
-import { pickRinging, ringLabel, ringWord, beepDue, audioContextOf, ringTone, BEEP_EVERY_MS } from '../crm-ring-logic.js';
+import { pickRinging, ringsAt, ringLabel, ringWord, beepDue, audioContextOf, ringTone, BEEP_EVERY_MS } from '../crm-ring-logic.js';
 // SOFTPHONE_V1 — телефон Easy-Med: его состояние (softphone.js), браузер и слова причин (softphone-browser.js).
 import { getSoftphone, reasonText, endText, listDevices, canChooseOutput, onDeviceChange, micTest, savedDevice, saveDevice, setOutputDevice }
     from '../softphone-browser.js';
@@ -1022,7 +1022,7 @@ function paintRing({ call: c, others, foreign }) {
     if (c.patient && c.patient.mrn) chips.push(h('span', { class: 'cph-chip t' }, trf('Карта {mrn}', { mrn: c.patient.mrn })));
     if (c.lead) chips.push(h('span', { class: 'cph-chip' }, 'Заявка на доске'));
     if (!known) chips.push(h('span', { class: 'cph-chip' }, 'Номер не знаком'));
-    if (foreign) chips.push(h('span', { class: 'cph-chip' }, trf('на трубке {ext}', { ext: c.callee })));
+    if (foreign) chips.push(h('span', { class: 'cph-chip' }, trf('на трубке {ext}', { ext: ringsAt(c).join(', ') })));
     const actions = [];
     if (c.patient && P.ctx && typeof P.ctx.onNavigate === 'function' && isRouteAllowed('patient-card')) {
         actions.push(h('button', { class: 'btn btn-primary btn-sm', type: 'button', 'data-cph-ring-patient': '',

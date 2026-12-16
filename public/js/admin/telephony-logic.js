@@ -205,7 +205,7 @@ export function shapeCalls(data) {
 
 // Vendor names are brands, not words: they render the same in ru/uz/en and
 // are deliberately NOT dictionary keys.
-const PROVIDER_LABELS = { binotel: 'Binotel', onlinepbx: 'onlinePBX', moizvonki: 'Мои Звонки' };   // MOIZVONKI_V1
+const PROVIDER_LABELS = { binotel: 'Binotel', onlinepbx: 'onlinePBX', moizvonki: 'Мои Звонки', asterisk: 'Asterisk' };   // MOIZVONKI_V1, ASTERISK_V1
 
 /** kind → brand name; unknown kinds show their raw key; absent → Binotel (see shapeCalls). */
 export function providerLabel(kind) {
@@ -241,6 +241,10 @@ const REASON_LABELS = {
     // MOIZVONKI_V2 — обход истории упёрся в предел страниц за один проход:
     // звонки записаны, но самые старые из пачки могли не попасть.
     too_many_calls:  'Звонков слишком много за один проход',
+    // ASTERISK_V1 — своя АТС: интернет ни при чём.
+    pbx_offline:     'АТС не отвечает',
+    no_permission:   'АТС не разрешает читать звонки',
+    old_version:     'На АТС слишком старый Asterisk',
 };
 export function reasonLabel(code) {
     if (typeof code !== 'string' || code.trim() === '') return DASH;
@@ -275,6 +279,11 @@ export function shapeProviders(data) {
                 // MOIZVONKI_V1 — почта сотрудника: у «Моих Звонков» она заменяет
                 // внутренний номер (звонит смартфон этого человека).
                 user_name: typeof cfg.user_name === 'string' ? cfg.user_name : '',
+                // ASTERISK_V1 — как своя АТС звонит наружу и чьи номера — свои.
+                context: typeof cfg.context === 'string' ? cfg.context : '',
+                out_prefix: typeof cfg.out_prefix === 'string' ? cfg.out_prefix : '',
+                number_format: cfg.number_format === 'short' ? 'short' : 'full',
+                staff_numbers: typeof cfg.staff_numbers === 'string' ? cfg.staff_numbers : '',
                 auth_key_set: !!set.auth_key,
                 // Ключ у каждого вида зовётся по-своему (auth_key, api_key), а
                 // экрану нужно знать только ОДНО: сохранён ли он вообще. Иначе
@@ -341,7 +350,16 @@ export function shapeDispositions(data) {
 // not; a missing one is «creates nothing», which is what leadFromCall does
 // without a rule row.
 export const MZ_OUTCOMES = ['ANSWER', 'NOANSWER'];
+// ASTERISK_V1 — статусы своей АТС в порядке, в котором о них думают: ответили,
+// пропустили, не соединилось. Незнакомый, который она всё-таки пришлёт, — следом.
+export const ASTERISK_OUTCOMES = ['ANSWER', 'NOANSWER', 'BUSY', 'CANCEL', 'CONGESTION', 'CHANUNAVAIL'];
 export function routingRowsFor(kind, rows) {
+    if (kind === 'asterisk') {
+        const all = Array.isArray(rows) ? rows : [];
+        return [...ASTERISK_OUTCOMES.map((code) => all.find((r) => r && r.disposition === code)
+            || { disposition: code, seen_count: 0, last_seen_at: null, documented: true, action: 'ignore', stage_key: null }),
+        ...all.filter((r) => r && r.seen_count > 0 && !ASTERISK_OUTCOMES.includes(r.disposition))];
+    }
     if (kind !== 'moizvonki') return rows;
     const list = Array.isArray(rows) ? rows : [];
     return MZ_OUTCOMES.map((code) => list.find((r) => r && r.disposition === code)
@@ -352,6 +370,26 @@ export function routingRowsFor(kind, rows) {
 const MZ_OUTCOME_LABELS = { ANSWER: 'Отвеченный входящий', NOANSWER: 'Пропущенный входящий' };
 export function mzOutcomeLabel(code) {
     return MZ_OUTCOME_LABELS[String(code || '').toUpperCase()] || String(code || '');
+}
+
+/**
+ * ASTERISK_V1 — telephony_station_calls → строки проверки статусов: время, кто,
+ * кому, как понят, чем кончился. Понят не по-человечески — служебный: в CRM он,
+ * как и звонок между своими, не идёт.
+ */
+const STATION_KINDS = {
+    internal: { label: 'Между своими — в CRM не идёт', tone: '' },
+    in:       { label: 'Входящий от пациента', tone: 'ok' },
+    out:      { label: 'Исходящий пациенту', tone: 'ok' },
+    unknown:  { label: 'Служебный — в CRM не идёт', tone: '' },
+};
+export function shapeStationCalls(data) {
+    const list = data && Array.isArray(data.calls) ? data.calls : [];
+    return { live: !!(data && data.live), rows: list.filter((c) => c && typeof c === 'object').map((c) => {
+        const kind = Object.hasOwn(STATION_KINDS, c.kind) ? c.kind : 'unknown';
+        return { time: timeLabel(c.at), from: String(c.from || '') || DASH, to: String(c.to || '') || DASH,
+            kind, kindLabel: STATION_KINDS[kind].label, tone: STATION_KINDS[kind].tone, outcome: dispositionLabel(c.disposition) };
+    }) };
 }
 
 /** last_poll_at / last_call_at status values — one door for the view, same tolerant parsing as the call table. */

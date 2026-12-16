@@ -17,6 +17,9 @@ const LIVE_STATES = new Set(['ringing', 'answered', 'ended']);
  * что сорвался (ended без ответа — «Пропущен» на 15 секунд). hidden — звонки,
  * которые оператор убрал «Скрыть». ext — трубка оператора: если звонит чужой
  * добавочный, блок помечается foreign (без звука).
+ *
+ * ASTERISK_V1 — своя АТС говорит, у каких трубок звонит сейчас (exts): группе —
+ * сразу у нескольких. Чужой звонок — тот, где моей среди них нет.
  */
 export function pickRinging(calls, { hidden = new Set(), ext = '' } = {}) {
     const list = (calls || []).filter((c) => c && c.direction === 'in' && LIVE_STATES.has(c.state)
@@ -24,8 +27,16 @@ export function pickRinging(calls, { hidden = new Set(), ext = '' } = {}) {
     if (!list.length) return null;
     list.sort((a, b) => (b.updated || 0) - (a.updated || 0));
     const call = list[0];
-    const foreign = !!(ext && call.callee && String(call.callee) !== String(ext));
+    const at = ringsAt(call);
+    const foreign = !!(ext && at.length && !at.includes(String(ext)));
     return { call, others: list.length - 1, foreign };
+}
+
+/** На каких трубках звонок: список станции, иначе один набранный номер. */
+export function ringsAt(call) {
+    if (!call) return [];
+    if (Array.isArray(call.exts) && call.exts.length) return call.exts.map(String);
+    return call.callee ? [String(call.callee)] : [];
 }
 
 /** Имя для блока: пациент, иначе заявка, иначе номер. */

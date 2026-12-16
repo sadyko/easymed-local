@@ -212,13 +212,15 @@ export function listDispositions(db, provider) {
   // The empty disposition is excluded: calls.disposition DEFAULTs to '' (mig
   // 076) for a call recorded before it ended, and DISPOSITION_RE forbids an
   // empty key — a rule for it could not be saved even if it were offered.
+  // ASTERISK_V1 — у своей АТС свой набор статусов: в её таблице считаются только её звонки.
+  const own = provider === 'asterisk' ? provider : null;
   const observed = db.prepare(`
     SELECT UPPER(TRIM(disposition)) AS disposition,
            COUNT(*)                 AS seen_count,
            MAX(started_at)          AS last_seen_at
       FROM calls
-     WHERE TRIM(disposition) <> ''
-     GROUP BY UPPER(TRIM(disposition))`).all();
+     WHERE TRIM(disposition) <> '' AND (@own IS NULL OR provider = @own)
+     GROUP BY UPPER(TRIM(disposition))`).all({ own });
 
   const byCode = new Map();
   for (const r of observed) {

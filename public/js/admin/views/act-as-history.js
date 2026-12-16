@@ -107,6 +107,7 @@ const RPC_LABELS = {
     telephony_ring_token_rotate: 'Новый адрес событий станции',
     telephony_recent_calls: 'Последние звонки',
     telephony_dispositions: 'Исходы звонков',
+    telephony_station_calls: 'Проверка звонков АТС',   // ASTERISK_V1
     telephony_settings_get: 'Настройки телефонии',
     telephony_providers_list: 'Провайдеры телефонии',
     // FIX_318_V1 — «Реферирование» и бот для врачей-источников

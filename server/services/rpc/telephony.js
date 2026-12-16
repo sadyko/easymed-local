@@ -15,6 +15,7 @@ import { publicSettings, saveSettings, getCredentials, listDispositions, Setting
 import { binotelCall } from '../telephony/binotel.js';
 import { wakePolling } from '../telephony/poller.js';
 // TELEPHONY_PROVIDERS_V1 — провайдеры кроме Binotel.
+import { rpcT } from '../server-message.js';   // ASTERISK_V1
 import { listProviders, saveProvider, deleteProvider, testProvider, ProviderError, KINDS,
          getProviderRow, pbxOptions, providerConfig, providerSecrets, providerKind } from '../telephony/providers.js';
 // CALL_FROM_CRM_V1 — один разъём набора на все телефонии.
@@ -25,6 +26,8 @@ import { pbxHistory, pbxRecordingUrl, pbxAuthShared, normalizeDomain } from '../
 // CALL_RECORDING_REASONS_V1 — сроки «запись готовится» и повтора: одно место с экраном.
 import { RECORDING_NOT_READY_WINDOW_MS, RECORDING_SERVER_RETRY_MS, RECORDING_SERVER_RETRY_REASONS,
          recordingFailReason } from '../../../public/js/shared/call-recording.js';   // CALL_RECORDING_NOT_READY_ERR_V1 — recordingFailReason
+import { normalizeAmiAddress } from '../telephony/ami.js';   // ASTERISK_V1
+import { asteriskSeen } from '../telephony/asterisk.js';   // ASTERISK_V1
 import { normalizeMzDomain } from '../telephony/moizvonki.js';   // ADMIN_ROWS_GRANTABLE_V1 (ревью I2)
 
 export class RpcError extends Error {
@@ -171,6 +174,14 @@ export function telephonyDispositions(db, args, user) {
 // FORGET_BINOTEL_V1 — «удалить» Binotel: его строка настроек остаётся, но
 // становится пустой, как в новой клинике. Админское действие, как и все
 // остальные в этом разделе.
+// ASTERISK_V1 — ПРОВЕРКА СТАТУСОВ ПРИ НАСТРОЙКЕ: последние звонки своей АТС и как
+// программа их поняла — между своими (в CRM не идёт), входящий, исходящий, чем
+// кончился. Только память соединения (asterisk.js): звонков между своими в базе нет.
+export function telephonyStationCalls(db, args, user) {
+  requireLevel(db, user, 'view');
+  return asteriskSeen(db, args && args.id);
+}
+
 export function telephonyForgetBinotel(db, _args, user) {
   requireLevel(db, user, 'delete');
   const out = forgetBinotel(db);
@@ -215,7 +226,8 @@ function domainChangeRefusal(existing, a, user) {
   const typed = a && a.config && typeof a.config.domain === 'string' ? a.config.domain.trim() : '';
   if (!typed) return null;
   const kind = providerKind(existing);
-  const norm = kind === 'moizvonki' ? normalizeMzDomain(typed) : normalizeDomain(typed);
+  const norm = kind === 'moizvonki' ? normalizeMzDomain(typed)
+    : kind === 'asterisk' ? normalizeAmiAddress(typed) : normalizeDomain(typed);   // ASTERISK_V1
   if (norm && norm === String(providerConfig(existing).domain || '')) return null;
   const secretFields = (KINDS[kind] && KINDS[kind].secretFields) || [];
   const reentered = secretFields.some((f) => a.secret && typeof a.secret[f] === 'string' && a.secret[f].trim());
@@ -244,7 +256,11 @@ export async function telephonyProviderSave(db, args, user, { pbxAuthImpl = pbxA
 
   let out;
   try { out = saveProvider(db, a, user && user.id ? user.id : null); }
-  catch (e) { if (e instanceof ProviderError) throw new RpcError(e.message, e.status); throw e; }
+  catch (e) {
+    if (!(e instanceof ProviderError)) throw e;
+    // ASTERISK_V1 — фраза со значением внутри («Не разобрали номера: …») едет шаблоном: иначе экран её не переведёт.
+    throw e.template ? rpcT(RpcError, e.template, e.params, e.status) : new RpcError(e.message, e.status);
+  }
   wakePolling();
   return out;
 }

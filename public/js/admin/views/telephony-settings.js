@@ -49,6 +49,7 @@ import {
     statusTime, textOrDash, isNotImplemented, shapeDispositions, pluralRu,
     providerLabel, providerStatus, reasonLabel, shapeProviders,
     routingRowsFor, mzOutcomeLabel,   // MOIZVONKI_IN_TELEPHONY_V1
+    shapeStationCalls,   // ASTERISK_V1
 } from '../telephony-logic.js';
 // Плитка провайдера несёт устойчивый пастельный оттенок по своему виду —
 // тот же приём, что у карточек врачей: Binotel всегда одного цвета.
@@ -172,6 +173,10 @@ function paint() {
             refs.body.appendChild(pbxConnectionCard(p));
             refs.body.appendChild(pbxPollingCard(p));
             if (p.kind === 'moizvonki') refs.body.appendChild(mzHelpCard());   // MOIZVONKI_IN_TELEPHONY_V1
+            if (p.kind === 'asterisk') {   // ASTERISK_V1 — как понята каждая запись станции и что завести на самой АТС
+                refs.body.appendChild(stationCheckCard(p));
+                refs.body.appendChild(asteriskHelpCard());
+            }
             if (p.kind === 'onlinepbx') refs.body.appendChild(ringAddressCard());   // CALL_RING_V1 — адрес событий звонков для кабинета станции
         }
     }
@@ -348,7 +353,8 @@ function kindPicker() {
                 : []),
             ...state.kinds.map((k) => h('button', { class: 'btn', type: 'button',
                 onclick: () => { state.draftKind = k.kind; state.selected = 'new'; state.picking = false; paint(); } },
-                Icon('Phone', { size: 13 }), ' ', k.label))));
+                Icon('Phone', { size: 13 }), ' ',
+                k.kind === 'asterisk' ? 'Своя АТС на Asterisk (FreePBX, Issabel)' : k.label))));   // ASTERISK_V1
 }
 
 async function loadProviders() {
@@ -401,6 +407,35 @@ const CONNECTION_FIELDS = {
         domainRequired: 'Введите адрес кабинета.',
         extraRequired: 'Введите почту сотрудника.',
     },
+    // ASTERISK_V1 — АТС стоит в самой клинике. Полей больше трёх (more): станции
+    // звонят наружу по-разному, а свои номера программа обязана отличать от
+    // пациентов — владелец: «internal calls … wont show on the crm».
+    asterisk: {
+        hint: 'АТС стоит в клинике и работает на Asterisk: FreePBX, Issabel и другие. Для программы на ней заводят отдельного пользователя AMI — как это сделать, написано ниже, в «Как подключить».',
+        domainLabel: 'Адрес АТС в сети клиники',
+        domainPlaceholder: 'например, 192.168.1.50',
+        secretField: 'ami_secret',
+        secretLabel: 'Пароль пользователя AMI',
+        secretSavedLabel: 'Пароль пользователя AMI: сохранён (заменить)',
+        secretPlaceholder: 'пароль, который задали этому пользователю на АТС',
+        extraField: 'user_name',
+        extraLabel: 'Имя пользователя AMI',
+        extraPlaceholder: 'например, easymed',
+        testNeedsExtra: true,
+        domainRequired: 'Введите адрес АТС.',
+        extraRequired: 'Введите имя пользователя AMI.',
+        secretRequired: 'Введите пароль пользователя AMI.',
+        more: [
+            { f: 'staff_numbers', label: 'Номера сотрудников: звонки с ними в CRM не идут', placeholder: 'например, 100000-100099, 998901234567',
+              hint: 'Короткие номера, от 2 до 5 цифр, считаются внутренними всегда. Допишите через запятую длинные внутренние номера и мобильные врачей и администраторов.' },
+            { f: 'default_extension', width: '160px', label: 'Внутренний номер, с которого звонить пациенту', placeholder: 'например, 101',
+              hint: 'С него звонит программа, если у сотрудника в карточке нет своего внутреннего номера.' },
+            { f: 'number_format', label: 'Как АТС набирает номер пациента', options: [['full', '998901234567 — с кодом страны'], ['short', '901234567 — девять цифр']] },
+            { f: 'out_prefix', width: '160px', label: 'Цифра для выхода на городскую линию', placeholder: 'если нужна: 9' },
+            { f: 'context', width: '240px', label: 'Контекст исходящих звонков', placeholder: 'from-internal',
+              hint: 'У FreePBX и Issabel это from-internal: оставьте поле пустым. Другое имя подскажет техник АТС.' },
+        ],
+    },
 };
 const connFields = (kind) => CONNECTION_FIELDS[kind] || CONNECTION_FIELDS.onlinepbx;
 
@@ -447,7 +482,21 @@ function pbxConnectionCard(p) {
         value: (p && p[F.extraField]) || '', placeholder: F.extraPlaceholder,
     });
     card.appendChild(field(F.extraLabel, extInput));
-    card.appendChild(h('div', { class: 'muted', style: { fontSize: '12.5px', margin: '-6px 0 14px' } }, F.extraHint));
+    if (F.extraHint) card.appendChild(h('div', { class: 'muted', style: { fontSize: '12.5px', margin: '-6px 0 14px' } }, F.extraHint));
+
+    // ASTERISK_V1 — остальные поля подключения, если они у этого вида есть.
+    const moreInputs = (F.more || []).map((m) => {
+        const cur = p && p[m.f] != null ? String(p[m.f]) : '';
+        const el = m.options
+            ? h('select', { 'data-tel-more': m.f, style: { width: '100%', maxWidth: '360px' } },
+                ...m.options.map(([v, label]) => h('option', { value: v, selected: (cur || m.options[0][0]) === v ? true : null }, label)))
+            : h('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', 'data-tel-more': m.f,
+                style: { width: m.width || '100%' }, value: cur, placeholder: m.placeholder || '' });
+        card.appendChild(field(m.label, el));
+        if (m.hint) card.appendChild(h('div', { class: 'muted', style: { fontSize: '12.5px', margin: '-6px 0 14px' } }, m.hint));
+        return [m.f, el];
+    });
+    const moreConfig = () => Object.fromEntries(moreInputs.map(([f, el]) => [f, String(el.value || '').trim()]));
 
     const resultLine = h('div', { role: 'status', style: { marginTop: '10px', fontSize: '13.5px', minHeight: '18px' } });
     const setResult = (ok, text) => {
@@ -460,7 +509,7 @@ function pbxConnectionCard(p) {
     const payload = () => {
         const out = {
             kind, name: nameInput.value.trim(),
-            config: { domain: domainInput.value.trim(), [F.extraField]: extInput.value.trim() },
+            config: { domain: domainInput.value.trim(), [F.extraField]: extInput.value.trim(), ...moreConfig() },   // ASTERISK_V1
         };
         if (p) out.id = p.id;
         const key = keyInput.value.trim();
@@ -472,7 +521,7 @@ function pbxConnectionCard(p) {
         onclick: async () => {
             if (!domainInput.value.trim()) return toast(F.domainRequired || 'Введите домен АТС.', 'warn');
             if (F.extraRequired && !extInput.value.trim()) return toast(F.extraRequired, 'warn');   // MOIZVONKI_IN_TELEPHONY_V1 — без почты опрос не включится
-            if (!p && !keyInput.value.trim()) return toast('Введите ключ API.', 'warn');
+            if (!p && !keyInput.value.trim()) return toast(F.secretRequired || 'Введите ключ API.', 'warn');
             await run(saveBtn, async () => {
                 const saved = await rpc('telephony_provider_save', payload());
                 await loadProviders();
@@ -505,9 +554,10 @@ function pbxConnectionCard(p) {
                 resultLine.textContent = tr('Проверка…');
                 try {
                     const res = await rpc('telephony_provider_test', args);
-                    if (res && res.ok) setResult(true, tr('Подключение работает.'));
+                    // ASTERISK_V1 — note: вошли, но чего-то этому пользователю АТС не разрешено.
+                    if (res && res.ok) setResult(true, [tr('Подключение работает.'), res.note ? tr(res.note) : ''].filter(Boolean).join(' '));
                     // res.message — человеческая русская фраза от сервера.
-                    else setResult(false, (res && res.message) || tr('Не удалось подключиться.'));
+                    else setResult(false, (res && res.message && tr(res.message)) || tr('Не удалось подключиться.'));
                 } catch (e) {
                     if (isNotImplemented(e)) setResult(false, tr('Проверка недоступна: сервер ещё не обновлён.'));
                     else setResult(false, e.message || tr('Не удалось подключиться.'));
@@ -556,7 +606,9 @@ function pbxPollingCard(p) {
     card.appendChild(h('div', { class: 'muted', style: { fontSize: '12.5px', margin: '-6px 0 12px 26px' } },
         p.kind === 'moizvonki'   // MOIZVONKI_IN_TELEPHONY_V1 — у кабинета без АТС своя фраза
             ? 'Сохраняется сразу. Сервер клиники сам забирает новые звонки из кабинета «Моих Звонков» и записывает их в журнал; пропущенные и отвеченные становятся заявками CRM по правилам «Звонки → заявки».'
-            : 'Сохраняется сразу. Система сама опрашивает АТС и записывает новые звонки в журнал.'));
+            : p.kind === 'asterisk'   // ASTERISK_V1 — у своей АТС нет истории: записывается то, что программа слышала сама
+                ? 'Сохраняется сразу. Главный компьютер держит связь с АТС и записывает звонок, как только он закончился. Звонки, которые прошли, пока главный компьютер был выключен, в журнал не попадут.'
+                : 'Сохраняется сразу. Система сама опрашивает АТС и записывает новые звонки в журнал.'));
 
     const intInput = h('input', {
         type: 'number', min: '10', step: '1', style: { width: '120px' },
@@ -572,7 +624,8 @@ function pbxPollingCard(p) {
                 toast('Сохранено.', 'success');
             });
         } }, 'Сохранить интервал');
-    card.appendChild(field('Интервал опроса, секунд',
+    // ASTERISK_V1 — свою АТС не опрашивают: она присылает звонки сама, интервала нет.
+    if (p.kind !== 'asterisk') card.appendChild(field('Интервал опроса, секунд',
         h('div', { class: 'row', style: { gap: '8px', alignItems: 'center' } }, intInput, intBtn)));
 
     const statusRow = (label, value) => h('div', { class: 'muted', style: { fontSize: '13.5px', marginTop: '4px' } },
@@ -583,7 +636,8 @@ function pbxPollingCard(p) {
         statusRow('Последняя ошибка', reasonLabel(p.last_error))));
 
     card.appendChild(h('div', { class: 'muted', style: { fontSize: '12.5px', marginTop: '12px' } },
-        'Звонок появляется в журнале в течение минуты после завершения плюс один интервал опроса.'));
+        p.kind === 'asterisk' ? 'Звонок появляется в журнале сразу после завершения. Записи разговоров с этой АТС программа пока не получает.'   // ASTERISK_V1
+            : 'Звонок появляется в журнале в течение минуты после завершения плюс один интервал опроса.'));
 
     return h('div', { class: 'card', style: { marginBottom: '16px' } },
         h('div', { class: 'card-header' }, h('h3', null, Icon('Refresh', { size: 16 }), ' ', tr('Опрос звонков'))),
@@ -895,7 +949,64 @@ function selectedProvider() {
 // «Моих Звонков», иначе null — общие правила основного провайдера.
 function routingKind() {
     const p = selectedProvider();
-    return p && p.kind === 'moizvonki' ? 'moizvonki' : null;
+    return p && (p.kind === 'moizvonki' || p.kind === 'asterisk') ? p.kind : null;   // ASTERISK_V1 — у своей АТС свои статусы
+}
+
+// ASTERISK_V1 — ПРОВЕРКА СТАТУСОВ. Станции собирают звонок из каналов по-разному,
+// и верно ли программа отличает своих от пациентов, видно только по её же ответу:
+// три пробных звонка — и в таблице написано, как понят каждый.
+function stationCheckCard(p) {
+    const body = h('div', { style: { padding: '18px' }, 'data-station-check': '' });
+    const load = async () => {
+        let got;
+        try { got = shapeStationCalls(await rpc('telephony_station_calls', { id: p.id })); }
+        catch (e) {
+            clear(body);
+            body.appendChild(h('div', { class: 'muted' }, isNotImplemented(e) ? 'Проверка недоступна: сервер ещё не обновлён.' : (e.message || tr('Не удалось выполнить запрос.'))));
+            return;
+        }
+        clear(body);
+        body.appendChild(h('div', { style: { fontSize: '13.5px', lineHeight: '1.6' } },
+            'Сделайте три пробных звонка: между двумя сотрудниками, с мобильного в клинику и из клиники на мобильный. Каждый появится здесь, как только закончится. Если звонок сотрудника понят как звонок пациента, допишите его номер выше, в «Номера сотрудников».'));
+        if (!got.live) {
+            body.appendChild(h('div', { style: { marginTop: '10px', fontSize: '13.5px', color: 'var(--crit-700, #b03a3a)' }, 'data-station-off': '' },
+                'Связи с АТС сейчас нет: проверьте подключение и включите опрос.'));
+        }
+        if (got.rows.length) {
+            body.appendChild(h('table', { class: 'tbl', style: { width: '100%', marginTop: '12px' } },
+                h('thead', null, h('tr', null, ...['Время', 'Кто звонил', 'Кому', 'Как понят', 'Чем закончился'].map((x) => h('th', null, x)))),
+                h('tbody', null, ...got.rows.map((r) => h('tr', { 'data-station-kind': r.kind },
+                    h('td', null, r.time), h('td', { class: 'cell-mono' }, r.from), h('td', { class: 'cell-mono' }, r.to),
+                    h('td', null, Tag(r.kindLabel, { kind: r.tone })), h('td', null, r.outcome))))));
+        } else if (got.live) {
+            body.appendChild(h('div', { class: 'muted', style: { marginTop: '10px', fontSize: '13.5px' } }, 'После подключения звонков ещё не было.'));
+        }
+        const again = h('button', { class: 'btn btn-sm', type: 'button', 'data-station-reload': '', onclick: () => run(again, load) },
+            Icon('Refresh', { size: 13 }), ' ', tr('Обновить'));
+        body.appendChild(h('div', { style: { marginTop: '12px' } }, again));
+    };
+    load();
+    return h('div', { class: 'card', style: { marginBottom: '16px' } },
+        h('div', { class: 'card-header' }, h('h3', null, Icon('Check', { size: 16 }), ' ', tr('Проверка: как поняты звонки'))),
+        body);
+}
+
+// ASTERISK_V1 — что завести на самой АТС. Права — ровно те, что нужны: читать
+// звонки и звонить; permit — только адрес главного компьютера.
+const AMI_SAMPLE = ['[easymed]', 'secret = …', 'deny = 0.0.0.0/0.0.0.0', 'permit = 192.168.1.10/255.255.255.255', 'read = call', 'write = originate,reporting'];
+function asteriskHelpCard() {
+    const card = h('div', { style: { padding: '18px' } });
+    card.appendChild(h('ol', { style: { margin: '0 0 0 18px', lineHeight: '1.8' } },
+        h('li', null, 'Это делает техник АТС. Во FreePBX и Issabel откройте раздел «Asterisk Manager Users» и добавьте пользователя.'),
+        h('li', null, 'Задайте ему имя и длинный пароль. В «Permit» укажите только адрес главного компьютера клиники, в «Deny» — всех остальных.'),
+        h('li', null, 'Права: чтение — call, запись — originate и reporting. Больше ничего не нужно.'),
+        h('li', null, 'Откройте на АТС порт 5038 для главного компьютера. В интернет этот порт открывать нельзя.'),
+        h('li', null, 'Введите адрес, имя и пароль выше, нажмите «Проверить подключение», сохраните и включите опрос. Затем сделайте пробные звонки.')));
+    card.appendChild(h('div', { class: 'muted', style: { margin: '14px 0 6px', fontSize: '13.5px' } }, 'То же самое в файле manager.conf, адрес в «permit» замените на свой:'));
+    card.appendChild(h('pre', { class: 'cell-mono', style: { margin: '0', padding: '12px', border: '1px solid var(--ink-200)', borderRadius: '8px', fontSize: '12.5px', overflowX: 'auto' } }, AMI_SAMPLE.join('\n')));
+    return h('div', { class: 'card', style: { marginBottom: '16px' } },
+        h('div', { class: 'card-header' }, h('h3', null, Icon('Help', { size: 16 }), ' ', tr('Как подключить'))),
+        card);
 }
 
 // MOIZVONKI_IN_TELEPHONY_V1 — инструкция с бывшего отдельного экрана: у
@@ -1034,7 +1145,7 @@ function routingCard() {
     paintRouting();
     return h('div', { class: 'card', style: { marginBottom: '16px' } },
         h('div', { class: 'card-header' }, h('h3', null, Icon('Headset', { size: 16 }), ' ', tr('Звонки → заявки'),
-            routingKind() === 'moizvonki' ? [' · ', providerLabel('moizvonki')] : null)),   // MOIZVONKI_IN_TELEPHONY_V1
+            routingKind() ? [' · ', providerLabel(routingKind())] : null)),   // MOIZVONKI_IN_TELEPHONY_V1, ASTERISK_V1
         refs.routingBody);
 }
 
@@ -1094,13 +1205,18 @@ function paintRouting() {
         // поэтому правило задаётся один раз, а не на каждого провайдера.
     const mz = state.routingFor === 'moizvonki';
     const mzExists = state.providers.some((x) => x.kind === 'moizvonki');
-    const pbxExists = state.providers.some((x) => x.kind !== 'moizvonki');
+    const ast = state.routingFor === 'asterisk';   // ASTERISK_V1
+    const astExists = state.providers.some((x) => x.kind === 'asterisk');
+    const pbxExists = state.providers.some((x) => x.kind !== 'moizvonki' && x.kind !== 'asterisk');
     box.appendChild(h('div', { class: 'muted tel-route-note', style: { padding: '18px 18px 0' } },
         mz
             ? ['Каждый входящий звонок с телефонов сотрудников открывает карточку заявки по этим правилам; второй звонок того же человека в ближайшие три дня дописывается в его открытую карточку, а не заводит новую. Запись разговора остаётся в карточке — в её журнале звонков есть «Прослушать».',
                 ' ', 'Правила остальных линий — у их плиток выше.']
+            : ast ? ['Это статусы вашей АТС. Решите, из какого система сама делает заявку. Звонков между сотрудниками здесь нет: в CRM они не попадают.',
+                ' ', 'Правила остальных линий — у их плиток выше.']
             : ['Телефония сообщает, чем закончился каждый звонок. Здесь решается, из каких звонков система сама делает заявку и в какую колонку её кладёт.',
                 pbxExists ? [' ', 'Правила общие для всех подключённых АТС.'] : null,
+                astExists ? [' ', 'У своей АТС на Asterisk свои правила: выберите её плитку выше.'] : null,
                 mzExists ? [' ', 'У «Моих Звонков» свои правила: выберите их плитку выше.'] : null]));
 
     if (!state.routing.length) {

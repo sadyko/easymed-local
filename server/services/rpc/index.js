@@ -103,7 +103,7 @@ import { telegramSettingsGet, telegramSettingsSave, telegramTokenClear, telegram
 import { licenceStatus, licenceUnlock, licenceEnroll, moduleRequest } from './licence.js';   // LICENCE_CORE_V1
 import { aiSettingsGet, aiSettingsSave, aiFlags, aiKeySave, aiKeyClear, aiCallGet, aiCallScores } from './ai.js';   // AI_CHAT_V1
 import { telephonySettingsGet, telephonySettingsSave, telephonyTest, telephonyRecentCalls, telephonyDispositions,
-         telephonyProvidersList, telephonyProviderSave, telephonyProviderDelete, telephonyProviderTest,
+         telephonyProvidersList, telephonyProviderSave, telephonyProviderDelete, telephonyProviderTest, telephonyStationCalls,
          telephonyDial, crmLeadCalls, telephonyOperatorStats, telephonyCallRecording,
          telephonyForgetBinotel } from './telephony.js';   // TELEPHONY_V1 / TELEPHONY_ROUTING_V1 / TELEPHONY_PROVIDERS_V1
 import { telephonyPhoneMe, telephonyMyExtension, telephonyExtensions, telephonyCallLog,
@@ -898,6 +898,7 @@ export const RPC = {
   telephony_dispositions:   (db, args, user) => telephonyDispositions(db, args, user),
   // TELEPHONY_PROVIDERS_V1 — карточки провайдеров (onlinePBX и следующие).
   telephony_providers_list:  (db, args, user) => telephonyProvidersList(db, args, user),
+  telephony_station_calls:   (db, args, user) => telephonyStationCalls(db, args, user),   // ASTERISK_V1
   telephony_provider_save:   (db, args, user) => telephonyProviderSave(db, args, user),
   telephony_provider_delete: (db, args, user) => telephonyProviderDelete(db, args, user),
   // FORGET_BINOTEL_V1 — убрать подключение Binotel (строка настроек остаётся пустой).
