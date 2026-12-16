@@ -14,6 +14,22 @@ import { extensionUntil } from './unlock.js';
 // cut. Anything unexpected means "locked", which is safe, visible, and
 // recoverable by telephone.
 
+// LICENCE_SELF_HEAL_V1 — control_state: why the last check-in did not help (checkin.js noteProblem).
+export const CHECKIN_PROBLEM_KEY = 'checkin_problem';
+const PROBLEMS = new Set(['clock', 'rejected']);
+
+// The ladder knows two words, 'unpaid' and 'offline', and 'offline' covers everything
+// that is not money — including a wrong date on the clinic's own computer and an
+// install the vendor no longer knows. Both were shown as "no connection", and the
+// clinic went looking for a fault in the internet. Only that word is refined, and
+// only while there is something to explain.
+function withProblem(db, ladder) {
+  if (ladder.state === 'ok' || ladder.reason !== 'offline') return ladder;
+  let word = '';
+  try { word = db.prepare('SELECT value FROM control_state WHERE key = ?').get(CHECKIN_PROBLEM_KEY)?.value || ''; } catch { word = ''; }
+  return PROBLEMS.has(word) ? { ...ladder, reason: word } : ladder;
+}
+
 let _testPublicKey = null;
 /** Tests inject their own throwaway key. Never called in production. */
 export function __setPublicKeyForTests(key) { _testPublicKey = key; invalidateControlCache(); }   // LOCAL_SPEED_V1 — другой ключ — другой ответ проверки
@@ -164,7 +180,7 @@ export function controlState(db, dataDir, systemNow = new Date()) {
     .filter((d) => !Number.isNaN(d.getTime()));
   const until = dates.length ? new Date(Math.max(...dates.map((d) => d.getTime()))).toISOString() : null;
 
-  const ladder = ladderState({ validUntil: until, now, subscription: identity.subscription || 'active' });
+  const ladder = withProblem(db, ladderState({ validUntil: until, now, subscription: identity.subscription || 'active' }));   // LICENCE_SELF_HEAL_V1
 
   // Modules are granted only while unlocked. A lapsed clinic has none, which is
   // what makes the whole app fall back to the activation screen. Non-string

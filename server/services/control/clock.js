@@ -12,6 +12,8 @@
 const KEY_HIGH_WATER = 'clock_high_water';
 const KEY_ANOMALY    = 'clock_anomaly';
 const TOLERANCE_MS   = 5 * 60 * 1000;
+// A day: more than any time-zone mistake, far less than the fourteen days a licence lasts.
+const VENDOR_CLOCK_SLACK_MS = 24 * 60 * 60 * 1000;   // LICENCE_SELF_HEAL_V1
 
 function get(db, key) {
   return db.prepare('SELECT value FROM control_state WHERE key = ?').get(key)?.value ?? null;
@@ -90,6 +92,35 @@ export function effectiveNow(db, systemNow = new Date()) {
     put(db, KEY_HIGH_WATER, systemNow.toISOString());
   }
   return systemNow;
+}
+
+/**
+ * LICENCE_SELF_HEAL_V1 (2026-12-16, владелец: «one of our clinics become inactive
+ * for some reason … make sure that it never happens again»).
+ *
+ * The high-water mark only ever goes up, so ONE wrong reading from the future — a
+ * dead battery, a mistyped year in Windows — locked a paid, online clinic until
+ * that future date arrived: every freshly signed licence looked expired, and
+ * neither an unlock code nor a new activation could help, since both are dates
+ * too. A licence the vendor has just signed carries the one clock here that is
+ * not the clinic's: its issued_at. When it agrees with the computer's clock and
+ * the mark is far ahead of both, the mark is what is wrong, and it comes down.
+ *
+ * The defence this file exists for stays whole: the caller passes only a licence
+ * that arrived in a check-in, verified, and NEWER than the one on disk, so
+ * winding the clock back with an old licence in hand still changes nothing.
+ *
+ * @param {string} issuedAt   issued_at of that licence
+ * @returns {'healed'|'ok'|'wrong'|'unknown'}  'wrong' — the computer's clock itself is off
+ */
+export function trustVendorTime(db, issuedAt, systemNow = new Date()) {
+  const vendor = new Date(issuedAt);
+  if (!isValidDate(vendor) || !isValidDate(systemNow)) return 'unknown';
+  if (Math.abs(systemNow.getTime() - vendor.getTime()) > VENDOR_CLOCK_SLACK_MS) return 'wrong';
+  const stored = new Date(get(db, KEY_HIGH_WATER) || NaN);
+  if (!isValidDate(stored) || stored.getTime() - systemNow.getTime() <= VENDOR_CLOCK_SLACK_MS) return 'ok';
+  put(db, KEY_HIGH_WATER, systemNow.toISOString());
+  return 'healed';
 }
 
 /**

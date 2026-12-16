@@ -213,12 +213,17 @@ export function subscriptionBadge(lic, t = (s) => s) {
   if (lic.locked === true) {
     if (lic.reason === 'unpaid') return { kind: 'crit', label: 'Подписка не активна' };
     if (lic.reason === 'unlicensed') return { kind: 'crit', label: 'Лицензия недействительна' };
+    if (lic.reason === 'clock') return { kind: 'crit', label: 'Неверная дата на компьютере' };   // LICENCE_SELF_HEAL_V1
+    if (lic.reason === 'rejected') return { kind: 'crit', label: 'Easy-Med не узнаёт эту установку' };
     return { kind: 'crit', label: 'Нет связи с Easy-Med — система заблокирована' };
   }
   if (lic.state === 'warn' || lic.state === 'notice') {
     // Floor at 1, same defensive rule as renderLicenceBanner: these rungs are
     // structurally days>0, but a malformed payload must never print «0 дн.».
     const days = Math.max(1, Number(lic.days_left) || 0);
+    // LICENCE_SELF_HEAL_V1 — до блокировки ещё есть дни: назвать причину, а не «нет связи».
+    const why = lic.reason === 'clock' ? 'Неверная дата на компьютере' : lic.reason === 'rejected' ? 'Easy-Med не узнаёт эту установку' : '';
+    if (why) return { kind: lic.state === 'warn' ? 'warn' : 'info', label: why };
     const label = lic.reason === 'unpaid'
       ? fill(t('Подписка заканчивается через {days} дн.'), { days })
       : fill(t('Нет связи с Easy-Med {days} дн.'), { days });

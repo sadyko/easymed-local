@@ -163,6 +163,29 @@ test('licence_enroll: no internet reads as a connectivity problem, never as a ba
   );
 });
 
+// LICENCE_SELF_HEAL_V1 — менеджер создал клинику заново и прислал новый ключ. Он
+// заменяет прежний, только если Easy-Med прежнюю установку уже не знает (401).
+test('licence_enroll: новый ключ заменяет прежний только у установки, которую Easy-Med уже не узнаёт', async (t) => {
+  const asked = [];
+  const enrollImpl = async (dir, code, opts) => { asked.push(opts || null); return enrollOk(); };
+  const db = fresh();
+  t.after(() => { setDataDir(null); db.close(); });
+  const problem = (v) => db.prepare("INSERT OR REPLACE INTO control_state (key, value) VALUES ('checkin_problem', ?)").run(v);
+
+  // Лицензия кончилась, причина — «не узнаёт»: ключ заменяет.
+  setDataDir(licensedDataDir({ validUntil: '2020-01-01T00:00:00Z' }));
+  problem('rejected');
+  await licenceEnroll(db, { code: 'EM-7K4Q-9XZP' }, USER, { enrollImpl });
+  // Кончилась, но Easy-Med клинику знает (нет связи, неверная дата): не заменяет.
+  problem('clock');
+  await licenceEnroll(db, { code: 'EM-7K4Q-9XZP' }, USER, { enrollImpl });
+  // Лицензия жива: не заменяет, что бы ни было записано.
+  setDataDir(licensedDataDir({ validUntil: '2099-01-01T00:00:00Z' }));
+  problem('rejected');
+  await licenceEnroll(db, { code: 'EM-7K4Q-9XZP' }, USER, { enrollImpl });
+  assert.deepEqual(asked, [{ replace: true }, null, null]);
+});
+
 test('licence_enroll: an already-enrolled install is told so', async () => {
   const db = fresh();
   await assert.rejects(

@@ -29,7 +29,7 @@ import { tmpDir } from '../../test-helpers/tmpdir.js';   // TEST_TMPDIR_V1 — �
 // poller's callcenter gate) need a licence that GRANTS a module, signed the
 // same way — defaulted to none so every existing caller keeps the exact
 // fixture it always had.
-export function licensedDataDir({ modules = [] } = {}) {
+export function licensedDataDir({ modules = [], validUntil } = {}) {   // LICENCE_SELF_HEAL_V1 — validUntil: кончившаяся лицензия
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   __setPublicKeyForTests(publicKey);
 
@@ -40,7 +40,7 @@ export function licensedDataDir({ modules = [] } = {}) {
   const payload = {
     clinic_id: 'test-clinic', clinic_name: 'Test Clinic', modules,
     // Far enough out that no test suite will ever run past it.
-    valid_until: '2099-01-01T00:00:00Z', issued_at: '2026-08-01T00:00:00Z', nonce: 'fixture',
+    valid_until: validUntil || '2099-01-01T00:00:00Z', issued_at: '2026-08-01T00:00:00Z', nonce: 'fixture',
   };
   fs.writeFileSync(path.join(dir, 'licence.dat'), JSON.stringify({
     payload, sig: sign(null, Buffer.from(canonical(payload), 'utf8'), privateKey).toString('base64'),

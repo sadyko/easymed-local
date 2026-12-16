@@ -4,7 +4,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { verifyLicence } from './licence.js';
-import { invalidateControlCache } from './state.js';   // LOCAL_SPEED_V1
+import { invalidateControlCache, CHECKIN_PROBLEM_KEY } from './state.js';   // LOCAL_SPEED_V1, LICENCE_SELF_HEAL_V1
+import { trustVendorTime } from './clock.js';   // LICENCE_SELF_HEAL_V1
 import { buildStatsPayload as defaultBuildStatsPayload } from './metrics.js';
 import { assertControlUrlIsTestSafe } from './prod-guard.js';   // PROD_GUARD_V1
 // PUBLIC_API_V1 — открытая половина ключа подписи клиники для публичного сервера.
@@ -200,6 +201,26 @@ export function readJsonFile(file, { readFileSync = fs.readFileSync } = {}) {
     return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
   } catch { return null; }
 }
+// LICENCE_SELF_HEAL_V1 — why the last check-in did not help, in one word the lock
+// screen can act on (state.js): 'clock' — this computer's date is wrong;
+// 'rejected' — the vendor does not know this install; '' — nothing special, so the
+// old wording ("no connection") stands.
+const CERT_DATE_CODES = new Set(['CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID']);
+function certCodeOf(e) {
+  return String((e && e.cause && e.cause.code) || (e && e.code) || '');
+}
+function noteProblem(db, word) {
+  try {
+    if (word) controlStatePut(db, CHECKIN_PROBLEM_KEY, word);
+    else db.prepare('DELETE FROM control_state WHERE key = ?').run(CHECKIN_PROBLEM_KEY);
+  } catch (e) {
+    console.warn('[checkin] could not record why the check-in failed:', e && e.message);
+  }
+}
+function readIssuedAt(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')).payload.issued_at || ''; } catch { return ''; }
+}
+
 export function writeAtomic(file, content, { writeFileSync = fs.writeFileSync, renameSync = fs.renameSync } = {}) {
   const dir = path.dirname(file);
   const tmp = path.join(dir, `.${path.basename(file)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -359,6 +380,7 @@ async function performCheckin(db, dataDir, {
   writeFileSync,
   renameSync,
   buildStatsPayload = defaultBuildStatsPayload,
+  now = () => new Date(),   // LICENCE_SELF_HEAL_V1 — tests move the computer's clock
 } = {}) {
   try {
     const identityPath = path.join(dataDir, 'control.json');
@@ -461,6 +483,9 @@ async function performCheckin(db, dataDir, {
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (e) {
+      // LICENCE_SELF_HEAL_V1 — with the date wrong by months the site's certificate
+      // reads as expired or not yet valid: the internet is fine, the clock is not.
+      noteProblem(db, CERT_DATE_CODES.has(certCodeOf(e)) ? 'clock' : '');
       // Connection refused, DNS failure, timeout — all land here. Exactly the
       // "vendor is unreachable" case the whole file exists for.
       console.warn('[checkin] could not reach the control plane, will retry next hour:', e && e.message);
@@ -489,6 +514,10 @@ async function performCheckin(db, dataDir, {
     }
 
     if (!res.ok) {
+      // LICENCE_SELF_HEAL_V1 — 401 is the vendor saying "I do not know this install":
+      // retired, deleted or replaced by a new key. Not a connection fault, and the
+      // screen must not send the clinic to look for one.
+      noteProblem(db, res.status === 401 ? 'rejected' : '');
       console.warn('[checkin] control plane responded with status', res.status);
       return;
     }
@@ -569,6 +598,7 @@ async function performCheckin(db, dataDir, {
     // that keeps the clinic unlocked — has already landed safely. A stale
     // subscription WORD (money vs. offline wording) is a cosmetic gap that
     // heals on the next successful check-in; a lost licence renewal is not.
+    let problem = '';   // LICENCE_SELF_HEAL_V1 — '' | 'clock'
     if (body.licence) {
       let verified;
       try {
@@ -583,6 +613,15 @@ async function performCheckin(db, dataDir, {
         verified = { ok: false, reason: 'malformed' };
       }
       if (verified.ok) {
+        // LICENCE_SELF_HEAL_V1 — before the new licence replaces the old one: only a
+        // NEWER licence may speak for the time (see clock.js trustVendorTime).
+        try {
+          const before = readIssuedAt(path.join(dataDir, 'licence.dat'));
+          const at = verified.licence && verified.licence.issued_at;
+          if (at && !(Date.parse(before) >= Date.parse(at))) problem = trustVendorTime(db, at, now()) === 'wrong' ? 'clock' : '';
+        } catch (e) {
+          console.warn('[checkin] could not compare the clock with the licence:', e && e.message);
+        }
         try {
           writeAtomic(path.join(dataDir, 'licence.dat'), JSON.stringify(body.licence), { writeFileSync, renameSync });
         } catch (e) {
@@ -621,6 +660,7 @@ async function performCheckin(db, dataDir, {
       }
     }
 
+    noteProblem(db, problem);   // LICENCE_SELF_HEAL_V1
     try {
       controlStatePut(db, 'last_checkin_at', new Date().toISOString());
     } catch (e) {

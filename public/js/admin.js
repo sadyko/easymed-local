@@ -3726,6 +3726,9 @@ function renderLicenceBanner() {
     // placeholder precedent in STRINGS to follow instead.
     const msg = lic.reason === 'unpaid'
         ? `Подписка заканчивается через ${days} дн. Свяжитесь с менеджером Easy-Med.`
+        // LICENCE_SELF_HEAL_V1 — причина названа, пока до блокировки есть дни.
+        : lic.reason === 'clock' ? trf('Неверная дата на главном компьютере. Исправьте её в Windows, иначе через {days} дн. система заблокируется.', { days })
+        : lic.reason === 'rejected' ? trf('Easy-Med не узнаёт эту установку. Позвоните менеджеру Easy-Med, иначе через {days} дн. система заблокируется.', { days })
         : `Нет связи с Easy-Med ${days} дн. Проверьте интернет — иначе система заблокируется.`;
 
     const banner = h('div', { id: 'licence-banner', class: lic.state === 'warn' ? 'licence-warn' : 'licence-notice' },

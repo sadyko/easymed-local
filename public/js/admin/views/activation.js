@@ -34,7 +34,14 @@ export async function renderActivation(root, lic) {
     // only enrollment creates). First run gets its own screen instead.
     if (reason === 'not_enrolled') return renderEnrollment(root);
 
-    const heading = reason === 'unpaid' ? 'Подписка не активна' : 'Нет связи с Easy-Med';
+    // LICENCE_SELF_HEAL_V1 — четыре разные причины и четыре разных действия. Раньше
+    // всё, что не деньги, называлось «Нет связи», и клиника искала поломку в интернете.
+    const WHY = {
+        unpaid:   ['Подписка не активна', ''],
+        clock:    ['Неверная дата на компьютере', 'На главном компьютере клиники сбились дата или время. Исправьте их в Windows, перезапустите Easy-Med и через минуту обновите эту страницу. Ключ и код не нужны.'],
+        rejected: ['Easy-Med не узнаёт эту установку', 'Клинику отключили в Easy-Med или ей выдали новый ключ. Позвоните менеджеру Easy-Med. Если он дал новый ключ, введите его здесь.'],
+    };
+    const [heading, whatToDo] = WHY[reason] || ['Нет связи с Easy-Med', ''];
 
     // Populated below, once (if) the licence_status RPC answers with a
     // challenge. Starts empty rather than absent so the layout doesn't jump
@@ -49,7 +56,7 @@ export async function renderActivation(root, lic) {
     const statusEl = h('div', { class: 'act-status', role: 'status' });
 
     const input = h('input', {
-        type: 'text', class: 'act-input', placeholder: 'XXXXX-XXXXX',
+        type: 'text', class: 'act-input', placeholder: reason === 'rejected' ? 'EM-XXXX-XXXX' : 'XXXXX-XXXXX',
         autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false',
     });
 
@@ -64,7 +71,13 @@ export async function renderActivation(root, lic) {
         statusEl.className = 'act-status';
         statusEl.textContent = '';
         try {
-            const { error } = await supabase.rpc('licence_unlock', { code: input.value });
+            // LICENCE_SELF_HEAL_V1 — сюда вводят и НОВЫЙ КЛЮЧ (EM-…): менеджер создал
+            // клинику заново и прислал его. Раньше на любой такой ключ экран отвечал
+            // «Код неверный». Ключ подходит, только если Easy-Med эту установку уже не
+            // знает; иначе заменять нечего — чинится прежняя клиника.
+            const isKey = /^\s*EM-/i.test(input.value);
+            if (isKey && reason !== 'rejected') throw new Error(tr('Новый ключ здесь не нужен: эта установка уже привязана к клинике. Попросите менеджера Easy-Med проверить её оплату и срок.'));
+            const { error } = await supabase.rpc(isKey ? 'licence_enroll' : 'licence_unlock', { code: input.value });
             if (error) throw error;
             statusEl.className = 'act-status ok';
             statusEl.textContent = tr('Система разблокирована.');
@@ -101,13 +114,14 @@ export async function renderActivation(root, lic) {
     root.appendChild(h('div', { class: 'card activation-screen' },
         h('div', { class: 'act-icon' }, Icon('Lock', { size: 26 })),
         h('h1', { class: 'act-title' }, heading),
+        whatToDo ? h('p', { class: 'act-reassure', 'data-act-why': reason }, whatToDo) : null,   // LICENCE_SELF_HEAL_V1
         // Not decoration — a clinic watching its system lock is frightened
         // about its records, and saying plainly that the data is safe is what
         // prevents the panicked phone call.
         h('p', { class: 'act-reassure' },
             'Данные клиники на месте. Пока подписка не активна, можно только просматривать записи.'),
         codeWrap,
-        field('Введите код разблокировки', input),
+        field(reason === 'rejected' ? 'Введите новый ключ или код разблокировки' : 'Введите код разблокировки', input),   // LICENCE_SELF_HEAL_V1
         btn,
         statusEl,
     ));

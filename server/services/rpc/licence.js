@@ -111,7 +111,13 @@ export async function licenceEnroll(db, args, user, { enrollImpl = enrollWithCod
   // admin, and a non-admin must see WHY they cannot activate.
   if (!hasAnyRole(user, ['admin'])) throw new RpcError('Только администратор может активировать.', 403);
 
-  const r = await enrollImpl(getDataDir(), args.code);
+  // LICENCE_SELF_HEAL_V1 — новый ключ заменяет прежний только тогда, когда Easy-Med
+  // прежнюю установку уже не знает (401 на последней связи) и её лицензия кончается:
+  // тогда терять нечего, а без этого клиника с новым ключом на руках оставалась
+  // запертой. Во всех остальных случаях — как было: «уже привязана к клинике».
+  const dir = getDataDir();
+  const replace = controlState(db, dir).reason === 'rejected';
+  const r = await (replace ? enrollImpl(dir, args.code, { replace }) : enrollImpl(dir, args.code));
   if (!r.ok) throw new RpcError(ENROLL_MESSAGES[r.reason] || ENROLL_DEFAULT, 400);
   return { ok: true, clinic_id: r.clinic_id, clinic_name: r.clinic_name };
 }

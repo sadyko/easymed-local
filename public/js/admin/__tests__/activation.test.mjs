@@ -108,6 +108,44 @@ test('офлайн — заголовок про связь, а НЕ денеж�
   assert.doesNotMatch(text, /Подписка не активна/, 'платящая клиника не должна видеть денежный заголовок: ' + text);
 });
 
+// LICENCE_SELF_HEAL_V1 — раньше всё, кроме неоплаты, называлось «Нет связи».
+test('неверная дата и «Easy-Med не узнаёт» названы своими словами, с тем, что делать', async () => {
+  const a = mk('div');
+  await renderActivation(a, { reason: 'clock', days_left: 0, locked: true, state: 'locked' });
+  assert.match(textOf(a), /Неверная дата на компьютере/);
+  assert.match(textOf(a), /Исправьте их в Windows/);
+  assert.doesNotMatch(textOf(a), /Нет связи с Easy-Med/);
+  const b = mk('div');
+  await renderActivation(b, { reason: 'rejected', days_left: 0, locked: true, state: 'locked' });
+  assert.match(textOf(b), /Easy-Med не узнаёт эту установку/);
+  assert.match(textOf(b), /Введите новый ключ или код разблокировки/);
+});
+
+test('новый ключ EM-… на экране блокировки: у неузнанной установки — активация, у остальных — объяснение, а не «Код неверный»', async () => {
+  enrollCalls = 0; unlockCalls = 0;
+  enrollRespond = () => jsonOk({ ok: true, clinic_id: 'c-000051', clinic_name: 'Нурафшон Мед' });
+  const a = mk('div');
+  await renderActivation(a, { reason: 'rejected', days_left: 0, locked: true, state: 'locked' });
+  findInput(a).value = ' em-7k4q-9xzp';
+  findButton(a).click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepStrictEqual([enrollCalls, unlockCalls], [1, 0]);
+
+  const b = mk('div');
+  await renderActivation(b, { reason: 'unpaid', days_left: 0, locked: true, state: 'locked' });
+  findInput(b).value = 'EM-7K4Q-9XZP';
+  findButton(b).click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepStrictEqual([enrollCalls, unlockCalls], [1, 0], 'ключ ушёл на сервер, хотя прежняя клиника жива');
+  assert.match(textOf(b), /Новый ключ здесь не нужен/);
+
+  // Код по телефону — прежней дорогой.
+  findInput(b).value = 'ABCDE-12345';
+  findButton(b).click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepStrictEqual([enrollCalls, unlockCalls], [1, 1]);
+});
+
 test('код авторизации отображается крупно и моноширинно, когда RPC его вернул', async () => {
   statusRespond = () => jsonOk({ challenge: 'AB3CD9' });
   const root = mk('div');
