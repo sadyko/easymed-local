@@ -59,14 +59,15 @@ export function findSent(sent, deviceCode) {
 
 /**
  * Норма прибора (OBX-7) числами: «4.00-10.00», «3,5 – 5,5», «-1.0-2.0».
- * null — не «a-b», или a > b.
+ * null — не «a-b», или a >= b: «0-0» и «0.00-0.00» у приборов значат «нормы
+ * нет», а принятая за норму — пометила бы любой ненулевой результат.
  */
 export function parseDeviceRange(s) {
     const m = /^\s*(-?\d+(?:[.,]\d+)?)\s*[-–—~]\s*(-?\d+(?:[.,]\d+)?)\s*$/.exec(String(s == null ? '' : s));
     if (!m) return null;
     const low = Number(m[1].replace(',', '.'));
     const high = Number(m[2].replace(',', '.'));
-    if (!Number.isFinite(low) || !Number.isFinite(high) || low > high) return null;
+    if (!Number.isFinite(low) || !Number.isFinite(high) || low >= high) return null;
     return { low, high };
 }
 
@@ -80,13 +81,21 @@ const SAME = [
     ['fl', 'um3'],
 ];
 
-/** Единица для сравнения: «10*9/L», «x10^9/л», «×10⁹/л» → «10^9/l»; «Ед/л» → «u/l». */
+/**
+ * Единица для сравнения: «10*9/L», «x10^9/л», «×10⁹/л» → «10^9/l»; «Ед/л» → «u/l».
+ * Регистр русских «Е» важен, поэтому он разбирается ДО строчных букв (ревью
+ * 2026-12-22): «МЕ/л» — международные единицы (= IU/L = U/L), «мЕ/л» и «мЕд/мл» —
+ * милли-единицы (= mU, mIU). «мЕ/л» нельзя принять за «МЕ/л»: норма в тысячу раз.
+ */
 export function unitKey(u) {
-    let s = String(u == null ? '' : u).trim().toLowerCase().replace(/\s+/g, '');
-    s = s.replace(/[µμ]/g, 'u').replace(/мк/g, 'u').replace(/ме(?=\/|$)/g, 'iu').replace(/ед(?=\/|$)/g, 'u');
+    let s = String(u == null ? '' : u).trim().replace(/\s+/g, '');
+    s = s.replace(/мЕд?(?=\/|$)/g, 'mU').replace(/МЕ(?=\/|$)/g, 'IU').replace(/(^|[^А-Яа-яЁёA-Za-z])[Ее](?=\/|$)/g, '$1U');
+    s = s.toLowerCase();
+    s = s.replace(/[µμ]/g, 'u').replace(/мк/g, 'u').replace(/ед(?=\/|$)/g, 'u').replace(/^тыс\.?/, '10^3');
     s = s.replace(/[а-яё]/g, (ch) => (ch in CYR ? CYR[ch] : ch));
     s = s.replace(/[*×]/g, '^').replace(/⁹/g, '^9').replace(/¹²/g, '^12').replace(/\^+/g, '^');
     s = s.replace(/^[\^xх]+/, '').replace(/[xх]10/g, '10').replace(/10e(\d+)/g, '10^$1');
+    s = s.replace(/iu/g, 'u');   // IU/L = U/L, mIU/mL = mU/mL — одно количество
     for (const group of SAME) if (group.includes(s)) return group[0];
     return s;
 }
@@ -177,7 +186,11 @@ export function planPrefill({ rows = [], sent = [], channels = [] } = {}) {
         if (!c) return;
         if (numericRow(r) && blank(r.unit) && !blank(c.unit)) step.unit = shownUnit(c.unit);
         const range = parseDeviceRange(c.range);
-        if (numericRow(r) && range && !hasClinicRange(r) && sameUnit(blank(r.unit) ? c.unit : r.unit, c.unit)) {
+        // Норма — строке без единицы (возьмёт единицу прибора) или когда обе
+        // единицы известны и совпали. Единица строки есть, а прибор свою не
+        // назвал — сравнить не с чем, нормы нет (ревью 2026-12-22).
+        const unitFits = blank(r.unit) || (!blank(c.unit) && sameUnit(r.unit, c.unit));
+        if (numericRow(r) && range && !hasClinicRange(r) && unitFits) {
             step.low = range.low;
             step.high = range.high;
         }

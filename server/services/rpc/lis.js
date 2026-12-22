@@ -385,7 +385,7 @@ export function lisDeviceCodes(db, args, user) {
                             ORDER BY id DESC LIMIT ?`).all(CODES_HEAD_CHARS + 1, ...ids, CODES_SCAN_LIMIT);
 
   const seen = new Map();
-  const ranges = new Map();   // LIS_PANEL_PREFILL_V1 — ключ поля → (норма → сколько раз)
+  const ranges = new Map();   // LIS_PANEL_PREFILL_V1 — ключ поля → какие нормы приходили
   for (const r of rows) {
     const head = codesHead(r.head);
     // Только пробы ORU^R01 — как прежде, когда здесь стоял parseMessage:
@@ -410,29 +410,25 @@ export function lisDeviceCodes(db, args, user) {
       // из OBX-4, «12 · GLU»), только показ: сохраняется и сравнивается код.
       if (!seen.has(k)) {
         seen.set(k, { code: o.code, name, system: notGarbled(o.system), value_type: o.valueType, unit, last_at: r.received_at, label });
-        ranges.set(k, new Map());
+        ranges.set(k, new Set());
       } else {
         const e = seen.get(k);
         if (!e.label && label) e.label = label;
         if (!e.unit && unit) e.unit = unit;   // LIS_VENDOR_EXACT_V1 — D10: свежая единица не прочиталась — берём прежнюю
       }
       // LIS_PANEL_PREFILL_V1 — норма прибора (OBX-7) для «Заполнить из
-      // анализатора»: сколько раз какая пришла. «-» (Mindray: нормы нет),
-      // пусто и непрочитанное не считаются.
+      // анализатора». «-» (Mindray: нормы нет), пусто и непрочитанное не считаются.
       const range = notGarbled(o.range).trim();
-      if (range && !/^-+$/.test(range)) {
-        const m = ranges.get(k);
-        m.set(range, (m.get(range) || 0) + 1);
-      }
+      if (range && !/^-+$/.test(range)) ranges.get(k).add(range);
     }
   }
-  // Самая частая норма поля; при равенстве — последняя: Map помнит порядок
-  // первого появления, а строки шли от свежих к старым.
+  // Норма поля — только если прибор всегда присылал одну и ту же. Разные
+  // (норма по полу или возрасту пациента — группы норм Mindray) — нормы нет:
+  // самая частая стала бы нормой клиники для всех, и мужчин сравнивали бы с
+  // женской нормой, а свой флаг прибора больше не учитывался бы (ревью 2026-12-22).
   for (const [k, e] of seen) {
-    let best = '';
-    let n = 0;
-    for (const [range, c] of ranges.get(k)) if (c > n) { best = range; n = c; }
-    e.range = best;
+    const all = ranges.get(k);
+    e.range = all.size === 1 ? [...all][0] : '';
   }
   return [...seen.values()];
 }

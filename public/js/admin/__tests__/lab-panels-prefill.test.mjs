@@ -259,3 +259,47 @@ test('Sysmex через переадресатор: г/л в панели и g/d
   assert.ok(clash, 'предупреждение о единицах');
   assert.match(textOf(clash), /прибор присылает «g\/dL»/);
 });
+
+// Ревью 2026-12-22, п. 2: поле выбрали руками после заполнения — единица и норма
+// пришли от ПРЕЖНЕГО поля и не должны ждать «Подтвердить все» вместе с новым кодом.
+test('поле выбрали руками после заполнения — единица и норма прежнего поля уходят, код подтверждён', async () => {
+  ANALYTES = [analyte()];
+  SENT = MINDRAY;
+  const root = await mountPanels();
+  findButtonByText(root, /Заполнить из анализатора/).click();
+  await tick();
+  assert.equal(unitInput(rowsOf(root)[0]).value, '10^9/L');
+  const sel = walk(rowsOf(root)[0]).find((n) => n.tagName === 'SELECT' && walk(n).some((o) => o.tagName === 'OPTGROUP'));
+  sel.value = 'PLT';
+  sel.dispatchEvent({ type: 'change', target: sel });
+  await tick();
+  assert.equal(unitInput(rowsOf(root)[0]).value, '', 'единица прежнего поля ушла');
+  assert.ok(!/Заполнено из анализатора/.test(textOf(note(root) || mk('div'))), 'ждущего подтверждения нет');
+  await save(root);
+  const [r] = savedRows();
+  assert.deepEqual([r.device_code, r.device_code_confirmed, r.ref_low, r.ref_high], ['PLT', 1, null, null]);
+  assert.ok(!r.unit, 'единица не сохранена');
+});
+
+// Ревью 2026-12-22, п. 5: поправил одну границу — вторая из анализатора ещё не подтверждена.
+test('поправил нижнюю границу — верхняя из анализатора ждёт подтверждения; «Отменить» возвращает только её', async () => {
+  ANALYTES = [analyte({ device_code: 'WBC', device_code_confirmed: 1, device_code_confirmed_device_id: 1, unit: '10^9/л' })];
+  SENT = MINDRAY;
+  const root = await mountPanels();
+  findButtonByText(root, /Заполнить из анализатора/).click();
+  await tick();
+  const nums = () => walk(rowsOf(root)[0]).filter((n) => n.tagName === 'INPUT' && n.attrs.type === 'number');
+  const [low, high] = nums();
+  assert.deepEqual([low.value, high.value].map(String), ['4', '10']);
+  low.value = '3.5';
+  low.dispatchEvent({ type: 'input', target: low });
+  assert.equal(low.style.fontStyle, '', 'поправленная граница — не курсивом');
+  assert.equal(high.style.fontStyle, 'italic', 'вторая ещё ждёт');
+  await save(root);
+  assert.match(String(toastMsg), /Проверьте строки, заполненные из анализатора/, 'верхняя граница не подтверждена — не сохраняется');
+  findButtonByText(root, /Отменить заполнение/).click();
+  await tick();
+  await save(root);
+  const [r] = savedRows();
+  assert.deepEqual([r.ref_low, r.ref_high], [3.5, null], 'своя правка осталась, неподтверждённая граница ушла');
+});

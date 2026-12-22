@@ -1109,7 +1109,9 @@ export async function mountLabPanels(container) {
             if ('code' in s) { pre.code = true; r.device_code = s.code; setConfirmed(r, false); r._typing = false; }
             if ('unit' in s) { if (!('unit' in pre)) pre.unit = r.unit; r.unit = s.unit; }
             if ('low' in s) {
-                if (!('range' in pre)) pre.range = { low: r.ref_low, high: r.ref_high };
+                // Каждая граница — сама по себе: поправил одну — вторая ещё ждёт подтверждения (ревью).
+                if (!('ref_low' in pre)) pre.ref_low = r.ref_low;
+                if (!('ref_high' in pre)) pre.ref_high = r.ref_high;
                 r.ref_low = s.low; r.ref_high = s.high;
             }
         }
@@ -1127,14 +1129,39 @@ export async function mountLabPanels(container) {
         paintEditor();
     }
 
-    /** Вернуть строки как были до «Заполнить из анализатора». */
+    /** Вернуть неподтверждённые единицу и норму строки — то, что было до заполнения. */
+    function restorePreUnitRange(r) {
+        const pre = r._pre;
+        if (!pre) return;
+        if ('unit' in pre) r.unit = pre.unit;
+        if ('ref_low' in pre) r.ref_low = pre.ref_low;
+        if ('ref_high' in pre) r.ref_high = pre.ref_high;
+    }
+
+    /**
+     * Поле анализатора строки выбрали или вписали руками. Код подтверждён самим
+     * выбором, а неподтверждённые единица и норма пришли от ПРЕЖНЕГО поля — у
+     * нового они могут быть другими («NEUT%» → «NEUT#»): возвращаем их, а не
+     * оставляем ждать «Подтвердить все» (ревью 2026-12-22).
+     * @returns {boolean} что-то вернули — строку надо перерисовать
+     */
+    function codeChangedByHand(r) {
+        if (!r._pre) return false;
+        const back = 'unit' in r._pre || 'ref_low' in r._pre || 'ref_high' in r._pre;
+        restorePreUnitRange(r);
+        delete r._pre;
+        return back;
+    }
+
+    /**
+     * «Отменить заполнение»: убрать всё, что ещё не подтверждено. Подтверждённое
+     * галочкой строки и поправленное руками остаётся.
+     */
     function undoPrefill({ dismiss = true } = {}) {
         for (const r of state.rows) {
             if (!r._pre) continue;
-            const pre = r._pre;
-            if (pre.code) { r.device_code = ''; setConfirmed(r, false); }
-            if ('unit' in pre) r.unit = pre.unit;
-            if (pre.range) { r.ref_low = pre.range.low; r.ref_high = pre.range.high; }
+            if (r._pre.code) { r.device_code = ''; setConfirmed(r, false); }
+            restorePreUnitRange(r);
             delete r._pre;
         }
         if (dismiss) state.prefillDismissed[prefillKey()] = true;
@@ -1200,7 +1227,8 @@ export async function mountLabPanels(container) {
         const confirmButton = () => h('button', {
             class: 'lp-ic', type: 'button', title: 'Подтвердить это сопоставление',
             'aria-label': 'Подтвердить сопоставление',
-            onclick: () => { setConfirmed(r, true); delete r._pre; paintEditor(); },   // LIS_PANEL_PREFILL_V1 — и заполненное из анализатора
+            // LIS_PANEL_PREFILL_V1 — и заполненное из анализатора. Пустой код не «подтверждается».
+            onclick: () => { if ((r.device_code || '').trim()) setConfirmed(r, true); delete r._pre; paintEditor(); },
         }, Icon('Check', { size: 12 }));
 
         if (r._typing || noLists) {
@@ -1223,6 +1251,9 @@ export async function mountLabPanels(container) {
                     if (confirmBtn && !hasPre(r)) { inp.style.opacity = ''; inp.style.fontStyle = ''; confirmBtn.style.display = 'none'; }
                     if (staleNote) staleNote.style.display = 'none';
                 },
+                // LIS_PANEL_PREFILL_V1 — код вписан, поле покинуто: единица и норма
+                // прежнего поля возвращаются (перерисовка здесь, а не на каждый символ).
+                onchange: () => { if (codeChangedByHand(r)) paintEditor(); },
             });
             if (noLists && !confirmBtn) return inp;
             return h('span', { style: { display: 'inline-flex', gap: '6px', alignItems: 'center' } }, inp, confirmBtn, staleNote,
@@ -1240,7 +1271,7 @@ export async function mountLabPanels(container) {
                 if (e.target.value === TYPE_OWN) { r._typing = true; paintEditor(); return; }
                 // Человек выбрал сам — это и есть подтверждение.
                 r.device_code = e.target.value; setConfirmed(r, !!e.target.value);
-                dropPre(r, 'code');   // LIS_PANEL_PREFILL_V1
+                codeChangedByHand(r);   // LIS_PANEL_PREFILL_V1 — единица и норма прежнего поля уходят
                 paintEditor();
             },
         },
@@ -1255,10 +1286,14 @@ export async function mountLabPanels(container) {
     }
 
     function analyteRow(r, idx) {
-        // LIS_PANEL_PREFILL_V1 — общая норма из анализатора ещё не подтверждена: курсивом; поправил руками — подтверждена.
-        const preRange = (key) => (key === 'ref_low' || key === 'ref_high') && !!(r._pre && r._pre.range);
+        // LIS_PANEL_PREFILL_V1 — граница общей нормы из анализатора ещё не подтверждена: курсивом;
+        // поправил её руками — подтверждена она одна, вторая ждёт (ревью).
+        const preRange = (key) => (key === 'ref_low' || key === 'ref_high') && !!(r._pre && key in r._pre);
         const numCell = (key) => h('input', { type: 'number', step: 'any', value: r[key] ?? '', class: 'lw-inp', style: preRange(key) ? PREFILL_LOOK : null,
-            oninput: (e) => { r[key] = e.target.value === '' ? null : Number(e.target.value); if (key === 'ref_low' || key === 'ref_high') dropPre(r, 'range'); } });
+            oninput: (e) => {
+                r[key] = e.target.value === '' ? null : Number(e.target.value);
+                if (preRange(key)) { dropPre(r, key); e.target.style.opacity = ''; e.target.style.fontStyle = ''; }
+            } });
         const range = (a, b) => h('span', { class: 'lp-range' }, numCell(a), h('span', { class: 'd' }, '–'), numCell(b));
         const isText = r.value_type === 'text';
         const isSel = r.value_type === 'select';   // LAB_SELECT_OPTIONS_V1 — answer picked from a list

@@ -111,3 +111,23 @@ test('BS-200: номер теста — код, имя теста — подпи
   const sent = [{ code: '12', name: '', label: 'GLU', value_type: 'NM', unit: 'mmol/L', range: '3.9-6.1' }];
   assert.deepEqual(planPrefill({ rows: [row({ name: 'Глюкоза (GLU)', unit: 'ммоль/л' })], sent }), [{ index: 0, code: '12', low: 3.9, high: 6.1 }]);
 });
+
+// Ревью 2026-12-22.
+test('ревью: «0-0» — не норма; единица прибора не названа — норма строке со своей единицей не подставляется', () => {
+  for (const bad of ['0-0', '0.00-0.00', '5-5']) assert.equal(parseDeviceRange(bad), null, bad);
+  const sent = [{ code: 'HGB', name: '', system: 'X', value_type: 'NM', unit: '', range: '12.0-16.0' }];
+  assert.deepEqual(planPrefill({ rows: [row({ name: 'Гемоглобин (HGB)', unit: 'г/л' })], sent }), [{ index: 0, code: 'HGB' }],
+    'г/л против неизвестной единицы — сравнить не с чем, нормы нет');
+  assert.deepEqual(planPrefill({ rows: [row({ name: 'Гемоглобин (HGB)' })], sent }), [{ index: 0, code: 'HGB', low: 12, high: 16 }],
+    'строка без единицы — норма прибора, как прежде');
+});
+
+test('ревью: русские «Е» — регистр важен; Е/л, тыс/мкл, мЕд/мл — те же единицы', () => {
+  assert.ok(!sameUnit('мЕ/л', 'МЕ/л'), 'милли-единицы — не международные единицы');
+  assert.ok(!sameUnit('мЕ/л', 'U/L'), 'мЕ/л не U/L');
+  for (const [a, b] of [['мЕ/л', 'mU/L'], ['МЕ/л', 'U/L'], ['Е/л', 'U/L'], ['ЕД/л', 'U/L'], ['тыс/мкл', '10^3/uL'], ['тыс/мкл', '10^9/л'],
+    ['мЕд/мл', 'mIU/mL'], ['мМЕ/мл', 'mIU/mL'], ['мкЕд/мл', 'uIU/mL'], ['мкМЕ/мл', 'µIU/mL']]) {
+    assert.ok(sameUnit(a, b), `${a} = ${b} (${unitKey(a)} / ${unitKey(b)})`);
+  }
+  assert.ok(!sameUnit('мМЕ/мл', 'мкМЕ/мл'), 'милли- и микро- — разные');
+});
