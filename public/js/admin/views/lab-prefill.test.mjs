@@ -3,7 +3,7 @@
 // только после «Подтвердить все»; норма клиники главнее.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { latinTokens, rowTokens, findSent, parseDeviceRange, unitKey, sameUnit, hasClinicRange, unitClash, planPrefill } from './lab-prefill.js';
+import { latinTokens, rowTokens, findSent, parseDeviceRange, unitKey, sameUnit, hasClinicRange, unitClash, planPrefill, realUnit } from './lab-prefill.js';
 
 const row = (over = {}) => ({ name: '', code: null, unit: '', value_type: 'numeric', ref_low: null, ref_high: null, ref_text: '',
   ref_low_m: null, ref_high_m: null, ref_low_f: null, ref_high_f: null, ref_ranges: null, device_code: '', device_code_confirmed: 0, ...over });
@@ -130,4 +130,14 @@ test('ревью: русские «Е» — регистр важен; Е/л, т
     assert.ok(sameUnit(a, b), `${a} = ${b} (${unitKey(a)} / ${unitKey(b)})`);
   }
   assert.ok(!sameUnit('мМЕ/мл', 'мкМЕ/мл'), 'милли- и микро- — разные');
+});
+
+// 2026-12-22, :8000: прибор прислал «10^9/L» без экранирования — в HL7 это «10».
+test('обрезанная единица («10») не подставляется и не даёт ложного «прибор присылает»', () => {
+  assert.equal(realUnit('10'), false);
+  assert.equal(realUnit('9'), false);
+  for (const ok of ['10*9/L', 'g/L', '%', 'г/л', 'fL', 'µmol/L']) assert.equal(realUnit(ok), true, ok);
+  const sent = [{ code: 'WBC', name: '', system: 'X', value_type: 'NM', unit: '10', range: '' }];
+  assert.deepEqual(planPrefill({ rows: [row({ name: 'Лейкоциты (WBC)' })], sent }), [{ index: 0, code: 'WBC' }], 'код — да, единица «10» — нет');
+  assert.equal(unitClash(row({ name: 'Лейкоциты', unit: '10^9/л', device_code: 'WBC' }), sent), '', 'не расхождение, а непрочитанная единица');
 });

@@ -109,6 +109,14 @@ export function sameUnit(a, b) {
 /** Единица прибора для строки бланка: «10*9/L» → «10^9/L». */
 const shownUnit = (u) => String(u || '').trim().replace(/\*/g, '^');
 
+/**
+ * Единица прибора прочитана целиком: в ней есть буква (или «%», «‰»). Прибор,
+ * приславший «10^9/L» без экранирования «^», в HL7 читается как «10» — знак «^»
+ * разделяет части поля. Такая «единица» не подставляется и не сравнивается
+ * (2026-12-22: так выглядели тестовые пробы на :8000).
+ */
+export const realUnit = (u) => /[A-Za-zА-Яа-яЁёµμ%‰]/.test(String(u == null ? '' : u));
+
 /** У строки уже есть норма клиники — любая: общая, М/Ж, текстом или по возрасту. */
 export function hasClinicRange(r) {
     if (!r) return false;
@@ -128,7 +136,7 @@ const numericRow = (r) => !r.value_type || r.value_type === 'numeric';
  */
 export function unitClash(row, sent) {
     const c = findSent(sent, row && row.device_code);
-    if (!c || blank(row.unit) || blank(c.unit)) return '';
+    if (!c || blank(row.unit) || !realUnit(c.unit)) return '';
     return sameUnit(row.unit, c.unit) ? '' : String(c.unit).trim();
 }
 
@@ -184,12 +192,12 @@ export function planPrefill({ rows = [], sent = [], channels = [] } = {}) {
             c = findSent(usable, r.device_code);
         }
         if (!c) return;
-        if (numericRow(r) && blank(r.unit) && !blank(c.unit)) step.unit = shownUnit(c.unit);
+        if (numericRow(r) && blank(r.unit) && realUnit(c.unit)) step.unit = shownUnit(c.unit);
         const range = parseDeviceRange(c.range);
         // Норма — строке без единицы (возьмёт единицу прибора) или когда обе
         // единицы известны и совпали. Единица строки есть, а прибор свою не
-        // назвал — сравнить не с чем, нормы нет (ревью 2026-12-22).
-        const unitFits = blank(r.unit) || (!blank(c.unit) && sameUnit(r.unit, c.unit));
+        // назвал или она обрезана («10») — сравнить не с чем, нормы нет (ревью 2026-12-22).
+        const unitFits = blank(r.unit) || (realUnit(c.unit) && sameUnit(r.unit, c.unit));
         if (numericRow(r) && range && !hasClinicRange(r) && unitFits) {
             step.low = range.low;
             step.high = range.high;
