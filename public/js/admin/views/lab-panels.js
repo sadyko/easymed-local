@@ -37,6 +37,7 @@ import { isLabService, deptKindMap, typeNameMap } from './lab-service.js';   // 
 import { matrixEditor, editorMatrix, matrixPayload } from './lab-matrix-editor.js';   // LAB_MATRIX_PANEL_V1 — конструктор таблицы
 import { MATRIX_KIND, normalizeMatrix } from '../../shared/lab-matrix.js';   // LAB_MATRIX_PANEL_V1
 import { codeChoices, TYPE_OWN, namedModel } from './lab-device-codes.js?v=codes3';   // LIS_MINDRAY_CODES_V1 — присланные коды, типовые, свой код · LIS_REAL_ANALYZERS_V1 — «12 · GLU»; namedModel — ревью R5, п. 5
+import { planPrefill, unitClash } from './lab-prefill.js?v=prefill1';   // LIS_PANEL_PREFILL_V1 — «Заполнить из анализатора»
 
 const MODALITY_RU = { lab: 'Лаборатория', diagnostic: 'Диагностика' };
 
@@ -52,7 +53,7 @@ const MODALITY_RU = { lab: 'Лаборатория', diagnostic: 'Диагнос
 //      lab-section role (LAB_PANELS_BY_SECTION_V1).
 // v8 = one shared page head for queue+panels; marker moved off-screen into
 //      the data-attribute above; queue filter chips translate label-then-count.
-export const LAB_BUILD = 'lab-v24';   // v24 — панель сохраняется и удаляется одним вызовом сервера, кнопки гаснут на всё время записи (LAB_PANEL_DEDUP_V1) · v23 — первый адрес строки без адреса сохранению не мешает (LIS_REAL_ANALYZERS_V1, ревью R7) · v22 — эпоха кодов прибора: подтверждение до смены адреса BS-200 — «подтвердите заново», окно, открытое до смены, не сохраняет (LIS_REAL_ANALYZERS_V1, ревью R6) · v21 — подтверждение без отметки прибора сохраняется «ни для какого», модель и по имени прибора (LIS_REAL_ANALYZERS_V1, ревью R5) · v20 — подтверждение помнит прибор: «подтверждено для другого прибора — подтвердите заново» (LIS_REAL_ANALYZERS_V1, ревью R4) · v19 — смена BS-200 у панели снимает подтверждения (LIS_REAL_ANALYZERS_V1, ревью R3) · LIS_MINDRAY_CODES_V1 — «Поле анализатора»: присланные коды, типовые, свой код; v14 — правки ревью 2026-09-28; v15 — в «Анализатор» только добавленные (LIS_ANALYZER_LIST_V1); v16 — правки ревью 2026-09-29 (LIS_ANALYZER_LIST_V1); v17 — одно поле прибора под двумя именами (LIS_DISCOVERY_FIX_V1); v18 — «12 · GLU», подсказка «коды появятся», типовые BC-780 по соседним моделям (LIS_REAL_ANALYZERS_V1)
+export const LAB_BUILD = 'lab-v25';   // v25 — «Заполнить из анализатора»: поле, единица и норма из присланного, «Подтвердить все»; разные единицы панели и прибора видны (LIS_PANEL_PREFILL_V1) · v24 — панель сохраняется и удаляется одним вызовом сервера, кнопки гаснут на всё время записи (LAB_PANEL_DEDUP_V1) · v23 — первый адрес строки без адреса сохранению не мешает (LIS_REAL_ANALYZERS_V1, ревью R7) · v22 — эпоха кодов прибора: подтверждение до смены адреса BS-200 — «подтвердите заново», окно, открытое до смены, не сохраняет (LIS_REAL_ANALYZERS_V1, ревью R6) · v21 — подтверждение без отметки прибора сохраняется «ни для какого», модель и по имени прибора (LIS_REAL_ANALYZERS_V1, ревью R5) · v20 — подтверждение помнит прибор: «подтверждено для другого прибора — подтвердите заново» (LIS_REAL_ANALYZERS_V1, ревью R4) · v19 — смена BS-200 у панели снимает подтверждения (LIS_REAL_ANALYZERS_V1, ревью R3) · LIS_MINDRAY_CODES_V1 — «Поле анализатора»: присланные коды, типовые, свой код; v14 — правки ревью 2026-09-28; v15 — в «Анализатор» только добавленные (LIS_ANALYZER_LIST_V1); v16 — правки ревью 2026-09-29 (LIS_ANALYZER_LIST_V1); v17 — одно поле прибора под двумя именами (LIS_DISCOVERY_FIX_V1); v18 — «12 · GLU», подсказка «коды появятся», типовые BC-780 по соседним моделям (LIS_REAL_ANALYZERS_V1)
 
 // LIS_REAL_ANALYZERS_V1 — у модели нет типового списка (BS-200, A1000), а прибор ещё ничего не присылал.
 const NO_DEVICE_CODES_HINT = 'Коды появятся, когда анализатор пришлёт первую пробу; номер теста — как в настройках тестов прибора. Пока код можно вписать руками.';
@@ -62,6 +63,24 @@ const STALE_CONFIRM_HINT = 'подтверждено для другого пр�
 const RECONFIRM_UNKNOWN = 'Анализатор панели сменился, а модель прибора неизвестна — подтверждения полей анализатора сняты, подтвердите каждое заново.';
 // LIS_REAL_ANALYZERS_V1 (ревью R6, п. 1) — адрес, порт или эпоха кодов прибора панели сменились, пока окно было открыто.
 const ADDRESS_CHANGED = 'Адрес анализатора изменился, пока окно было открыто — обновите страницу и подтвердите номера тестов заново';
+// LIS_PANEL_PREFILL_V1 (2026-12-22) — «Заполнить из анализатора»: подставить в
+// строки панели поле, единицу и норму из того, что прибор уже присылал.
+// Решения владельца: применяется только после «Подтвердить все» (D4 остаётся);
+// норма клиники главнее. Правила — lab-prefill.js.
+const PREFILL_OFFER = 'Анализатор уже присылал результаты. Можно заполнить строк: {n} — поле анализатора, а где пусто — единицу и норму.';
+const PREFILL_PENDING = 'Заполнено из анализатора строк: {n}. Проверьте выделенное курсивом и нажмите «Подтвердить все».';
+const PREFILL_SAVE_BLOCK = 'Проверьте строки, заполненные из анализатора: {list} — нажмите «Подтвердить все» или «Отменить заполнение».';
+const UNIT_CLASH_TITLE = 'Единица панели и единица прибора разные. Easy-Med берёт из прибора только число — сделайте единицы одинаковыми в панели или на приборе.';
+// Заполненное из анализатора и ещё не подтверждённое — тем же видом, что «предложено».
+const PREFILL_LOOK = { opacity: '0.65', fontStyle: 'italic' };
+/** У строки есть заполненное из анализатора, которое человек ещё не подтвердил. */
+const hasPre = (r) => !!(r && r._pre && Object.keys(r._pre).length);
+/** Человек сам поправил поле — это поле подтверждено. */
+function dropPre(r, key) {
+    if (!r || !r._pre) return;
+    delete r._pre[key];
+    if (!Object.keys(r._pre).length) delete r._pre;
+}
 
 // LIS_DISCOVERY_FIX_V1 (экран) — какое ПОЛЕ ПРИБОРА стоит за кодом строки
 // бланка. Прибор называет поле двумя именами сразу — «6690-2^WBC^LN», — и приём
@@ -122,7 +141,9 @@ export async function mountLabPanels(container) {
         // колонка «Поле анализатора».
         devices: [], profiles: [],
         // LIS_MINDRAY_CODES_V1 — коды, которые прибор действительно присылал, по id прибора.
-        deviceCodes: {} };
+        deviceCodes: {},
+        // LIS_PANEL_PREFILL_V1 — «Отменить заполнение»: панель:прибор, которым предложение больше не показывать (до перезагрузки экрана).
+        prefillDismissed: {} };
     const cid = currentClinicId();
 
     const listEl   = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } });
@@ -477,6 +498,8 @@ export async function mountLabPanels(container) {
         // человеку, что подтверждать.
         devSel.onchange = () => {
             const was = p.device_id;
+            // LIS_PANEL_PREFILL_V1 — заполненное из прежнего прибора к новому не относится.
+            if (Number(was || 0) !== Number(devSel.value || 0) && state.rows.some(hasPre)) undoPrefill({ dismiss: false });
             p.device_id = Number(devSel.value) || null;
             if (Number(was || 0) !== Number(p.device_id || 0)) {
                 const sides = [was, p.device_id].filter(Boolean);
@@ -674,6 +697,11 @@ export async function mountLabPanels(container) {
             h('button', { class: 'btn btn-outline btn-sm', style: { marginLeft: '6px' }, title: 'Добавить пустую строку и заполнить вручную',
                 onclick: () => { state.rows.push(blankRow()); paintEditor(); } },
                 Icon('Plus', { size: 12 }), ' Пустой')));
+
+        // LIS_PANEL_PREFILL_V1 — плашка над таблицей: что можно заполнить из
+        // анализатора, или что заполнено и ждёт подтверждения.
+        const prefillNote = prefillBanner();
+        if (prefillNote) body.appendChild(prefillNote);
 
         const tblWrap = h('div', { style: { overflowX: 'auto', border: '1px solid var(--ink-100)', borderRadius: '10px' } });
         if (!state.rows.length) {
@@ -1051,8 +1079,103 @@ export async function mountLabPanels(container) {
         if (hinted) toast(trf('Предложено сопоставлений: {n}. Подтвердите каждое — панель не сохранится, пока остались непроверенные.', { n: hinted }), 'warn');
     }
 
-    /** Ячейка «Поле анализатора» одной строки. */
+    // ── LIS_PANEL_PREFILL_V1 — «Заполнить из анализатора» ────────────────────
+    //
+    // Подсказки из того, что прибор панели уже присылал (lis_device_codes):
+    // поле строке без кода, единица строке без единицы, норма строке без нормы
+    // клиники. Заполненное — курсивом, у строки r._pre (что было до заполнения,
+    // для «Отменить заполнение»). Пока человек его не подтвердил («Подтвердить
+    // все» или галочка строки) и не отменил, панель не сохраняется — как D4 для
+    // кодов. Поправил поле руками — это поле подтверждено (dropPre).
+
+    /** Чья это плашка: панель и прибор. «Отменить заполнение» прячет предложение до перезагрузки экрана. */
+    const prefillKey = () => `${(state.selected && state.selected.id) || 'new'}:${Number(state.selected && state.selected.device_id) || 0}`;
+
+    /** План заполнения для открытой панели; пусто — нечего или не к чему. */
+    function prefillPlan() {
+        const p = state.selected;
+        if (!p || !p.device_id || p.kind === MATRIX_KIND) return [];
+        if (p.id && state.rowsPanelId !== p.id) return [];   // в редакторе ещё строки другой панели (LAB_PANEL_RACE_V1)
+        const sent = state.deviceCodes[Number(p.device_id)] || [];
+        if (!sent.length) return [];
+        return planPrefill({ rows: state.rows, sent, channels: deviceChannels() });
+    }
+
+    function applyPrefill() {
+        for (const s of prefillPlan()) {
+            const r = state.rows[s.index];
+            if (!r) continue;
+            const pre = r._pre || (r._pre = {});
+            if ('code' in s) { pre.code = true; r.device_code = s.code; setConfirmed(r, false); r._typing = false; }
+            if ('unit' in s) { if (!('unit' in pre)) pre.unit = r.unit; r.unit = s.unit; }
+            if ('low' in s) {
+                if (!('range' in pre)) pre.range = { low: r.ref_low, high: r.ref_high };
+                r.ref_low = s.low; r.ref_high = s.high;
+            }
+        }
+        paintEditor();
+    }
+
+    /** Заполненное строки — подтверждено человеком. Код подтверждается, только если его заполнили мы. */
+    function confirmPre(r) {
+        if (r._pre && r._pre.code && (r.device_code || '').trim()) setConfirmed(r, true);
+        delete r._pre;
+    }
+
+    function confirmAllPrefill() {
+        for (const r of state.rows) if (hasPre(r)) confirmPre(r);
+        paintEditor();
+    }
+
+    /** Вернуть строки как были до «Заполнить из анализатора». */
+    function undoPrefill({ dismiss = true } = {}) {
+        for (const r of state.rows) {
+            if (!r._pre) continue;
+            const pre = r._pre;
+            if (pre.code) { r.device_code = ''; setConfirmed(r, false); }
+            if ('unit' in pre) r.unit = pre.unit;
+            if (pre.range) { r.ref_low = pre.range.low; r.ref_high = pre.range.high; }
+            delete r._pre;
+        }
+        if (dismiss) state.prefillDismissed[prefillKey()] = true;
+    }
+
+    function prefillBanner() {
+        const pending = state.rows.filter(hasPre).length;
+        const btn = (label, onclick, cls = 'btn btn-outline btn-sm') => h('button', { class: cls, type: 'button', onclick }, label);
+        const wrap = { 'data-prefill': '', style: { flexWrap: 'wrap', margin: '0 0 8px' } };
+        if (pending) {
+            return h('div', { class: 'lp-note warn', ...wrap },
+                Icon('Info', { size: 12 }), ' ', h('span', null, trf(PREFILL_PENDING, { n: pending })),
+                btn([Icon('Check', { size: 12 }), ' ', tr('Подтвердить все')], () => confirmAllPrefill(), 'btn btn-primary btn-sm'),
+                btn(tr('Отменить заполнение'), () => { undoPrefill(); paintEditor(); }));
+        }
+        if (state.prefillDismissed[prefillKey()]) return null;
+        const n = prefillPlan().length;
+        if (!n) return null;
+        return h('div', { class: 'lp-note', ...wrap },
+            Icon('Info', { size: 12 }), ' ', h('span', null, trf(PREFILL_OFFER, { n })),
+            btn([Icon('Flask', { size: 12 }), ' ', tr('Заполнить из анализатора')], () => applyPrefill(), 'btn btn-primary btn-sm'));
+    }
+
+    /**
+     * Ячейка «Поле анализатора» одной строки. LIS_PANEL_PREFILL_V1 — под ней
+     * предупреждение, если единица панели и единица прибора разные («г/л» и
+     * «g/dL»): Easy-Med берёт из прибора только число (D8), и расхождение
+     * положило бы гемоглобин в бланк в десять раз меньше. Только показ.
+     */
     function deviceCell(r) {
+        const core = deviceCellCore(r);
+        if (!state.selected || !state.selected.device_id) return core;
+        const clash = unitClash(r, state.deviceCodes[Number(state.selected.device_id)] || []);
+        if (!clash) return core;
+        return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '2px', alignItems: 'flex-start' } }, core,
+            h('span', { 'data-unit-clash': '', title: tr(UNIT_CLASH_TITLE),
+                style: { fontSize: '12.5px', color: 'var(--warn-700)', display: 'inline-flex', gap: '4px', alignItems: 'center' } },
+                Icon('Warning', { size: 12 }), trf('прибор присылает «{unit}»', { unit: clash })));
+    }
+
+    function deviceCellCore(r) {
         if (!state.selected || !state.selected.device_id) {
             return h('span', { class: 'muted', style: { fontSize: '12.5px' } }, tr('укажите «Анализатор» над таблицей'));
         }
@@ -1069,12 +1192,15 @@ export async function mountLabPanels(container) {
         // прибора: тот же вид, кнопка и подсказка «подтвердите заново».
         const stale = staleConfirm(r);
         const suggested = !!(r.device_code || '').trim() && (!r.device_code_confirmed || stale);
+        // LIS_PANEL_PREFILL_V1 — заполнены из анализатора только единица или
+        // норма (код подтверждён раньше): галочка строки нужна и тогда.
+        const needsConfirm = suggested || hasPre(r);
         const staleNote = stale ? h('span', { class: 'muted', style: { fontSize: '12.5px' } }, tr(STALE_CONFIRM_HINT)) : null;
         const UNCONFIRMED_LOOK = { opacity: '0.65', fontStyle: 'italic' };
         const confirmButton = () => h('button', {
             class: 'lp-ic', type: 'button', title: 'Подтвердить это сопоставление',
             'aria-label': 'Подтвердить сопоставление',
-            onclick: () => { setConfirmed(r, true); paintEditor(); },
+            onclick: () => { setConfirmed(r, true); delete r._pre; paintEditor(); },   // LIS_PANEL_PREFILL_V1 — и заполненное из анализатора
         }, Icon('Check', { size: 12 }));
 
         if (r._typing || noLists) {
@@ -1083,7 +1209,7 @@ export async function mountLabPanels(container) {
             // код…», выглядела подтверждённой: сохранение отказывало
             // «Подтвердите поля анализатора…», а на экране не было ни следа, что
             // и как подтверждать.
-            const confirmBtn = suggested ? confirmButton() : null;
+            const confirmBtn = needsConfirm ? confirmButton() : null;
             const inp = h('input', {
                 value: r.device_code || '', placeholder: 'код канала', class: 'lw-inp',
                 style: { width: '130px', ...(suggested ? UNCONFIRMED_LOOK : {}) },
@@ -1093,7 +1219,8 @@ export async function mountLabPanels(container) {
                 // здесь же: перерисовка на каждый символ сбила бы курсор.
                 oninput: (e) => {
                     r.device_code = e.target.value; setConfirmed(r, !!e.target.value.trim());
-                    if (confirmBtn) { inp.style.opacity = ''; inp.style.fontStyle = ''; confirmBtn.style.display = 'none'; }
+                    dropPre(r, 'code');   // LIS_PANEL_PREFILL_V1 — вписал сам: код подтверждён
+                    if (confirmBtn && !hasPre(r)) { inp.style.opacity = ''; inp.style.fontStyle = ''; confirmBtn.style.display = 'none'; }
                     if (staleNote) staleNote.style.display = 'none';
                 },
             });
@@ -1112,7 +1239,9 @@ export async function mountLabPanels(container) {
             onchange: (e) => {
                 if (e.target.value === TYPE_OWN) { r._typing = true; paintEditor(); return; }
                 // Человек выбрал сам — это и есть подтверждение.
-                r.device_code = e.target.value; setConfirmed(r, !!e.target.value); paintEditor();
+                r.device_code = e.target.value; setConfirmed(r, !!e.target.value);
+                dropPre(r, 'code');   // LIS_PANEL_PREFILL_V1
+                paintEditor();
             },
         },
             h('option', { value: '', selected: !choice.selected ? true : null }, '— не выбрано —'),
@@ -1121,12 +1250,15 @@ export async function mountLabPanels(container) {
             choice.typical.length ? h('optgroup', { label: typicalGroupLabel() }, ...choice.typical.map(opt)) : null,   // LIS_REAL_ANALYZERS_V1
             h('option', { value: TYPE_OWN }, 'Вписать код…'));
 
-        if (!suggested) return sel;
+        if (!needsConfirm) return sel;
         return h('span', { style: { display: 'inline-flex', gap: '6px', alignItems: 'center' } }, sel, confirmButton(), staleNote);
     }
 
     function analyteRow(r, idx) {
-        const numCell = (key) => h('input', { type: 'number', step: 'any', value: r[key] ?? '', class: 'lw-inp', oninput: (e) => { r[key] = e.target.value === '' ? null : Number(e.target.value); } });
+        // LIS_PANEL_PREFILL_V1 — общая норма из анализатора ещё не подтверждена: курсивом; поправил руками — подтверждена.
+        const preRange = (key) => (key === 'ref_low' || key === 'ref_high') && !!(r._pre && r._pre.range);
+        const numCell = (key) => h('input', { type: 'number', step: 'any', value: r[key] ?? '', class: 'lw-inp', style: preRange(key) ? PREFILL_LOOK : null,
+            oninput: (e) => { r[key] = e.target.value === '' ? null : Number(e.target.value); if (key === 'ref_low' || key === 'ref_high') dropPre(r, 'range'); } });
         const range = (a, b) => h('span', { class: 'lp-range' }, numCell(a), h('span', { class: 'd' }, '–'), numCell(b));
         const isText = r.value_type === 'text';
         const isSel = r.value_type === 'select';   // LAB_SELECT_OPTIONS_V1 — answer picked from a list
@@ -1160,7 +1292,8 @@ export async function mountLabPanels(container) {
         return h('tr', null,
             h('td', { class: 'act' }, actions),
             h('td', null, h('input', { value: r.name || '', class: 'lw-inp param', style: { minWidth: '120px' }, oninput: (e) => { r.name = e.target.value; } })),
-            h('td', null, h('input', { value: r.unit || '', class: 'lw-inp unit', style: { width: '64px' }, placeholder: 'ед.', oninput: (e) => { r.unit = e.target.value; } })),
+            h('td', null, h('input', { value: r.unit || '', class: 'lw-inp unit', style: { width: '64px', ...(r._pre && 'unit' in r._pre ? PREFILL_LOOK : {}) }, placeholder: 'ед.',
+                oninput: (e) => { r.unit = e.target.value; dropPre(r, 'unit'); } })),   // LIS_PANEL_PREFILL_V1
             h('td', null, typeSel),
             h('td', null, normCell),
             showSex ? h('td', null, (isText || isSel) ? h('span', { class: 'muted' }, '—') : range('ref_low_m', 'ref_high_m')) : null,
@@ -1184,6 +1317,14 @@ export async function mountLabPanels(container) {
         // непроверенными подсказками сохранить нельзя: иначе «предложено» молча
         // стало бы «применяется», и число из прибора легло бы под именем, к
         // которому его никто не привязывал.
+        // LIS_PANEL_PREFILL_V1 — то же правило для заполненного из анализатора:
+        // единица и норма из прибора не сохраняются, пока их не подтвердили
+        // («Подтвердить все», галочка строки или правка руками) или не отменили.
+        const prefilled = isMatrix ? [] : state.rows.filter(hasPre);
+        if (prefilled.length) {
+            toast(trf(PREFILL_SAVE_BLOCK, { list: prefilled.map(r => r.name || tr('(без имени)')).join(', ') }), 'fail');
+            return;
+        }
         const unconfirmed = state.rows.filter(r => (r.device_code || '').trim() && !r.device_code_confirmed);
         if (unconfirmed.length) {
             toast(trf('Подтвердите поля анализатора: {list}', { list: unconfirmed.map(r => r.name || '(без имени)').join(', ') }), 'fail');

@@ -128,6 +128,25 @@ test('коды прибора: различные, без картинок, с �
   db.close();
 });
 
+// LIS_PANEL_PREFILL_V1 (2026-12-22) — у поля и норма прибора (OBX-7): та, что
+// присылалась чаще; при равенстве — последняя. «-» и пусто — нормы нет.
+test('коды прибора: норма поля — самая частая, при равенстве — последняя; «-» не норма', () => {
+  const db = fresh();
+  db.prepare("INSERT INTO lab_devices (id, name, profile) VALUES (1,'Гем','mindray-bc-5300')").run();
+  const ins = db.prepare("INSERT INTO lab_device_messages (device_id, peer, raw, status, received_at) VALUES (1,'10.0.0.5',?,'unmapped',?)");
+  ins.run(RAW('OBX|1|NM|6690-2^WBC^LN||9.81|10*9/L|4.00-10.00||||F', 'OBX|2|NM|718-7^HGB^LN||142|g/L|110-150||||F',
+    'OBX|3|NM|777-3^PLT^LN||250|10*9/L|-||||F'), '2026-09-28T09:00:00Z');
+  ins.run(RAW('OBX|1|NM|6690-2^WBC^LN||7.10|10*9/L|4.00-10.00||||F', 'OBX|2|NM|718-7^HGB^LN||131|g/L|120-160||||F'), '2026-09-28T10:00:00Z');
+  ins.run(RAW('OBX|1|NM|6690-2^WBC^LN||5.20|10*9/L|3.50-9.50||||F'), '2026-09-28T11:00:00Z');
+
+  const codes = lisDeviceCodes(db, { device_id: 1 }, LAB);
+  const by = (n) => codes.find((c) => c.name === n);
+  assert.equal(by('WBC').range, '4.00-10.00', 'два раза из трёх — она');
+  assert.equal(by('HGB').range, '120-160', 'по разу — последняя');
+  assert.equal(by('PLT').range, '', '«-» у Mindray — нормы нет');
+  db.close();
+});
+
 test('коды прибора — только лаборатории; номер обязателен; прибор обязан существовать', () => {
   const db = fresh();
   assert.throws(() => lisDeviceCodes(db, { device_id: 1 }, { role: 'reception' }), /прав/);
