@@ -52,6 +52,21 @@ test('NEW: второй раз — пусто; DAY по-прежнему отд�
   db.close();
 });
 
+// LIS_TWO_WAY_V1 (ревью) — каждый ответ DAY дописывал в учёт строку на пробу: учёт рос дублями.
+test('учёт отданных: DAY дважды и NEW после — по одной строке на пробу этого прибора за сегодня', () => {
+  const { db, device } = clinic();
+  const marks = () => db.prepare('SELECT barcode, COUNT(*) AS n FROM lab_device_orders_sent WHERE device_id = 1 GROUP BY barcode ORDER BY barcode').all().map((r) => [r.barcode, r.n]);
+  assert.equal(dayList(db, device).samples.length, 2);
+  assert.equal(dayList(db, device).samples.length, 2);
+  assert.deepEqual(marks(), [['90000100', 1], ['90000101', 1]]);
+  assert.deepEqual(dayList(db, device, { onlyNew: true }).reason, 'empty');
+  db.exec(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (107, 13, 1, 'collected', ${NOW})`);
+  assert.deepEqual(dayList(db, device, { onlyNew: true }).samples.map((s) => s.number), ['90000103']);
+  dayList(db, device);
+  assert.deepEqual(marks(), [['90000100', 1], ['90000101', 1], ['90000103', 1]]);
+  db.close();
+});
+
 test('предел: max проб и MORE', () => {
   const { db, device } = clinic();
   const r = dayList(db, device, { max: 1 });

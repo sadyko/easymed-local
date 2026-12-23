@@ -84,14 +84,13 @@ function todayLabels(db, t) {
 export function dayList(db, device, { onlyNew = false, max = DAY_LIST_MAX } = {}) {
   const t = today(db);
   const keys = todayLabels(db, t);
-  const sentToday = onlyNew
-    ? new Set(db.prepare(`SELECT barcode FROM lab_device_orders_sent WHERE device_id = ? AND ${localDate('sent_at')} = ?`).all(device.id, t).map((r) => r.barcode))
-    : new Set();
+  // Отданные этому прибору сегодня: NEW их пропускает; учёт дописывает только новые (ревью: DAY множил строки).
+  const sentToday = new Set(db.prepare(`SELECT barcode FROM lab_device_orders_sent WHERE device_id = ? AND ${localDate('sent_at')} = ?`).all(device.id, t).map((r) => r.barcode));
   const hasValue = db.prepare("SELECT 1 FROM lab_results WHERE visit_service_id = ? AND TRIM(COALESCE(value, '')) <> '' LIMIT 1");
   const samples = [];
   let more = false;
   for (const { label } of keys) {
-    if (sentToday.has(label)) continue;
+    if (onlyNew && sentToday.has(label)) continue;
     const w = worklistLines(db, { deviceId: device.id, orderId: Number(label), bare: true, shown: label });
     if (!w.ok || w.lineIds.some((lineId) => hasValue.get(lineId))) continue;
     if (samples.length >= max) { more = true; break; }
@@ -100,7 +99,7 @@ export function dayList(db, device, { onlyNew = false, max = DAY_LIST_MAX } = {}
   if (!samples.length) return { samples, more: false, reason: 'empty' };
   const mark = db.prepare('INSERT INTO lab_device_orders_sent (device_id, barcode) VALUES (?, ?)');
   db.transaction(() => {
-    for (const s of samples) mark.run(device.id, s.number);
+    for (const s of samples) if (!sentToday.has(s.number)) mark.run(device.id, s.number);
     db.prepare("DELETE FROM lab_device_orders_sent WHERE device_id = ? AND sent_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)").run(device.id, '-' + KEEP_DAYS + ' days');
   })();
   return { samples, more };
