@@ -92,3 +92,11 @@ test('непонятный вопрос — ответ NONE unknown, без ст
   assert.equal(segs(r.reply)[2], 'ZRS|1|NONE|0|unknown');
   db.close();
 });
+
+test('DAY через вопрос: список, «Последний вопрос» — число проб', () => {
+  const db = clinic();
+  const s = segs(answerOrderQuery(db, zqo('', { mode: 'DAY' }), { peer: '10.0.0.5', now: AT }).reply);
+  assert.equal(s[2], 'ZRS|1|FOUND|1|');
+  assert.deepEqual(note(db), { mode: 'DAY', number: '', tests: 2, samples: 1, reason: '' });
+  db.close();
+});
