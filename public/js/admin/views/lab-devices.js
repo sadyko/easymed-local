@@ -19,7 +19,7 @@ import { splitDevices, portState, isTruncatedMessage } from './lab-devices-lists
 // LIS_REAL_ANALYZERS_V1 (экран) — «Идёт приём результатов» в лотке, звонок прибору (флажок,
 // проверка адреса, строка состояния), служебные за сегодня, подпись модели.
 import { splitTray, groupReceiving, staleSeriesRest, seriesPendingRest, isLocalIp, isIpAddress, dialLine, dialSig,
-    serviceSummary, modelNote, connectionOf } from './lab-devices-lists.js?v=lists4';
+    serviceSummary, modelNote, connectionOf, queryNote } from './lab-devices-lists.js?v=lists4';   // queryNote: LIS_TWO_WAY_V1
 // LIS_VENDOR_EXACT_V1 — D14: кто подключён к порту приёма и что прислал (lis_listeners.peers);
 // D10: в сообщении лотка есть непрочитанные буквы (U+FFFD).
 import { peerNotes, hasUnreadableText } from './lab-devices-lists.js?v=lists4';
@@ -537,6 +537,41 @@ export async function mountLabDevices(container) {
 
     // ---------- форма прибора ----------
 
+    // LIS_TWO_WAY_V1 — строка «Последний вопрос»: время, номер и итог; имени пациента в записи нет.
+    function lastQueryLine(d) {
+        const n = queryNote(d.last_query_note);
+        if (!n || !d.last_query_at) return tr('Вопросов от прибора ещё не было');
+        const when = fmtDateTime(d.last_query_at);
+        const why = reasonText(n.reason);
+        if (n.mode === 'ONE') {
+            return n.samples
+                ? trf('Последний вопрос: {when}, проба {number} — отдано тестов: {count}', { when, number: n.number, count: n.tests })
+                : trf('Последний вопрос: {when}, проба {number} — заказов нет: {why}', { when, number: n.number, why });
+        }
+        return n.samples
+            ? trf('Последний вопрос: {when}, список дня — отдано проб: {count}', { when, count: n.samples })
+            : trf('Последний вопрос: {when}, список дня — заказов нет: {why}', { when, why });
+    }
+    // Слова причин — литералами: проверка словаря ищет tr('…') в тексте экрана.
+    function reasonText(code) {
+        switch (code) {
+            case 'unknown': return tr('номер не найден');
+            case 'not_lab': return tr('услуга не лабораторная');
+            case 'unpaid': return tr('не оплачено');
+            case 'cancelled': return tr('отменено');
+            case 'refunded': return tr('возврат');
+            case 'released': return tr('результат уже выдан');
+            case 'no_codes': return tr('у панели нет подтверждённых полей этого прибора');
+            case 'short_number': return tr('короткий номер — не этикетка Easy-Med');
+            case 'ambiguous': return tr('на пробирке неоднозначно');
+            case 'switched_off': return tr('выключено «Отдавать заказы прибору»');
+            case 'device_unknown': return tr('прибор не добавлен или выключен');
+            case 'empty': return tr('ждущих проб нет');
+            case 'stale': return tr('номер старого или закрытого заказа');
+            default: return tr('заказ не в работе лаборатории');
+        }
+    }
+
     function openForm(device, { fromAdd = false } = {}) {
         if (isProxyDevice(device)) { openProxyForm(device, { fromAdd }); return; }   // LIS_PROXY_V1
         state.formMode = 'edit';   // LIS_ANALYZER_LIST_V1
@@ -593,6 +628,8 @@ export async function mountLabDevices(container) {
         // ЕГО порт, и по умолчанию пусто: 2575 тут ни при чём.
         const portInp = h('input', { type: 'number', value: dialsNow ? (d.port || '') : (d.port || 2575), min: '1', max: '65535' });
         const enabledInp = h('input', { type: 'checkbox', checked: d.enabled ? true : null });
+        // LIS_TWO_WAY_V1 — «Отдавать заказы прибору»: выключено у всех, включают по одному.
+        const ordersInp = h('input', { type: 'checkbox', checked: Number(d.orders_out) === 1 ? true : null });
         // LIS_REAL_ANALYZERS_V1 (спецификация, раздел 8) — прибор, который сам не
         // звонит, а ждёт звонка программы LIS (Mindray BC-3600, возможно BC-780):
         // Easy-Med подключается к нему сам. Нужны IP-адрес локальной сети и порт
@@ -711,6 +748,11 @@ export async function mountLabDevices(container) {
         body.appendChild(notes);
         body.appendChild(h('label', { class: 'ld-form-check' },
             enabledInp, h('span', null, tr('Включён — слушать этот прибор'))));
+        body.appendChild(h('label', { class: 'ld-form-check' }, ordersInp,
+            h('span', null, tr('Отдавать заказы прибору'),
+                h('span', { class: 'muted', style: { marginLeft: '6px' } },
+                    tr('Прибор получит ФИО, пол, дату рождения и тесты пробирки. Нужен новый пакет переадресатора')))));
+        if (device) body.appendChild(h('p', { class: 'muted' }, lastQueryLine(device)));   // LIS_TWO_WAY_V1
 
         body.appendChild(h('div', { class: 'ld-form-foot' },
             h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: save }, tr('Сохранить')),
@@ -733,6 +775,7 @@ export async function mountLabDevices(container) {
                 host: hostInp.value.trim(),
                 port: Number(portInp.value) || 2575,
                 enabled: enabledInp.checked ? 1 : 0,
+                orders_out: ordersInp.checked ? 1 : 0,   // LIS_TWO_WAY_V1
                 dial: dial ? 1 : 0,   // LIS_REAL_ANALYZERS_V1 — Easy-Med подключается к прибору сам
             };
             if (!payload.name) { toast(tr('Укажите название прибора'), 'warn'); return; }

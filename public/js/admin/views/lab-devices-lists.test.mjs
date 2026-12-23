@@ -327,3 +327,13 @@ test('LIS Proxy: лоток — строки одного прибора про�
     [4, [4], 1, ['x']],
   ]);
 });
+
+// LIS_TWO_WAY_V1 — строка «Последний вопрос»: запись сервера читается без ошибок.
+test('queryNote: JSON сервера; мусор и пусто — null; список причин — как у сервера', async () => {
+  const { queryNote, QUERY_REASONS } = await import('./lab-devices-lists.js');
+  assert.deepEqual(queryNote('{"mode":"ONE","number":"90000100","tests":5,"samples":1,"reason":""}'), { mode: 'ONE', number: '90000100', tests: 5, samples: 1, reason: '' });
+  assert.equal(queryNote(''), null);
+  assert.equal(queryNote('{bad'), null);
+  assert.equal(queryNote('{"mode":"ALL"}'), null);
+  assert.deepEqual([...QUERY_REASONS].sort(), ['ambiguous', 'cancelled', 'device_unknown', 'empty', 'no_codes', 'not_lab', 'other', 'refunded', 'released', 'short_number', 'stale', 'switched_off', 'unknown', 'unpaid']);
+});

@@ -476,3 +476,17 @@ export function groupProxyTray(rows = [], devices = []) {
     }
     return out;
 }
+
+// LIS_TWO_WAY_V1 — «Последний вопрос» прибора. Сервер (server/lis/orders.js) пишет
+// JSON без имени пациента: вид (ONE / DAY / NEW), номер, сколько тестов и проб, причину.
+// Коды причин — те же, что у сервера; слова — в lab-devices.js (tr() только с текстом).
+export const QUERY_REASONS = Object.freeze(['unknown', 'not_lab', 'unpaid', 'cancelled', 'refunded', 'released', 'no_codes',
+    'short_number', 'ambiguous', 'switched_off', 'device_unknown', 'empty', 'stale', 'other']);
+const QUERY_MODES = new Set(['ONE', 'DAY', 'NEW']);
+/** @returns {{mode:string, number:string, tests:number, samples:number, reason:string} | null} */
+export function queryNote(raw) {
+    try {
+        const n = JSON.parse(String(raw == null ? '' : raw));
+        return n && typeof n === 'object' && QUERY_MODES.has(n.mode) ? n : null;
+    } catch { return null; }
+}
