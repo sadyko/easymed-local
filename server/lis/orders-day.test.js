@@ -59,6 +59,33 @@ test('предел: max проб и MORE', () => {
   db.close();
 });
 
+// LIS_TWO_WAY_V1 (ревью) — номер в списке дня — тот, что печатает карточка
+// лаборатории (lab-tube.js dayLabels): в режиме DAY пробирку ставят по нему.
+// Карточка пропускает строку «услуга возвращена» (статус у неё прежний, queued);
+// список дня брал MIN(vs.id) визита и отдавал номер этой строки.
+test('DAY: строка «услуга возвращена» — не номер дня; номер как у карточки (lab-tube.js dayLabels)', async () => {
+  const { dayLabels } = await import('../../public/js/admin/views/lab-tube.js');
+  const { db, device } = clinic();
+  db.exec(`INSERT INTO visits (id, patient_id, visit_date, status) VALUES (14, 1, ${NOW}, 'scheduled');
+           INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (104, 14, 2, 'queued', ${NOW}), (105, 14, 1, 'queued', ${NOW});
+           INSERT INTO pay_refund_releases (kind, line_id, invoice_id) VALUES ('out', 104, 1);`);
+  const rows = db.prepare(`SELECT vs.*, s.name, s.specimen, s.is_lab FROM visit_services vs JOIN services s ON s.id = vs.service_id WHERE vs.visit_id = 14 ORDER BY vs.id`).all()
+    .map((r) => ({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab } }));
+  const card = dayLabels(rows, { skipIds: new Set([104]), deviceByService: { 1: 1 } }).map((d) => d.code);
+  assert.deepEqual(card, ['90000105'], 'карточка печатает номер строки 105');
+  assert.deepEqual(dayList(db, device).samples.map((s) => s.number), ['90000100', '90000101', '90000105']);
+  db.close();
+});
+
+test('DAY: строка создана вчера, записана на сегодня — в списке дня, как на карточке', () => {
+  const { db, device } = clinic();
+  const YESTERDAY = "strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day')";
+  db.exec(`INSERT INTO visits (id, patient_id, visit_date, status) VALUES (15, 2, ${YESTERDAY}, 'scheduled');
+           INSERT INTO visit_services (id, visit_id, service_id, status, created_at, scheduled_at) VALUES (106, 15, 1, 'collected', ${YESTERDAY}, ${NOW});`);
+  assert.deepEqual(dayList(db, device).samples.map((s) => s.number), ['90000100', '90000101', '90000106']);
+  db.close();
+});
+
 test('нет ждущих проб — reason empty', () => {
   const { db, device } = clinic();
   db.prepare("UPDATE visit_services SET status = 'completed'").run();
