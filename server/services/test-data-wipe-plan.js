@@ -59,6 +59,8 @@ export const TABLE_PLAN = Object.freeze({
   // ── лаборатория ────────────────────────────────────────────────────────
   lab_results: del('lab'),
   lab_device_messages: del('lab'),
+  // LIS_TWO_WAY_V1 (мигр. 305) — какие пробы прибор уже получил списком дня: учёт учебных проб.
+  lab_device_orders_sent: del('lab'),
   // LAB_ONE_BARCODE_V1 (ревью S3, L-4, мигр. 281) — след удалённых строк визита для
   // этикетки дня: учебные визиты уходят — их следы тоже (удаление строк визитов
   // само пишет сюда — поэтому в WIPE_ORDER эта таблица после visit_services).
@@ -376,7 +378,7 @@ export const WIPE_ORDER = Object.freeze([
   'treatment_administrations', 'treatment_orders', 'med_administrations',
   'admission_diets', 'admission_meals', 'admission_prescriptions', 'admission_reviews',
   'admission_title_sheets', 'admission_transfers', 'admission_vitals', 'admission_services',
-  'lab_results', 'lab_device_messages', 'telegram_deliveries', 'visit_documents', 'visit_document_revisions',   // DOC_HISTORY_V1
+  'lab_results', 'lab_device_messages', 'lab_device_orders_sent', 'telegram_deliveries', 'visit_documents', 'visit_document_revisions',   // DOC_HISTORY_V1
   'service_queue_tickets', 'recommended_services', 'patient_vitals', 'custdev_cards',
   'doctor_bot_notifications', 'crm_booking_links', 'crm_booking_undo', 'crm_card_visit_views',
   'api_outbox', 'slot_holds', 'api_requests',

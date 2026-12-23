@@ -63,6 +63,8 @@ function seeded() {
   p.vs = ins(db, "INSERT INTO visit_services (visit_id, service_id, doctor_id, quantity, unit_price, total, status) VALUES (?, ?, 5, 1, 100000, 100000, 'added')", p.visit, p.svc);
   ins(db, "INSERT INTO lab_results (visit_service_id, parameter, value) VALUES (?, 'HGB', '140')", p.vs);
   ins(db, "INSERT INTO lab_device_messages (raw, status, visit_service_id) VALUES ('MSH|...', 'applied', ?)", p.vs);
+  // LIS_TWO_WAY_V1 (мигр. 305) — учёт проб, отданных прибору списком дня.
+  ins(db, "INSERT INTO lab_device_orders_sent (device_id, barcode) VALUES (?, '90000100')", ins(db, "INSERT INTO lab_devices (name, profile) VALUES ('XN-350', 'sysmex-xn-350')"));
   // LAB_ONE_BARCODE_V1 (ревью S3, L-4, мигр. 281) — след удалённой (снятой) учебной строки визита.
   ins(db, "INSERT INTO lab_line_gone (line_id, visit_id, created_at) VALUES (900001, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))", p.visit);
   ins(db, "INSERT INTO service_queue_tickets (visit_service_id, visit_id, service_id, number) VALUES (?, ?, ?, 1)", p.vs, p.visit, p.svc);
