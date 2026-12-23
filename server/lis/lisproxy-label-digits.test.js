@@ -70,7 +70,7 @@ test('LIS Proxy, рабочий список по «00000123»: тесты за�
   await withClinic(async (db, app) => {
     const res = await post(app.url, ask('00000123'));
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { 0: { clientId: '00000123', surname: '', name: '', date_birth: '03.02.1990', sex: '1', biomaterial_code: 'serum', code: 'GLU' } });
+    assert.deepEqual(await res.json(), { 0: { clientId: '00000123', surname: 'Иванов Иван', name: '', date_birth: '03.02.1990', sex: '1', biomaterial_code: 'serum', code: 'GLU' } });
     assert.equal(lastRow(db).sample_id, '00000123');
   });
   await withClinic(async (db, app) => {

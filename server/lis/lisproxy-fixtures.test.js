@@ -71,7 +71,7 @@ const EXPECT = {
   },
   orders: {
     bs200_order: (db, [r]) => assert.deepEqual(JSON.parse(r.text),
-      { 0: { clientId: 'LAB-000123', surname: '', name: '', date_birth: '03.02.1990', sex: '1', biomaterial_code: 'serum', code: 'GLU' } }),
+      { 0: { clientId: 'LAB-000123', surname: 'Иванов Иван', name: '', date_birth: '03.02.1990', sex: '1', biomaterial_code: 'serum', code: 'GLU' } }),
     // Панель № 123 кормит BS-200 — у AutoLumo тот же номер ничего не получает; номер восстановлен.
     lumo_order_truncated: (db, [r]) => { assert.equal(r.text, NOTHING); assert.equal(r.row.sample_id, 'LAB-000123'); },
   },

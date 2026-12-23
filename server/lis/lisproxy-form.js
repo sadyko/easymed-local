@@ -154,17 +154,30 @@ export function biomaterialOf(specimen) {
 }
 
 /**
+ * LIS_TWO_WAY_V1 (D2, владелец 2026-12-23) — ФИО для прокси: фамилия; имя и
+ * отчество через пробел; поля пусты — full_name целиком в фамилии. Отменяет
+ * «имён нет» (решение 2026-10-09, п. 2): обе связи отдают одно и то же.
+ */
+export function proxyNames(p = {}) {
+  const one = (v) => t(v).replace(/[\r\n]+/g, ' ');
+  const last = one(p && p.last_name), first = one(p && p.first_name), middle = one(p && p.middle_name);
+  if (!last && !first && !middle) return { surname: one(p && p.full_name), name: '' };
+  return { surname: last, name: [first, middle].filter(Boolean).join(' ') };
+}
+
+/**
  * Ответ apiOrderGet: {"0": {...}, "1": {...}} — по записи на код; каждый ключ в
- * каждой записи обязателен (иначе прокси ничего не шлёт анализатору). Имён нет
- * (решение владельца 2): clientId — номер пробирки.
+ * каждой записи обязателен (иначе прокси ничего не шлёт анализатору). ФИО —
+ * proxyNames (LIS_TWO_WAY_V1, D2); clientId — номер пробирки.
  */
 export function worklistEntries({ barcode, codes = [], patient = {}, specimen = '' } = {}) {
   const out = {};
+  const names = proxyNames(patient || {});   // LIS_TWO_WAY_V1
   codes.forEach((code, i) => {
     out[String(i)] = {
       clientId: barcode,
-      surname: '',
-      name: '',
+      surname: names.surname,
+      name: names.name,
       date_birth: dottedDate(patient && patient.date_of_birth),
       sex: sexCode(patient && patient.gender),
       biomaterial_code: biomaterialOf(specimen),

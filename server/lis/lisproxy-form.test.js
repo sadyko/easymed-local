@@ -175,3 +175,14 @@ test('ревью I6: мусор — только служебные строки
     assert.match(junkReason({ code, res: 'Qk1x' }), /служебная строка прибора/, code);
   }
 });
+
+// LIS_TWO_WAY_V1 (D2, владелец 2026-12-23) — прокси тоже отдаёт ФИО (отменяет «имён нет» 2026-10-09).
+test('worklistEntries: фамилия; имя и отчество через пробел; без полей — full_name в фамилии', async () => {
+  const { worklistEntries, proxyNames } = await import('./lisproxy-form.js');
+  assert.deepEqual(proxyNames({ last_name: 'Тестова', first_name: 'Анна', middle_name: 'Сергеевна' }), { surname: 'Тестова', name: 'Анна Сергеевна' });
+  assert.deepEqual(proxyNames({ full_name: 'Пробный Борис' }), { surname: 'Пробный Борис', name: '' });
+  assert.deepEqual(proxyNames({ last_name: 'А\r\nБ' }), { surname: 'А Б', name: '' });
+  const e = worklistEntries({ barcode: 'LAB-000100', codes: ['GLU'], patient: { last_name: 'Тестова', first_name: 'Анна', date_of_birth: '1990-01-15', gender: 'female' }, specimen: 'Сыворотка' });
+  assert.equal(e[0].surname, 'Тестова');
+  assert.equal(e[0].name, 'Анна');
+});
