@@ -19,6 +19,8 @@ import net from 'node:net';   // LIS_REAL_ANALYZERS_V1 — ревью R2, п. 7:
 import { startMllpServer } from './mllp.js';
 import { PEERS_KEPT } from './mllp.js';   // LIS_VENDOR_EXACT_V1 — D14: сколько соединений помнить
 import { startMllpClient, isLocalIp } from './dial.js';   // LIS_REAL_ANALYZERS_V1_DIAL — Easy-Med подключается к прибору сам
+import { answerOrderQuery } from './orders.js';   // LIS_TWO_WAY_V1 — вопрос переадресатора о пробирке
+import { ZQO_TYPE } from './orders-wire.js';   // LIS_TWO_WAY_V1
 import { receiveMessage } from './receive.js';   // LIS_REAL_ANALYZERS_V1_SERVICE — проба или служебное, и ответ прибору
 import { replyStyle } from './receive.js';   // LIS_VENDOR_EXACT_V1 — вид ответа, который провод строит сам
 import { getProfile } from './profiles/index.js';   // LIS_VENDOR_EXACT_V1 — профиль строки звонка для вида ответа
@@ -364,6 +366,9 @@ async function start(db, { log = console.log } = {}) {
           // первого запроса. Мусор и неподдержанный тип (ADT^A01) прибора не
           // заводят и имени не дают — как прежде, когда parseMessage бросал.
           const env = readEnvelope(text);
+          // LIS_TWO_WAY_V1 — вопрос переадресатора о пробирке (ZQO^Z01): ответ ZRO^Z02.
+          // Прибор не заводится и не присваивается — вопрос не результат (orders.js).
+          if (env.type === ZQO_TYPE) return answerOrderQuery(db, text, { peer: ip });
           const parsed = env.kind === 'result' || env.service;
           const sendingApp = parsed ? env.app : '';
           // LIS_REAL_ANALYZERS_V1_MODEL — MSH-4: модель угадывается и по нему
