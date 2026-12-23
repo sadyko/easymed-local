@@ -2,7 +2,7 @@
 // заказ визита, который кормит приславший её анализатор, а не только в заказ,
 // чей номер на этикетке.
 //
-// Случай владельца (клиника, 2026-10-20): у Рахмонкулова один визит и шесть
+// Случай владельца (клиника, 2026-10-20): у Пробного один визит и шесть
 // лабораторных услуг; первая — «Время свертываемости крови (Корел)» (№ 52, без
 // панели анализатора), последняя — «Общий анализ крови» (панель на BC-20).
 // Кнопка «Штрих-код» карточки очереди печатает ОДНУ этикетку на весь визит — с
@@ -51,7 +51,7 @@ const BC5300 = (sample, wbc = '6.20') => seg(
 const HEMO = { 'mindray-bc-20': BC20, 'mindray-bc-5300': BC5300 };
 
 /**
- * Визит 70 Рахмонкулова — шесть лабораторных услуг по порядку, как у владельца:
+ * Визит 70 Пробного — шесть лабораторных услуг по порядку, как у владельца:
  *   52 «Время свертываемости крови (Корел)» — без панели, материал не указан;
  *   53–56 экспресс-тесты (RW, ВИЧ, гепатит C, гепатит B) — у ВИЧ панель на
  *          другом приборе (CL-900i, № 2), у прочих панели нет;
@@ -65,7 +65,7 @@ function ownerClinic({ profile = 'mindray-bc-20', status = {}, cbcPanel = true }
     INSERT INTO lab_devices (id, name, profile, transport, host, port, enabled, discovered, added, model_confirmed) VALUES
       (1, 'BC-20', '${profile}', 'mllp', '10.0.0.12', NULL, 1, 0, 1, 1),
       (2, 'CL-900i', 'mindray-cl-900i', 'mllp', '10.0.0.43', NULL, 1, 0, 1, 1);
-    INSERT INTO patients (id, full_name, date_of_birth, gender) VALUES (7, 'Рахмонкулов', '1980-05-06', 'male');
+    INSERT INTO patients (id, full_name, date_of_birth, gender) VALUES (7, 'Пробный', '1985-03-10', 'male');
     INSERT INTO visits (id, patient_id, visit_date, status) VALUES (70, 7, ${NOW}, 'scheduled');
     INSERT INTO services (id, name, is_lab, specimen) VALUES
       (21, 'Время свертываемости крови (Корел)', 1, NULL), (22, 'RW экспресс', 1, 'Кровь'), (23, 'ВИЧ экспресс', 1, 'Кровь'),
@@ -121,7 +121,7 @@ test('рабочий список (worklistLines) по номеру первой
   assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52 }), {
     ok: true, codes: ['WBC'], specimen: 'Кровь', lineIds: [57],
     // LIS_TWO_WAY_V1: ответ несёт ФИО полями и строки заказа
-    patient: { date_of_birth: '1980-05-06', gender: 'male', full_name: 'Рахмонкулов', last_name: '', first_name: '', middle_name: '' } });
+    patient: { date_of_birth: '1985-03-10', gender: 'male', full_name: 'Пробный', last_name: '', first_name: '', middle_name: '' } });
   assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52, bare: true, shown: '00000052' }).codes, ['WBC']);
   db.close();
 });
@@ -218,7 +218,7 @@ function twoMaterialClinic() {
   db.exec(`
     INSERT INTO lab_devices (id, name, profile, transport, host, port, enabled, discovered, added, model_confirmed)
       VALUES (1, 'BS-200', 'mindray-bs-200', 'mllp', '10.0.0.40', NULL, 1, 0, 1, 1);
-    INSERT INTO patients (id, full_name) VALUES (7, 'Рахмонкулов');
+    INSERT INTO patients (id, full_name) VALUES (7, 'Пробный');
     INSERT INTO visits (id, patient_id, visit_date, status) VALUES (70, 7, ${NOW}, 'scheduled');
     INSERT INTO services (id, name, is_lab, specimen) VALUES
       (21, 'Время свертываемости крови (Корел)', 1, NULL), (9, 'Биохимия', 1, 'Сыворотка'), (13, 'Общий анализ мочи', 1, 'Моча');
@@ -440,7 +440,7 @@ function datedClinic({ visitDays = 0, rows }) {
   db.exec(`
     INSERT INTO lab_devices (id, name, profile, transport, host, port, enabled, discovered, added, model_confirmed)
       VALUES (1, 'BC-20', 'mindray-bc-20', 'mllp', '10.0.0.12', NULL, 1, 0, 1, 1);
-    INSERT INTO patients (id, full_name) VALUES (7, 'Рахмонкулов');
+    INSERT INTO patients (id, full_name) VALUES (7, 'Пробный');
     INSERT INTO visits (id, patient_id, visit_date, status) VALUES (70, 7, ${daysAgo(visitDays)}, 'scheduled');
     INSERT INTO services (id, name, is_lab, specimen) VALUES (21, 'Время свертываемости крови (Корел)', 1, NULL), (26, 'Общий анализ крови', 1, 'Кровь');
   `);
@@ -486,7 +486,7 @@ function oneTubeClinic(profile, svcs) {
   const db = freshDb();
   db.exec(`INSERT INTO lab_devices (id, name, profile, transport, host, port, enabled, discovered, added, model_confirmed)
              VALUES (1, 'Анализатор', '${profile}', 'mllp', '10.0.0.43', NULL, 1, 0, 1, 1);
-           INSERT INTO patients (id, full_name) VALUES (7, 'Рахмонкулов');
+           INSERT INTO patients (id, full_name) VALUES (7, 'Пробный');
            INSERT INTO visits (id, patient_id, visit_date, status) VALUES (70, 7, ${NOW}, 'scheduled');
            INSERT INTO services (id, name, is_lab, specimen) VALUES (21, 'Время свертываемости крови (Корел)', 1, NULL);
            INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (52, 70, 21, 'queued', ${NOW});`);
