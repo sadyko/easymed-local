@@ -182,7 +182,23 @@ test('worklistEntries: фамилия; имя и отчество через п�
   assert.deepEqual(proxyNames({ last_name: 'Тестова', first_name: 'Анна', middle_name: 'Сергеевна' }), { surname: 'Тестова', name: 'Анна Сергеевна' });
   assert.deepEqual(proxyNames({ full_name: 'Пробный Борис' }), { surname: 'Пробный Борис', name: '' });
   assert.deepEqual(proxyNames({ last_name: 'А\r\nБ' }), { surname: 'А Б', name: '' });
-  const e = worklistEntries({ barcode: 'LAB-000100', codes: ['GLU'], patient: { last_name: 'Тестова', first_name: 'Анна', date_of_birth: '1990-01-15', gender: 'female' }, specimen: 'Сыворотка' });
+  const patient = { last_name: 'Тестова', first_name: 'Анна', date_of_birth: '1990-01-15', gender: 'female' };
+  const e = worklistEntries({ barcode: 'LAB-000100', codes: ['GLU'], patient, specimen: 'Сыворотка', names: true });
   assert.equal(e[0].surname, 'Тестова');
   assert.equal(e[0].name, 'Анна');
+  // LIS_TWO_WAY_V1 — без names (выключено «Отдавать заказы прибору») — как до двустороннего обмена: имён нет.
+  const off = worklistEntries({ barcode: 'LAB-000100', codes: ['GLU'], patient, specimen: 'Сыворотка' });
+  assert.deepEqual([off[0].surname, off[0].name, off[0].date_birth], ['', '', '15.01.1990']);
+});
+
+test('LIS_TWO_WAY_V1: копия рабочего списка для журнала — без ФИО и даты рождения, остальное как есть', async () => {
+  const { worklistEntries, journalEntries } = await import('./lisproxy-form.js');
+  const e = worklistEntries({ barcode: 'LAB-000100', codes: ['GLU', 'UREA'], patient: { last_name: 'Тестова', first_name: 'Анна', date_of_birth: '1990-01-15', gender: 'female' }, specimen: 'Сыворотка', names: true });
+  const j = journalEntries(e);
+  assert.deepEqual(j, {
+    0: { clientId: 'LAB-000100', surname: '', name: '', date_birth: '', sex: '0', biomaterial_code: 'serum', code: 'GLU' },
+    1: { clientId: 'LAB-000100', surname: '', name: '', date_birth: '', sex: '0', biomaterial_code: 'serum', code: 'UREA' },
+  });
+  assert.equal(e[0].surname, 'Тестова', 'ответ прибору не тронут');
+  assert.deepEqual(journalEntries({}), {});
 });

@@ -32,12 +32,33 @@ async function nothing(res, db, label) {
 test('BS-200, LAB-000123: одна запись на подтверждённый код; clientId — номер пробирки, имён нет, дата dd.MM.yyyy, пол «1», сыворотка', async () => {
   await withClinic(async (db, app) => {
     const reply = await json(await post(app.url, fixture('orders', 'bs200_order')));
-    assert.deepEqual(reply, { 0: { clientId: 'LAB-000123', surname: 'Иванов Иван', name: '', date_birth: '03.02.1990', sex: '1', biomaterial_code: 'serum', code: 'GLU' } });
+    assert.deepEqual(reply, { 0: { clientId: 'LAB-000123', surname: '', name: '', date_birth: '03.02.1990', sex: '1', biomaterial_code: 'serum', code: 'GLU' } });
     const m = lastRow(db);
     assert.deepEqual([m.kind, m.status, m.visit_service_id, m.sample_id, m.device_id, !!m.resolved_at], ['query', 'unmatched', null, 'LAB-000123', 1, true]);
-    assert.equal(m.reply_body, JSON.stringify(reply));
+    // LIS_TWO_WAY_V1 — в журнале ответ без ФИО и даты рождения; коды и номер — как ушли.
+    assert.deepEqual(JSON.parse(m.reply_body), { 0: { ...reply[0], surname: '', name: '', date_birth: '' } });
     assert.equal(m.detail, 'LIS Proxy: рабочий список по пробирке LAB-000123 — отдано тестов: 1 (GLU)');
     assert.equal(m.source_body, fixture('orders', 'bs200_order'));
+  });
+});
+
+// LIS_TWO_WAY_V1 — пока у прибора выключено «Отдавать заказы прибору», LIS Proxy
+// отдаёт то же, что до двустороннего обмена (имён нет); включено — ФИО (D2). В
+// журнале (reply_body) нет ни имени, ни даты рождения ни в том, ни в другом случае.
+test('LIS_TWO_WAY_V1: «Отдавать заказы прибору» выключен — имён на проводе нет, включён — ФИО; в журнале — ни имени, ни даты рождения', async () => {
+  await withClinic(async (db, app) => {
+    const off = await json(await post(app.url, ask('LAB-000123')));
+    assert.deepEqual(Object.values(off).map((e) => [e.surname, e.name, e.date_birth]), [['', '', '03.02.1990']]);
+    const offRow = lastRow(db);
+    db.prepare('UPDATE lab_devices SET orders_out = 1 WHERE id = 1').run();
+    const on = await json(await post(app.url, ask('LAB-000123')));
+    assert.deepEqual(Object.values(on).map((e) => [e.surname, e.name, e.date_birth, e.code]), [['Иванов Иван', '', '03.02.1990', 'GLU']]);
+    const onRow = lastRow(db);
+    for (const m of [offRow, onRow]) {
+      assert.doesNotMatch(m.reply_body, /Иванов|1990/, 'в журнале нет имени и даты рождения');
+      assert.deepEqual(JSON.parse(m.reply_body), { 0: { clientId: 'LAB-000123', surname: '', name: '', date_birth: '', sex: '1', biomaterial_code: 'serum', code: 'GLU' } });
+      assert.doesNotMatch(m.detail, /Иванов|1990/);
+    }
   });
 });
 
@@ -91,7 +112,7 @@ test('прибор не добавлен, выключен, мусорный н�
 test('AutoLumo: «B-000777» — восстановлен, код 214; «B-000123» — LAB-000123 в журнале, панель другой модели — «ничего»', async () => {
   await withClinic(async (db, app) => {
     const reply = await json(await post(app.url, ask('B-000777', 'lumo', 'LAB-PC-2')));
-    assert.deepEqual(reply, { 0: { clientId: 'LAB-000777', surname: 'Иванов Иван', name: '', date_birth: '03.02.1990', sex: '1', biomaterial_code: 'serum', code: '214' } });
+    assert.deepEqual(reply, { 0: { clientId: 'LAB-000777', surname: '', name: '', date_birth: '03.02.1990', sex: '1', biomaterial_code: 'serum', code: '214' } });
     await nothing(await post(app.url, fixture('orders', 'lumo_order_truncated')), db, 'lumo_order_truncated');
     assert.equal(lastRow(db).sample_id, 'LAB-000123');
     assert.match(lastRow(db).detail, /кормится анализатором другой модели/);

@@ -156,7 +156,8 @@ export function biomaterialOf(specimen) {
 /**
  * LIS_TWO_WAY_V1 (D2, владелец 2026-12-23) — ФИО для прокси: фамилия; имя и
  * отчество через пробел; поля пусты — full_name целиком в фамилии. Отменяет
- * «имён нет» (решение 2026-10-09, п. 2): обе связи отдают одно и то же.
+ * «имён нет» (решение 2026-10-09, п. 2): обе связи отдают одно и то же — но
+ * только прибору с включённым «Отдавать заказы прибору» (worklistEntries names).
  */
 export function proxyNames(p = {}) {
   const one = (v) => t(v).replace(/[\r\n]+/g, ' ');
@@ -168,11 +169,13 @@ export function proxyNames(p = {}) {
 /**
  * Ответ apiOrderGet: {"0": {...}, "1": {...}} — по записи на код; каждый ключ в
  * каждой записи обязателен (иначе прокси ничего не шлёт анализатору). ФИО —
- * proxyNames (LIS_TWO_WAY_V1, D2); clientId — номер пробирки.
+ * proxyNames (LIS_TWO_WAY_V1, D2), только когда names: у прибора включено
+ * «Отдавать заказы прибору» (lab_devices.orders_out); иначе — пусто, как до
+ * двустороннего обмена. clientId — номер пробирки.
  */
-export function worklistEntries({ barcode, codes = [], patient = {}, specimen = '' } = {}) {
+export function worklistEntries({ barcode, codes = [], patient = {}, specimen = '', names: withNames = false } = {}) {
   const out = {};
-  const names = proxyNames(patient || {});   // LIS_TWO_WAY_V1
+  const names = withNames ? proxyNames(patient || {}) : { surname: '', name: '' };   // LIS_TWO_WAY_V1
   codes.forEach((code, i) => {
     out[String(i)] = {
       clientId: barcode,
@@ -184,6 +187,17 @@ export function worklistEntries({ barcode, codes = [], patient = {}, specimen = 
       code,
     };
   });
+  return out;
+}
+
+/**
+ * LIS_TWO_WAY_V1 — копия рабочего списка для журнала (lab_device_messages.reply_body):
+ * без ФИО и даты рождения (в журналах Easy-Med имени пациента нет); номер, коды,
+ * пол, материал — как ушли прибору.
+ */
+export function journalEntries(entries) {
+  const out = {};
+  for (const [k, e] of Object.entries(entries || {})) out[k] = { ...e, surname: '', name: '', date_birth: '' };
   return out;
 }
 

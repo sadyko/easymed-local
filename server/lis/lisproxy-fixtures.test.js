@@ -16,6 +16,13 @@ import { FIXTURES, freshDb, seedLisProxyClinic, startProxyApp, post, rows, lastR
 import { listen } from '../../control-plane/server/test-helpers/listen.js';   // LIS_PROXY_V1 — стенд получает listen от теста
 
 const NOTHING = replyText(ORDER_NOT_FOUND);
+/** LIS_TWO_WAY_V1 — ответ, как его хранит журнал: рабочий список без ФИО и даты рождения; прочее — как ушло. */
+function journalCopy(text) {
+  let o;
+  try { o = JSON.parse(text); } catch { return text; }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return text;
+  return JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, e]) => [k, { ...e, surname: '', name: '', date_birth: '' }])));
+}
 
 async function run(ids, check) {
   const db = freshDb();
@@ -71,7 +78,7 @@ const EXPECT = {
   },
   orders: {
     bs200_order: (db, [r]) => assert.deepEqual(JSON.parse(r.text),
-      { 0: { clientId: 'LAB-000123', surname: 'Иванов Иван', name: '', date_birth: '03.02.1990', sex: '1', biomaterial_code: 'serum', code: 'GLU' } }),
+      { 0: { clientId: 'LAB-000123', surname: '', name: '', date_birth: '03.02.1990', sex: '1', biomaterial_code: 'serum', code: 'GLU' } }),   // LIS_TWO_WAY_V1 — «Отдавать заказы прибору» выключен: имён нет
     // Панель № 123 кормит BS-200 — у AutoLumo тот же номер ничего не получает; номер восстановлен.
     lumo_order_truncated: (db, [r]) => { assert.equal(r.text, NOTHING); assert.equal(r.row.sample_id, 'LAB-000123'); },
   },
@@ -95,7 +102,8 @@ for (const group of ['results', 'orders', 'lists', 'unknown']) {
         } else {
           assert.equal(r.row.kind, 'query');
           assert.ok(r.row.resolved_at, 'запрос — не в лотке');
-          assert.equal(r.row.reply_body, r.text, 'в журнале — ответ, как ушёл');
+          // LIS_TWO_WAY_V1 — в журнале ответ, как ушёл, но без ФИО и даты рождения.
+          assert.equal(r.row.reply_body, journalCopy(r.text), 'в журнале — ответ, как ушёл, без имени и даты рождения');
           if (!(EXPECT[group] && EXPECT[group][f.id])) assert.equal(r.text, NOTHING);
         }
         const check = EXPECT[group] && EXPECT[group][f.id];

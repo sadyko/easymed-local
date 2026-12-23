@@ -9,7 +9,7 @@
 import { recordMessage, touchDevice } from './inbox.js';
 import { receiveMessage } from './receive.js';
 import { ensureProxyDevice } from './discover.js';
-import { buildOru, junkReason, normaliseProxyBarcode, worklistEntries, PROXY_QUIET_PREFIX } from './lisproxy-form.js';
+import { buildOru, junkReason, normaliseProxyBarcode, worklistEntries, journalEntries, PROXY_QUIET_PREFIX } from './lisproxy-form.js';   // journalEntries: LIS_TWO_WAY_V1
 import { worklistLines } from './ingest.js';
 
 /** Журнал строки, пока запрос не разобран: если процесс упал посреди — строка так и скажет. */
@@ -41,7 +41,7 @@ export const NOT_FOUND_JSON = Object.freeze({ type: 'json', body: Object.freeze(
 export const NOT_FOUND_TEXT = Object.freeze({ type: 'text', body: 'Order not found' });
 export const ORDER_NOT_FOUND = /^text$/i.test(String(process.env.EASYMED_LISPROXY_NOT_FOUND || '').trim()) ? NOT_FOUND_TEXT : NOT_FOUND_JSON;
 
-/** Тело ответа так, как оно уйдёт по проводу (для журнала — reply_body). */
+/** Тело ответа так, как оно уйдёт по проводу (для журнала — reply_body; рабочий список — без ФИО и даты рождения, LIS_TWO_WAY_V1). */
 export const replyText = (out) => (out.type === 'json' ? JSON.stringify(out.body) : String(out.body));
 
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
@@ -175,7 +175,8 @@ function handleOrder(db, { id, peer, body }) {
       sampleId = bc.barcode;
       const w = worklistLines(db, { deviceId: d.id, orderId: bc.orderId, bare: bc.bare, shown: bc.barcode });   // LAB_BARCODE_DIGITS_V1 — и штрихкод из 8 цифр
       if (!w.ok) why = w.why;
-      else entries = worklistEntries({ barcode: bc.barcode, codes: w.codes, patient: w.patient, specimen: w.specimen });
+      // LIS_TWO_WAY_V1 — ФИО прибору только при включённом «Отдавать заказы прибору».
+      else entries = worklistEntries({ barcode: bc.barcode, codes: w.codes, patient: w.patient, specimen: w.specimen, names: Number(d.orders_out) === 1 });
       if (w.ok && !(w.patient && w.patient.date_of_birth)) why = 'дата рождения не указана — прибор получит пустую дату';
     }
   }
@@ -187,7 +188,9 @@ function handleOrder(db, { id, peer, body }) {
   // Запрос — не проба: строка разрешена, к заказу не привязана (строка лотка при
   // заказе держит кассу — billing.js), «запросы N» у прибора считает lis_service_counts.
   recordMessage(db, { id, deviceId: d ? d.id : null, peer, raw: '', sampleId, status: 'unmatched', detail, kind: 'query', resolved: true });
-  db.prepare('UPDATE lab_device_messages SET reply_body = ? WHERE id = ?').run(replyText(out), id);
+  // LIS_TWO_WAY_V1 — в журнале ответ без ФИО и даты рождения (journalEntries).
+  const kept = codes.length ? JSON.stringify(journalEntries(entries)) : replyText(out);
+  db.prepare('UPDATE lab_device_messages SET reply_body = ? WHERE id = ?').run(kept, id);
   return out;
 }
 

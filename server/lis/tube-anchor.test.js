@@ -383,7 +383,7 @@ test('LIS Proxy: номер первой услуги — рабочий спи�
   await proxyClinic(async (db, app) => {
     for (const bc of ['LAB-000120', '00000120']) {
       const reply = await (await post(app.url, ask(bc))).json();
-      assert.deepEqual(reply, { 0: { clientId: bc, surname: 'Иванов Иван', name: '', date_birth: '03.02.1990', sex: '1', biomaterial_code: 'serum', code: 'GLU' } }, bc);
+      assert.deepEqual(reply, { 0: { clientId: bc, surname: '', name: '', date_birth: '03.02.1990', sex: '1', biomaterial_code: 'serum', code: 'GLU' } }, bc);   // LIS_TWO_WAY_V1 — выключатель выключен: имён нет
     }
     assert.equal(await (await post(app.url, R('LAB-000120', 'GLU', '5.1'))).text(), 'Ok');
     const m = lastRow(db);
