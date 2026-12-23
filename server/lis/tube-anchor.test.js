@@ -119,7 +119,9 @@ test('случай владельца: «Привязать» с номером 
 test('рабочий список (worklistLines) по номеру первой услуги — коды и материал ОАК', () => {
   const db = ownerClinic();
   assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52 }), {
-    ok: true, codes: ['WBC'], patient: { date_of_birth: '1980-05-06', gender: 'male' }, specimen: 'Кровь' });
+    ok: true, codes: ['WBC'], specimen: 'Кровь', lineIds: [57],
+    // LIS_TWO_WAY_V1: ответ несёт ФИО полями и строки заказа
+    patient: { date_of_birth: '1980-05-06', gender: 'male', full_name: 'Рахмонкулов', last_name: '', first_name: '', middle_name: '' } });
   assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52, bare: true, shown: '00000052' }).codes, ['WBC']);
   db.close();
 });
@@ -165,7 +167,7 @@ test('номер голыми цифрами: сам ОАК выдан или с
     ingestMessage(old, BC20(sample, '7.70'), '10.0.0.12', 1);
     assert.deepEqual([lastRow(old).status, lastRow(old).visit_service_id, lastRow(old).detail], ['unmapped', link, NO_PANEL_52], sample);
   }
-  assert.deepEqual(worklistLines(old, { deviceId: 1, orderId: 52, bare: true, shown: '00000052' }), { ok: false, why: NO_PANEL_52 });
+  assert.deepEqual(worklistLines(old, { deviceId: 1, orderId: 52, bare: true, shown: '00000052' }), { ok: false, why: NO_PANEL_52, reason: 'no_codes' });
   assert.equal(anyResults(old, 57), 0);
   old.close();
 });
@@ -185,7 +187,7 @@ test('ни один заказ визита этот прибор не корм�
     ingestMessage(db, BC20('000052'), '10.0.0.12', 1);
     assert.deepEqual([lastRow(db).status, lastRow(db).visit_service_id, lastRow(db).detail], ['unmapped', null, NO_PANEL_52]);
     assert.equal(db.prepare('SELECT COUNT(*) c FROM lab_results').get().c, 0);
-    assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52 }), { ok: false, why: NO_PANEL_52 });
+    assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52 }), { ok: false, why: NO_PANEL_52, reason: 'no_codes' });
     db.close();
   }
 });
@@ -305,7 +307,7 @@ test('оплата: первая услуга не оплачена, ОАК оп
     assert.deepEqual([lastRow(b).status, lastRow(b).visit_service_id, lastRow(b).detail], ['unmatched', null, UNPAID], JSON.stringify(status));
     assert.equal(b.prepare('SELECT COUNT(*) c FROM lab_results').get().c, 0);
     assert.equal(statusOf(b, 57), 'added');
-    assert.deepEqual(worklistLines(b, { deviceId: 1, orderId: 52 }), { ok: false, why: UNPAID });
+    assert.deepEqual(worklistLines(b, { deviceId: 1, orderId: 52 }), { ok: false, why: UNPAID, reason: 'unpaid' });
     b.close();
   }
 });
@@ -544,7 +546,7 @@ test('M1: заказ визита старше 7 дней — не кандид�
   assert.deepEqual([lastRow(db).status, lastRow(db).visit_service_id, lastRow(db).detail], ['unmapped', 52, NO_PANEL_52]);
   ingestMessage(db, BC20('00000052'), '10.0.0.12', 1);
   assert.deepEqual([lastRow(db).status, lastRow(db).visit_service_id, lastRow(db).detail], ['unmapped', null, NO_PANEL_52]);
-  assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52 }), { ok: false, why: NO_PANEL_52 });
+  assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52 }), { ok: false, why: NO_PANEL_52, reason: 'no_codes' });
   assert.equal(anyResults(db, 53), 0);
   db.close();
 });
@@ -564,7 +566,7 @@ test('M2: заказ номера старше 7 дней (долгий визи
     ingestMessage(db, m.raw, m.peer, 1, { touch: false, sampleIdOverride: 52 });
     assert.deepEqual([lastRow(db).visit_service_id, lastRow(db).detail], [52, NO_PANEL_52 + '; привязано вручную'], s52 + ' вручную');
     assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52 }),
-      { ok: false, why: s52 === 'completed' ? 'результат заказа уже выдан' : NO_PANEL_52 }, s52 + ' рабочий список');
+      { ok: false, why: s52 === 'completed' ? 'результат заказа уже выдан' : NO_PANEL_52, reason: s52 === 'completed' ? 'released' : 'no_codes' }, s52 + ' рабочий список');
     assert.match(worklistLines(db, { deviceId: 1, orderId: 52, bare: true, shown: '00000052' }).why, /указывает на заказ № 52, который .*старше 7 дней/);
     assert.deepEqual([blank(db, 60), statusOf(db, 60)], [{}, 'queued'], s52 + ': сегодняшний ОАК не тронут');
     db.close();
@@ -596,7 +598,7 @@ test('L2: «неоднозначно» — после ворот оплаты и
   unpaid.prepare("UPDATE visit_services SET status = 'added' WHERE id = 52").run();
   bs(unpaid, 'LAB-000052', 'CREA', '80');
   assert.deepEqual([lastRow(unpaid).status, lastRow(unpaid).visit_service_id, lastRow(unpaid).detail], ['unmatched', 52, UNPAID_TEXT]);
-  assert.deepEqual(worklistLines(unpaid, { deviceId: 1, orderId: 52 }), { ok: false, why: UNPAID_TEXT });
+  assert.deepEqual(worklistLines(unpaid, { deviceId: 1, orderId: 52 }), { ok: false, why: UNPAID_TEXT, reason: 'unpaid' });
   assert.equal(unpaid.prepare('SELECT COUNT(*) c FROM lab_results').get().c, 0);
   unpaid.close();
 

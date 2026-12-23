@@ -178,6 +178,14 @@ function gateRefusal(db, order) {
   if (LAB_RESULT_STATUSES.includes(order.status)) return null;
   return GATE_DETAIL[order.status] || 'заказ не в работе лаборатории (статус «' + (STATUS_WORDS[order.status] || order.status) + '»)';
 }
+// LIS_TWO_WAY_V1 — причина отказа кодом (спецификация, 2.5): прибору и строке
+// «Последний вопрос». Тексты why — прежние, LIS Proxy пишет их в журнал.
+const GATE_REASON = new Map([[GATE_DETAIL.added, 'unpaid'], [GATE_DETAIL.cancelled, 'cancelled'], [GATE_DETAIL.refunded, 'refunded']]);
+const gateReason = (why) => GATE_REASON.get(why) || 'other';
+// LIS_TWO_WAY_V1 (D2) — прибору нужно ФИО: поля фамилии, имени, отчества и full_name целиком.
+const PATIENT_OF_VISIT = `SELECT p.date_of_birth, p.gender, p.full_name, p.last_name, p.first_name, p.middle_name
+                            FROM visits v JOIN patients p ON p.id = v.patient_id WHERE v.id = ?`;
+const NO_PATIENT = Object.freeze({ date_of_birth: null, gender: null, full_name: '', last_name: '', first_name: '', middle_name: '' });
 const STATUS_WORDS = {
   added: 'ожидает оплату', queued: 'ждёт забора пробы', collected: 'проба взята',
   in_progress: 'в работе', resulted: 'результаты внесены', completed: 'выдан',
@@ -1876,8 +1884,9 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
 //     открытых оплаченных невыданных заказов того же визита, которые кормит этот
 //     прибор (D3, решение владельца 2026-10-06, п. 2): без них анализатор не
 //     прогонит тесты других услуг пробирки. Повторы кода — один раз.
-// @returns {{ok:true, codes:string[], patient:{date_of_birth:string|null, gender:string|null}, specimen:string}
-//          | {ok:false, why:string}}
+// @returns {{ok:true, codes:string[], patient:{date_of_birth:string|null, gender:string|null, full_name:string, last_name:string, first_name:string, middle_name:string}, specimen:string, lineIds:number[]}
+//          | {ok:false, why:string, reason:string}}
+// LIS_TWO_WAY_V1: reason — код причины отказа, lineIds — строки заказа ответа, patient — и ФИО.
 // LAB_BARCODE_DIGITS_V1 (решение владельца 2026-10-20) — bare: номер пришёл
 // штрихкодом из одних цифр (не этикеткой LAB-) — тесты отдаются только по
 // правилу голых цифр приёма (bareIdRefusal: открытый заказ последних 7 дней):
@@ -1892,7 +1901,7 @@ export function worklistLines(db, { deviceId, orderId, bare = false, shown = '' 
   let order = orderId ? db.prepare(`SELECT vs.*, s.is_lab, s.name AS service_name, s.specimen AS service_specimen FROM visit_services vs
                                       JOIN services s ON s.id = vs.service_id WHERE vs.id = ?`).get(dayLine != null ? dayLine : orderId) : null;
   if (!order && dayLine != null) order = goneDayKey(db, dayLine);   // ревью S3, L-4 — строку номера дня удалили
-  if (!order) return { ok: false, why: 'заказ по номеру пробы не найден' };
+  if (!order) return { ok: false, why: 'заказ по номеру пробы не найден', reason: 'unknown' };
   // LAB_TUBE_ANCHOR_V1 — прибор, orderSide и пробирка визита — до правила голых
   // цифр и ворот (только чтение), как у приёма.
   const sender = deviceId ? db.prepare('SELECT profile, name FROM lab_devices WHERE id = ?').get(deviceId) : null;
@@ -1906,20 +1915,20 @@ export function worklistLines(db, { deviceId, orderId, bare = false, shown = '' 
   // при пробирке визита — найденный, иначе — заказ номера, как прежде.
   if (bare) {
     const refusal = bareIdRefusal(db, moved ? moved.order : order, shown || String(orderId));
-    if (refusal) return { ok: false, why: refusal };
+    if (refusal) return { ok: false, why: refusal, reason: 'stale' };
   }
-  if (!order.is_lab) return { ok: false, why: 'услуга «' + (order.service_name || order.service_id) + '» не помечена как лабораторная' };
+  if (!order.is_lab) return { ok: false, why: 'услуга «' + (order.service_name || order.service_id) + '» не помечена как лабораторная', reason: 'not_lab' };
   if (moved) {
     order = moved.order;
     own = moved.side;
   }
   const gate = gateRefusal(db, order);   // REFUND_ANY_V1
-  if (gate) return { ok: false, why: gate };
-  if (order.status === 'completed' || isReleased(db, order.id)) return { ok: false, why: 'результат заказа уже выдан' };
-  if (!sender) return { ok: false, why: 'прибор не найден' };
+  if (gate) return { ok: false, why: gate, reason: gateReason(gate) };
+  if (order.status === 'completed' || isReleased(db, order.id)) return { ok: false, why: 'результат заказа уже выдан', reason: 'released' };
+  if (!sender) return { ok: false, why: 'прибор не найден', reason: 'device_unknown' };
   // Ревью 3.17.1, L2 — «неоднозначно» — после ворот заказа номера, на месте его отказа orderSide.
-  if (anchor && anchor.ambiguous) return { ok: false, why: anchor.ambiguous };
-  if (!own.ok) return { ok: false, why: own.detail };
+  if (anchor && anchor.ambiguous) return { ok: false, why: anchor.ambiguous, reason: 'ambiguous' };
+  if (!own.ok) return { ok: false, why: own.detail, reason: 'no_codes' };
   const sides = [own, ...siblingSides(db, order, ctx).filter((s) => !s.closed)];
   const seen = new Set();
   const codes = [];
@@ -1931,10 +1940,11 @@ export function worklistLines(db, { deviceId, orderId, bare = false, shown = '' 
       codes.push(code);
     }
   }
-  if (!codes.length) return { ok: false, why: 'у панели нет подтверждённых кодов этого прибора' };
-  const patient = db.prepare('SELECT p.date_of_birth, p.gender FROM visits v JOIN patients p ON p.id = v.patient_id WHERE v.id = ?').get(order.visit_id)
-    || { date_of_birth: null, gender: null };
-  return { ok: true, codes, patient, specimen: order.service_specimen || '' };
+  if (!codes.length) return { ok: false, why: 'у панели нет подтверждённых кодов этого прибора', reason: 'no_codes' };
+  const patient = db.prepare(PATIENT_OF_VISIT).get(order.visit_id) || { ...NO_PATIENT };
+  // LIS_TWO_WAY_V1 — строки заказа, тесты которых ушли (список дня проверяет по ним сохранённые результаты).
+  const lineIds = [order.id, ...sides.slice(1).map((s) => s.order.id)];
+  return { ok: true, codes, patient, specimen: order.service_specimen || '', lineIds };
 }
 
 /**
@@ -1944,14 +1954,17 @@ export function worklistLines(db, { deviceId, orderId, bare = false, shown = '' 
  * те же тесты в двух строках — код один раз). Срок голого номера — у дня.
  */
 function dayWorklist(db, line, ctx, { bare, label }) {
-  if (!ctx) return { ok: false, why: 'прибор не найден' };
+  if (!ctx) return { ok: false, why: 'прибор не найден', reason: 'device_unknown' };
   const { day, recent } = orderAge(db, line.id);
-  if (bare && !recent) return { ok: false, why: dayAgeText(label, day) };
+  if (bare && !recent) return { ok: false, why: dayAgeText(label, day), reason: 'stale' };
   const a = dayAnchor(db, line, ctx, null, '', label);
-  if (!a) return { ok: false, why: dayNothingText(label, day) };
-  if (a.ambiguous) return { ok: false, why: a.ambiguous };
+  if (!a) return { ok: false, why: dayNothingText(label, day), reason: 'no_codes' };
+  if (a.ambiguous) return { ok: false, why: a.ambiguous, reason: 'ambiguous' };
   const open = [{ order: a.order, ...a.side, closed: a.closed }, ...a.rest].filter((s) => !s.closed);
-  if (!open.length) return { ok: false, why: gateRefusal(db, a.order) || 'результат заказа уже выдан' };
+  if (!open.length) {
+    const gate = gateRefusal(db, a.order);
+    return { ok: false, why: gate || 'результат заказа уже выдан', reason: gate ? gateReason(gate) : 'released' };
+  }
   const seen = new Set();
   const codes = [];
   for (const s of open) {
@@ -1962,8 +1975,7 @@ function dayWorklist(db, line, ctx, { bare, label }) {
       codes.push(code);
     }
   }
-  if (!codes.length) return { ok: false, why: 'у панели нет подтверждённых кодов этого прибора' };
-  const patient = db.prepare('SELECT p.date_of_birth, p.gender FROM visits v JOIN patients p ON p.id = v.patient_id WHERE v.id = ?').get(a.order.visit_id)
-    || { date_of_birth: null, gender: null };
-  return { ok: true, codes, patient, specimen: open[0].order.service_specimen || '' };
+  if (!codes.length) return { ok: false, why: 'у панели нет подтверждённых кодов этого прибора', reason: 'no_codes' };
+  const patient = db.prepare(PATIENT_OF_VISIT).get(a.order.visit_id) || { ...NO_PATIENT };
+  return { ok: true, codes, patient, specimen: open[0].order.service_specimen || '', lineIds: open.map((s) => s.order.id) };
 }

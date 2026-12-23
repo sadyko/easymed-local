@@ -123,7 +123,7 @@ test('BS-200: подтверждение для другой строки при
   const other = addProxyDevice(db, { name: 'bs200b', label: 'LAB-PC-9', profile: 'mindray-bs-200' });
   assert.match(worklistLines(db, { deviceId: other, orderId: 123 }).why, /привязана к другому анализатору той же модели/);
   db.prepare('UPDATE lab_panel_analytes SET device_code_confirmed_device_id = ? WHERE panel_id = 5').run(other);
-  assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 123 }), { ok: false, why: 'у панели нет подтверждённых кодов этого прибора' });
+  assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 123 }), { ok: false, why: 'у панели нет подтверждённых кодов этого прибора', reason: 'no_codes' });   // LIS_TWO_WAY_V1: reason
   db.close();
 });
 
