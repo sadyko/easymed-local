@@ -141,8 +141,12 @@ export function tubeDeviceMap(panels) {
 
 /**
  * Пробирки визита.
- * @param {object[]} rows  лабораторные строки ОДНОГО визита (visit_services + services{name, specimen, is_lab})
- * @param {{deviceByService?: object|Map, skipIds?: Set<number>, visitDate?: string|null, today?: string}} [opts]
+ * @param {object[]} rows  лабораторные строки ОДНОГО визита (visit_services + services{name, specimen, is_lab});
+ *        LAB_PATIENT_BARCODE_V1 — или всех визитов пациента за день (тогда opts.visitDateOf)
+ * @param {{deviceByService?: object|Map, skipIds?: Set<number>, visitDate?: string|null,
+ *          visitDateOf?: (row:object) => (string|null), today?: string}} [opts]
+ *        visitDateOf — LAB_PATIENT_BARCODE_V1: день визита КАЖДОЙ строки (строки разных
+ *        визитов); без него — visitDate на все строки, как прежде
  * @returns {Array<{key:string, labelId:number, code:string, rowIds:number[], tests:string[],
  *                  collectedAt:string|null, deviceId:any, material:string, day:string,
  *                  drawn:boolean, recent:boolean}>}
@@ -153,6 +157,10 @@ export function tubeGroups(rows, opts = {}) {
     const devices = opts.deviceByService || {};
     const skip = opts.skipIds instanceof Set ? opts.skipIds : new Set();
     const visitDate = opts.visitDate || null;
+    // LAB_PATIENT_BARCODE_V1 — строки могут быть из разных визитов пациента: день
+    // визита у каждой свой. Ключ пробирки (день + стадия + прибор + материал) визита
+    // не знает: ОАК одного визита и ретикулоциты другого на одном BC-780 — одна пробирка.
+    const visitDateOf = typeof opts.visitDateOf === 'function' ? opts.visitDateOf : () => visitDate;
     const today = opts.today || localDay(new Date());
     const deviceOf = (sid) => {
         const v = devices instanceof Map ? devices.get(sid) : devices[sid];
@@ -166,7 +174,7 @@ export function tubeGroups(rows, opts = {}) {
         const svc = r.services || {};
         const material = specimenKey(svc.specimen);
         const deviceId = isOn(svc.is_lab) ? deviceOf(r.service_id) : null;
-        const day = tubeDay(r, { visitDate, today });
+        const day = tubeDay(r, { visitDate: visitDateOf(r) || null, today });   // LAB_PATIENT_BARCODE_V1 — день визита строки
         // Ревью U11, M1 — ждёт забора или уже взята: разные пробирки (см. шапку модуля).
         const drawn = r.status !== 'queued';
         const stage = drawn ? '|drawn' : '|wait';
@@ -214,6 +222,12 @@ export function tubeGroups(rows, opts = {}) {
  * пробирки этого прибора (и мочи, и прочего материала, и без материала) — со своими
  * этикетками 3.21 (номер пробирки по материалу, t.code): их приём ведёт точно, по
  * материалу заказа номера. Остальным приборам — номер дня.
+ *
+ * LAB_PATIENT_BARCODE_V1 (решение владельца 2026-12-24) — ДЕНЬ ПАЦИЕНТА. rows — строки
+ * ВСЕХ визитов пациента этого здания (ключ patientDayKey ниже), opts.visitDateOf — день
+ * визита каждой строки: номер один на все визиты пациента за день (приём — ingest.js
+ * patientDayLabSides), копии — по пробиркам всех его строк дня, исключения M-2 и M-3 —
+ * тоже по всем его строкам дня. Без visitDateOf — как прежде, день визита visitDate.
  * @returns {Array<{day:string, lineId:number, code:string, copies:number, tests:string[],
  *                  rowIds:number[], collectedAt:string|null, recent:boolean, tubes:object[],
  *                  own:Array<{code:string, why:'repeat'|'material', tests:string[], rowIds:number[], collectedAt:string|null}>}>}
@@ -303,6 +317,52 @@ function urineSplitDevices(d) {
         seen.set(k, m);
     }
     return new Set([...seen].filter(([, m]) => m.urine && m.other).map(([k]) => k));
+}
+
+/**
+ * LAB_PATIENT_BARCODE_V1 — чей номер дня у строки: пациент визита строки и здание
+ * строки (visit_services.sync_origin; пусто — это здание, буква — строка другого
+ * здания: пробирки разных зданий не смешиваются). Тот же ключ у приёма (ingest.js
+ * patientDayLabSides) и у списка дня (orders-day.js todayLabels).
+ * @param {object} row  строка visit_services (id, visit_id, sync_origin)
+ * @param {object|Map|null} patientMap  visit_id → { visit_date, patient: { id, … } } (laboratory.js state.patientMap)
+ * @returns {string}  'p<пациент>|<буква здания или пусто>'; у визита без пациента — 'v<визит>';
+ *                    у строки без визита — 'r<строка>'
+ */
+export function patientDayKey(row, patientMap) {
+    if (!row || row.visit_id == null || row.visit_id === '') return 'r' + (row ? row.id : '');
+    const info = patientMap instanceof Map ? patientMap.get(row.visit_id) : patientMap ? patientMap[row.visit_id] : null;
+    const pid = info && info.patient ? info.patient.id : null;
+    if (pid == null || pid === '') return 'v' + row.visit_id;
+    return 'p' + pid + '|' + (row.sync_origin == null ? '' : String(row.sync_origin));
+}
+
+/**
+ * LAB_PATIENT_BARCODE_V1 (D2) — что печатает значок строки «Печать этикетки»: тот же
+ * номер, что «Штрих-код» карточки (dayLabels этого дня):
+ *   • строка в пробирке со своей этикеткой (повторный забор, моча + другой материал
+ *     на одном приборе: own) — эта этикетка;
+ *   • иначе — номер дня;
+ *   • номер дня не помещается (code '') — карточка печатает этикетки пробирок: номер
+ *     пробирки строки (tubes[].code);
+ *   • строка не в пробирке (выдана, возвращена, ждёт оплаты) — '' : вызывающий
+ *     печатает номер самой строки (lab-doc.js labBarcodeValue), как прежде.
+ * @param {number|string} rowId
+ * @param {ReturnType<typeof dayLabels>} days
+ * @returns {string}
+ */
+export function lineLabelCode(rowId, days) {
+    const id = Number(rowId);
+    for (const d of days || []) {
+        if (!d || !Array.isArray(d.rowIds) || !d.rowIds.includes(id)) continue;
+        if (d.code) {
+            const own = (d.own || []).find((o) => o.rowIds.includes(id));
+            return own ? own.code : d.code;
+        }
+        const tube = (d.tubes || []).find((t) => t.rowIds.includes(id));
+        return tube ? tube.code : '';
+    }
+    return '';
 }
 
 /**
