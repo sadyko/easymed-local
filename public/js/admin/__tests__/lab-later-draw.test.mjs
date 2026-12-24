@@ -1,0 +1,188 @@
+// LAB_LATER_DRAW_V1 и LAB_LABEL_COPIES_V1 (решения владельца 2026-12-24) — чистые правила
+// карточки: shared/lab-draw.js (поздний забор) и lab-tube.js dayLabels (своя этикетка позднего
+// забора, копии номера дня по цветам пробирок). docs/specs/2026-12-24-lab-tube-colors-design.md,
+// разделы «LAB_LABEL_COPIES_V1» и «Ревью приёма 2026-12-24 (R5) и LAB_LATER_DRAW_V1».
+//
+// Поздний забор: утром у пациента взяли пробирку для ОАК (BC-780), днём назначили
+// «Ретикулоциты» на тот же BC-780. С одним номером дня обе пробирки для анализатора одинаковы —
+// какая прогнана первой, та пишет в заказ другой. Анализ, назначенный ПОСЛЕ того, как пробирку
+// его прибора за день уже взяли, — отдельный забор со своей этикеткой.
+//
+// Копии: копий номера дня столько, сколько разных цветов пробирок (lab-label-copies.test.mjs);
+// здесь — что свои этикетки, и позднего забора, в копии не входят.
+process.env.TZ = 'Asia/Tashkent';
+
+const { default: test } = await import('node:test');
+const { default: assert } = await import('node:assert/strict');
+const { momentOf, drawnAt, laterDraws } = await import('../../shared/lab-draw.js');
+const { dayLabels, dayDraws, lineLabelCode } = await import('../views/lab-tube.js');
+
+const TODAY = '2026-12-24';
+const T = (hhmm) => '2026-12-24T' + hhmm + ':00Z';
+const CBC = { name: 'Общий анализ крови', is_lab: 1, specimen: 'Кровь', tube_color: 'lavender' };
+const RET = { name: 'Ретикулоциты', is_lab: 1, specimen: 'Кровь', tube_color: 'lavender' };
+const BIO = { name: 'Биохимия', is_lab: 1, specimen: 'Сыворотка', tube_color: 'gold' };
+const LIPID = { name: 'Липидограмма', is_lab: 1, specimen: 'Сыворотка', tube_color: 'gold' };
+const UPROT = { name: 'Белок мочи', is_lab: 1, specimen: 'Моча', tube_color: 'none' };
+const SID = { [CBC.name]: 41, [RET.name]: 46, [BIO.name]: 42, [LIPID.name]: 45, [UPROT.name]: 44 };
+const DEV = { 41: 3, 46: 3, 42: 1, 45: 1, 44: 1 };   // BC-780 — 3, BS-200 — 1
+const row = (id, svc, status, created, extra = {}) => ({
+    id, visit_id: 20, service_id: SID[svc.name] != null ? SID[svc.name] : 90 + id, status, sync_origin: null,
+    created_at: created, scheduled_at: null, sample_collected_at: null, services: svc, ...extra,
+});
+const results = new Map();   // строка → время первого результата
+const opts = (extra = {}) => ({ deviceByService: DEV, today: TODAY, drawnAtOf: (r) => drawnAt(r, results.get(r.id) || null), ...extra });
+
+// ═══ shared/lab-draw.js ═════════════════════════════════════════════════════
+
+test('momentOf: момент — только время с часами; день без времени, пусто и мусор — не момент', () => {
+    assert.equal(momentOf('2026-12-24T09:00:00Z'), Date.parse('2026-12-24T09:00:00Z'));
+    assert.equal(momentOf(new Date('2026-12-24T09:00:00Z')), Date.parse('2026-12-24T09:00:00Z'));
+    assert.equal(momentOf('2026-12-24'), null, 'день без времени Date.parse прочёл бы полночью UTC');
+    for (const v of [null, undefined, '', 'вчера', '2026-13-45Txx']) assert.equal(momentOf(v), null, String(v));
+});
+
+test('drawnAt: «Проба взята», иначе первый результат, иначе нет', () => {
+    assert.equal(drawnAt({ sample_collected_at: T('09:00') }, T('10:00')), T('09:00'));
+    assert.equal(drawnAt({ sample_collected_at: null }, T('10:00')), T('10:00'));
+    assert.equal(drawnAt({ sample_collected_at: '' }, null), null);
+    assert.equal(drawnAt(null, null), null);
+});
+
+test('laterDraws: назначенный после забора пробирки своего прибора — idx 1, группа и номер — его', () => {
+    const m = laterDraws([
+        { id: 101, deviceId: 3, createdAt: T('03:00'), drawnAt: T('04:00') },   // утренний ОАК, взят
+        { id: 102, deviceId: 3, createdAt: T('09:00'), drawnAt: null },         // днём — «Ретикулоциты»
+        { id: 103, deviceId: 1, createdAt: T('09:30'), drawnAt: null },         // днём — другой прибор: забора BS-200 не было
+        { id: 104, deviceId: null, createdAt: T('09:30'), drawnAt: null },      // без прибора — не поздний забор
+    ]);
+    assert.deepEqual(m.get(101), { idx: 0, group: 'd3|0|o', anchorId: 101 });
+    assert.deepEqual(m.get(102), { idx: 1, group: 'd3|1|o', anchorId: 102 });
+    assert.deepEqual(m.get(103), { idx: 0, group: 'd1|0|o', anchorId: 103 });
+    assert.equal(m.has(104), false);
+});
+
+test('laterDraws: моменты — разные по мс; одинаковые моменты — один забор; свой забор строку не двигает', () => {
+    const base = [
+        { id: 101, deviceId: 3, createdAt: T('03:00'), drawnAt: T('04:00') },
+        { id: 102, deviceId: 3, createdAt: T('03:10'), drawnAt: T('04:00') },   // та же утренняя пробирка, тот же миг
+        { id: 105, deviceId: 3, createdAt: T('09:00'), drawnAt: null },
+        { id: 106, deviceId: 3, createdAt: T('09:05'), drawnAt: null },
+    ];
+    let m = laterDraws(base);
+    assert.equal(m.get(105).idx, 1, 'два строки одного мига — один забор');
+    assert.deepEqual([m.get(105).group, m.get(106).group, m.get(106).anchorId], ['d3|1|o', 'd3|1|o', 105], 'дневные — одна пробирка, номер — старшей');
+    // Ревью R5, находка 5 — дневную пробирку потом отметили «Проба взята»: её группа та же.
+    m = laterDraws(base.map((l) => (l.id === 105 || l.id === 106 ? { ...l, drawnAt: T('09:30') } : l)));
+    assert.deepEqual([m.get(105).group, m.get(106).group], ['d3|1|o', 'd3|1|o']);
+    // Назначили ещё раз после дневного забора — третий забор, своя группа.
+    m = laterDraws([...base.map((l) => (l.id >= 105 ? { ...l, drawnAt: T('09:30') } : l)), { id: 107, deviceId: 3, createdAt: T('11:00'), drawnAt: null }]);
+    assert.deepEqual([m.get(107).idx, m.get(107).anchorId], [2, 107]);
+});
+
+test('laterDraws: моча и не моча на одном приборе — разные контейнеры, разные группы; время не разобрать — idx 0', () => {
+    const m = laterDraws([
+        { id: 101, deviceId: 1, createdAt: T('03:00'), drawnAt: T('04:00') },
+        { id: 102, deviceId: 1, createdAt: T('09:00'), drawnAt: null, urine: true },
+        { id: 103, deviceId: 1, createdAt: T('09:00'), drawnAt: null },
+        { id: 104, deviceId: 1, createdAt: 'вчера', drawnAt: null },
+    ]);
+    assert.deepEqual([m.get(102).group, m.get(103).group], ['d1|1|u', 'd1|1|o']);
+    assert.deepEqual([m.get(102).anchorId, m.get(103).anchorId], [102, 103]);
+    assert.equal(m.get(104).idx, 0);
+});
+
+// ═══ lab-tube.js dayLabels — своя этикетка позднего забора ═══════════════════
+
+test('LAB_LATER_DRAW_V1 (P1a): утренний ОАК взят, днём «Ретикулоциты» — своя этикетка (номер строки), номер дня — прежний', () => {
+    const rows = [
+        row(102, RET, 'queued', T('09:00')),
+        row(101, CBC, 'collected', T('03:00'), { sample_collected_at: T('04:00') }),
+    ];
+    const without = dayLabels(rows, { deviceByService: DEV, today: TODAY });
+    assert.deepEqual([without[0].code, without[0].own], ['90000101', []], 'без drawnAtOf — как прежде: обе на номере дня');
+    const days = dayLabels(rows, opts());
+    assert.equal(days.length, 1);
+    const [d] = days;
+    assert.equal(d.code, '90000101', 'номер дня не меняется');
+    assert.deepEqual(d.rowIds, [101, 102]);
+    assert.deepEqual(d.own.map((o) => [o.code, o.why, o.tests, o.rowIds]), [['00000102', 'later', ['Ретикулоциты'], [102]]]);
+    assert.equal(d.copies, 1, 'номер дня — одна пробирка ОАК');
+    assert.deepEqual(d.labelTests, ['Общий анализ крови'], 'на этикетке дня — без позднего забора');
+    assert.deepEqual(d.tubes.map((t) => t.rowIds), [[101]], 'пробирки номера дня — без позднего забора');
+    assert.equal(lineLabelCode(102, days), '00000102', 'значок строки — та же своя этикетка');
+    assert.equal(lineLabelCode(101, days), '90000101');
+    const draws = dayDraws(rows, opts());
+    assert.deepEqual([draws.get(101).idx, draws.get(102).idx, draws.get(102).day], [0, 1, TODAY]);
+});
+
+test('LAB_LATER_DRAW_V1: забор по первому результату; выданная утренняя строка — тоже забор; день только с поздним забором', () => {
+    results.set(101, T('04:30'));
+    try {
+        // Утренняя ОАК посчитана прибором без «Проба взята» и уже выдана: строки нет в пробирках, но забор был.
+        const rows = [row(102, RET, 'queued', T('09:00')), row(101, CBC, 'completed', T('03:00'))];
+        const days = dayLabels(rows, opts());
+        assert.equal(days.length, 1);
+        assert.deepEqual([days[0].code, days[0].copies, days[0].tubes.length], ['90000102', 0, 0], 'день только с поздним забором: копий номера дня нет');
+        assert.deepEqual(days[0].own.map((o) => [o.code, o.why]), [['00000102', 'later']]);
+        assert.equal(lineLabelCode(102, days), '00000102');
+        // Без результата и без «Проба взята» — забора не было: одна пробирка с номером дня.
+        results.delete(101);
+        const none = dayLabels([row(102, RET, 'queued', T('09:00')), row(101, CBC, 'collected', T('03:00'))], opts());
+        assert.deepEqual([none[0].code, none[0].own], ['90000101', []]);
+    } finally {
+        results.clear();
+    }
+});
+
+test('LAB_LATER_DRAW_V1: повторный забор (M-2) и моча + другой материал (M-3) — по строкам номера дня, как прежде', () => {
+    // Два ОАК назначены утром, до забора; один взят, второй ждёт — повторный забор, своя этикетка (M-2).
+    // «Ретикулоциты» назначены днём — поздний забор, своя этикетка.
+    const rows = [
+        row(106, RET, 'queued', T('09:00')),
+        row(105, CBC, 'queued', T('03:00')),
+        row(101, CBC, 'collected', T('03:00'), { sample_collected_at: T('04:00') }),
+    ];
+    const [d] = dayLabels(rows, opts());
+    assert.equal(d.code, '90000101');
+    assert.deepEqual(d.own.map((o) => [o.code, o.why, o.rowIds]), [['00000105', 'repeat', [105]], ['00000106', 'later', [106]]]);
+    assert.equal(d.copies, 1);
+    // M-3: моча и сыворотка утром на BS-200 — свои этикетки пробирок; днём «Липидограмма» — поздний забор.
+    const mat = dayLabels([
+        row(103, LIPID, 'queued', T('09:00')),
+        row(102, UPROT, 'collected', T('03:00'), { sample_collected_at: T('04:00') }),
+        row(101, BIO, 'collected', T('03:00'), { sample_collected_at: T('04:00') }),
+    ], opts())[0];
+    assert.deepEqual(mat.own.map((o) => [o.code, o.why]), [['00000101', 'material'], ['00000102', 'material'], ['00000103', 'later']]);
+    assert.equal(mat.copies, 0, 'у номера дня пробирок не осталось');
+});
+
+test('LAB_LATER_DRAW_V1: строка «услуга возвращена» — не забор; номер дня не помещается — своя этикетка позднего забора всё равно', () => {
+    const rows = [row(102, RET, 'queued', T('09:00')), row(101, CBC, 'collected', T('03:00'), { sample_collected_at: T('04:00') })];
+    const [d] = dayLabels(rows, opts({ skipIds: new Set([101]) }));
+    assert.deepEqual([d.code, d.own], ['90000102', []], 'возвращённая без результата строка в работу не идёт — и забором не считается');
+    const big = dayLabels([row(12345679, RET, 'queued', T('09:00')), row(12345678, CBC, 'collected', T('03:00'), { sample_collected_at: T('04:00') })], opts());
+    assert.equal(big[0].code, '');
+    assert.deepEqual(big[0].tubes.map((t) => t.code), ['12345678']);
+    assert.deepEqual(big[0].own.map((o) => [o.code, o.why]), [['12345679', 'later']]);
+    assert.equal(lineLabelCode(12345679, big), '12345679');
+    assert.equal(lineLabelCode(12345678, big), '12345678');
+});
+
+// ═══ LAB_LABEL_COPIES_V1 — копии номера дня по цветам пробирок ═══════════════
+
+const HBA = { name: 'Гликированный гемоглобин', is_lab: 1, specimen: '', tube_color: '' };
+
+test('LAB_LABEL_COPIES_V1: свои этикетки (повторный, поздний забор) — отдельно, в копии не входят', () => {
+    const rows = [
+        row(107, HBA, 'queued', T('03:00')),
+        row(106, RET, 'queued', T('09:00')),                                           // поздний забор BC-780
+        row(105, CBC, 'queued', T('03:00')),                                           // повторный забор (M-2)
+        row(102, BIO, 'queued', T('03:00')),
+        row(101, CBC, 'collected', T('03:00'), { sample_collected_at: T('04:00') }),
+    ];
+    const [d] = dayLabels(rows, opts());
+    assert.equal(d.code, '90000101');
+    assert.deepEqual(d.own.map((o) => [o.code, o.why]), [['00000105', 'repeat'], ['00000106', 'later']]);
+    assert.equal(d.copies, 3, 'сиреневая (утренний ОАК), золотая (биохимия), без цвета (HbA1c)');
+});

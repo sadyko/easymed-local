@@ -159,6 +159,10 @@ const PHOTO = () => [
 ];
 // Панель «Анализа крови» кормит BC-780 (lab_devices.id = 3); у мочи панели нет.
 const PANELS = [{ id: 7, name: 'ОАК', code: '', service_id: 40, has_narrative: 0, device_id: 3 }];
+// LAB_LATER_DRAW_V1 — «заведена до забора»: строки с этим временем назначены раньше, чем взяли пробу № 28
+// (14:06 UTC 2 ноября) — одна пробирка с ней или повторный забор (M-2). Строка, заведённая позже забора
+// (по умолчанию — сегодня в полдень), — поздний забор: своя этикетка. День строки — сегодня (день визита).
+const MORNING = '2026-11-02T09:00:00Z';
 
 async function mount(rows, { filter = null, panels = PANELS } = {}) {
   VISIT_SERVICES = rows;
@@ -217,7 +221,8 @@ test('проба № 28 уже взята — номер дня прежний, 
   barcodeBtn(c).click();
   await tick();
   const labels = labelsOf(printed[0]);
-  // LAB_LABEL_COPIES_V1 — копия номера дня одна (цвета не заданы; было три). № 31 — своя этикетка, как прежде.
+  // LAB_LABEL_COPIES_V1 — копия номера дня одна (цвета не заданы; было три). № 31 — своя этикетка, как прежде
+  // (LAB_LATER_DRAW_V1: заведён позже забора № 28 — поздний забор; номер тот же, 00000031).
   assert.deepStrictEqual(labels.map((l) => l.code), ['90000028', '00000031']);
   assert.strictEqual(labels[0].date, '02.11.2026, 19:06', 'забор в 14:06 UTC — на этикетке 19:06 по Ташкенту');
 });
@@ -247,7 +252,7 @@ test('номер не зависит от вкладки: под «Проба в
   assert.strictEqual(byClass(c, 'lq-item').length, 1, 'под «Проба взята» — только взятая проба № 28');
   barcodeBtn(c).click();
   await tick();
-  assert.deepStrictEqual(labelsOf(printed[0]).map((l) => l.code), ['90000028', '00000031']);   // ревью S3, M-2; LAB_LABEL_COPIES_V1 — одна копия (было три)
+  assert.deepStrictEqual(labelsOf(printed[0]).map((l) => l.code), ['90000028', '00000031']);   // LAB_LABEL_COPIES_V1 — одна копия (было три); № 31 — поздний забор
 });
 
 test('панель без прибора — номер дня тот же, копий по цветам пробирок; выданный визит — этикеток нет', async () => {
@@ -323,7 +328,9 @@ test('«Проба взята» на строке → «Печать этике�
     return saved(url, opts);
   };
   try {
-    VISIT_SERVICES = PHOTO(); LAB_PANELS = PANELS; printed = []; opened = 0;
+    // LAB_LATER_DRAW_V1 — строки заведены до забора № 28: № 31 — та же пробирка, когда её тоже взяли. Заведённая
+    // позже забора была бы поздним забором со своей этикеткой (тест «поздний забор» ниже).
+    VISIT_SERVICES = PHOTO().map((r) => ({ ...r, created_at: MORNING })); LAB_PANELS = PANELS; printed = []; opened = 0;
     const root = mk('div');
     await renderLaboratory(root, { tabId: 't-1' });
     await tick();
@@ -478,9 +485,11 @@ test('ревью U11, L6: день старше 7 дней карточка не
 // (№ 28) взята, вечерняя (№ 31) ждёт. Номер дня приём не разложил бы между двумя
 // открытыми «Анализ крови» — у вечерней пробирки своя этикетка строки, и карточка
 // говорит почему.
+// LAB_LATER_DRAW_V1 — обе крови назначены утром, ДО забора № 28 (вторая ждёт): повторный забор (M-2), как прежде.
+// Назначенная после забора — поздний забор (следующий тест): этикетка та же, сказано другое.
 test('ревью M-2: повторный забор — номер дня утренней пробирке, вечерней — этикетка её строки; сказано почему', async () => {
-  const c = await mount([line(31, BLOOD, 'queued'), line(29, URINE, 'queued'),
-    line(28, BLOOD, 'collected', { sample_collected_at: '2026-11-02T14:06:00Z' })]);
+  const c = await mount([line(31, BLOOD, 'queued', { created_at: MORNING }), line(29, URINE, 'queued', { created_at: MORNING }),
+    line(28, BLOOD, 'collected', { created_at: MORNING, sample_collected_at: '2026-11-02T14:06:00Z' })]);
   barcodeBtn(c).click();
   await tick();
   assert.strictEqual(opened, 1, 'одним окном');
@@ -489,6 +498,40 @@ test('ревью M-2: повторный забор — номер дня утр
     [['90000028', 'Анализ крови, Анализ мочи'], ['00000031', 'Анализ крови']]);
   assert.match(String(toastMsg), /Повторный забор/);
   assert.ok(String(toastMsg).includes('00000031'), String(toastMsg));
+  assert.ok(!/отдельный забор/.test(String(toastMsg)), String(toastMsg));
+});
+
+// LAB_LATER_DRAW_V1 (решение владельца 2026-12-24) — кровь № 31 назначена ПОСЛЕ того, как пробирку BC-780
+// (№ 28) уже взяли: отдельный забор — своя этикетка (номер его строки), на номер дня её анализы не идут.
+test('LAB_LATER_DRAW_V1: анализ, назначенный после забора пробирки его анализатора, — своя этикетка; сказано почему', async () => {
+  const c = await mount([line(31, BLOOD, 'collected', { sample_collected_at: TODAY_NOON }), line(29, URINE, 'queued', { created_at: MORNING }),
+    line(28, BLOOD, 'collected', { created_at: MORNING, sample_collected_at: '2026-11-02T14:06:00Z' })]);
+  barcodeBtn(c).click();
+  await tick();
+  assert.deepStrictEqual(labelsOf(printed[0]).map((l) => [l.code, l.tests]),
+    [['90000028', 'Анализ крови, Анализ мочи'], ['00000031', 'Анализ крови']]);
+  assert.match(String(toastMsg), /назначенные после того, как пробирка этого анализатора уже взята/);
+  assert.ok(String(toastMsg).includes('00000031'), String(toastMsg));
+  assert.ok(!/Повторный забор/.test(String(toastMsg)), 'это не повторный забор: ' + toastMsg);
+  // Значок строки — та же своя этикетка; значок утренней — номер дня.
+  assert.deepStrictEqual((await rowIconLabels(c, 31)).map((l) => [l.code, l.tests]), [['00000031', 'Анализ крови']]);
+  assert.deepStrictEqual((await rowIconLabels(c, 28)).map((l) => l.code), ['90000028']);
+});
+
+// LAB_LATER_DRAW_V1 — забор отмечен не «Проба взята», а первым результатом: № 28 посчитана прибором утром
+// (lab_results.created_at), «Проба взята» не нажимали. Анализ, назначенный после, — всё равно отдельный забор.
+test('LAB_LATER_DRAW_V1: забор — по первому результату, если «Проба взята» не отмечена', async () => {
+  LAB_RESULTS = [{ id: 1, visit_service_id: 28, parameter: 'Лейкоциты', value: '6.2', unit: '', flag: 'normal', notes: null,
+    entered_at: TODAY_NOON, created_at: '2026-11-02T14:30:00Z' }];
+  try {
+    const c = await mount([line(31, BLOOD, 'queued'), line(28, BLOOD, 'resulted', { created_at: MORNING })]);
+    barcodeBtn(c).click();
+    await tick();
+    assert.deepStrictEqual(labelsOf(printed[0]).map((l) => l.code), ['90000028', '00000031']);
+    assert.match(String(toastMsg), /отдельный забор/);
+  } finally {
+    LAB_RESULTS = [];
+  }
 });
 
 // Ревью S3, M-3 — один анализатор кормит и кровь, и мочу (панели обеих услуг — на
@@ -628,14 +671,15 @@ test('LAB_PATIENT_BARCODE_V1 (D3): значок строки пробирки-и
   await withVisits([LAB_VISIT], async () => {
     // M-2 — кровь визита 20 (№ 28) ждёт забора, кровь визита 21 (№ 31) уже взята: две
     // пробирки одного анализа одного прибора — у второй своя этикетка строки.
-    const rep = await mountAll([vl(21, 31, BLOOD, 'collected', { sample_collected_at: SEEN }), vl(20, 28, BLOOD, 'queued')]);
+    // LAB_LATER_DRAW_V1 — № 28 назначена до забора № 31 (иначе это поздний забор со своей этикеткой у № 28).
+    const rep = await mountAll([vl(21, 31, BLOOD, 'collected', { created_at: MORNING, sample_collected_at: SEEN }), vl(20, 28, BLOOD, 'queued', { created_at: MORNING })]);
     assert.ok(headOf(rep, 28).includes('90000028') && headOf(rep, 31).includes('90000028'));
     assert.deepStrictEqual((await rowIconLabels(rep, 31)).map((l) => [l.code, l.tests]), [['00000031', 'Анализ крови']]);
     // M-3 — моча визита 21 и кровь визита 20 на одном анализаторе: свои этикетки пробирок.
     const URINE_M = { ...URINE, specimen: 'Моча' };
     const panels = [...PANELS2, { id: 8, name: 'Моча', code: '', service_id: 41, has_narrative: 0, device_id: 3 }];
-    const mat = await mountAll([vl(21, 36, URINE_M, 'collected', { sample_collected_at: SEEN }),
-      vl(20, 28, BLOOD, 'collected', { sample_collected_at: SEEN })], { panels });
+    const mat = await mountAll([vl(21, 36, URINE_M, 'collected', { created_at: MORNING, sample_collected_at: SEEN }),
+      vl(20, 28, BLOOD, 'collected', { created_at: MORNING, sample_collected_at: SEEN })], { panels });
     assert.deepStrictEqual((await rowIconLabels(mat, 36)).map((l) => [l.code, l.tests]), [['00000036', 'Анализ мочи']]);
     assert.deepStrictEqual((await rowIconLabels(mat, 28)).map((l) => [l.code, l.tests]), [['00000028', 'Анализ крови']]);
   });

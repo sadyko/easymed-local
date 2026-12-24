@@ -39,10 +39,14 @@ import { labBarcodeValue } from './lab-doc.js?v=labshared1';   // тот же а
 import { dateNumeric } from '../../shared/date-words.js';
 import { BARE_ID_MAX_AGE_DAYS } from '../../shared/lab-label-age.js';   // LAB_TUBE_LABEL_V1 (ревью U11, L6) — срок голого номера, общий с приёмом
 import { dayLabelValue } from '../../shared/lab-day-label.js';   // LAB_ONE_BARCODE_V1 — номер этикетки дня визита
+import { laterDraws } from '../../shared/lab-draw.js';   // LAB_LATER_DRAW_V1 — поздний забор: одно правило с приёмом и списком дня
 import { tubeColorKey } from '../../shared/tube-color-key.js';   // LAB_LABEL_COPIES_V1 — копии номера дня — по цветам пробирок
 
 export { BARE_ID_MAX_AGE_DAYS };
 export const TUBE_STATUSES = Object.freeze(['queued', 'collected', 'in_progress', 'resulted']);
+// LAB_LATER_DRAW_V1 — моменты забора дня берутся и у выданных строк: утренний ОАК выдан, а
+// пробирка его прибора за день уже взята — днём назначенный анализ того же прибора — поздний забор.
+export const DRAW_STATUSES = Object.freeze([...TUBE_STATUSES, 'completed']);
 
 const isOn = (v) => v === true || Number(v) === 1;
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -155,18 +159,10 @@ export function tubeDeviceMap(panels) {
  *          recent — приём примет голый номер её этикетки (ревью U11, L6)
  */
 export function tubeGroups(rows, opts = {}) {
-    const devices = opts.deviceByService || {};
-    const skip = opts.skipIds instanceof Set ? opts.skipIds : new Set();
-    const visitDate = opts.visitDate || null;
     // LAB_PATIENT_BARCODE_V1 — строки могут быть из разных визитов пациента: день
-    // визита у каждой свой. Ключ пробирки (день + стадия + прибор + материал) визита
-    // не знает: ОАК одного визита и ретикулоциты другого на одном BC-780 — одна пробирка.
-    const visitDateOf = typeof opts.visitDateOf === 'function' ? opts.visitDateOf : () => visitDate;
-    const today = opts.today || localDay(new Date());
-    const deviceOf = (sid) => {
-        const v = devices instanceof Map ? devices.get(sid) : devices[sid];
-        return v == null || v === '' ? null : v;
-    };
+    // визита у каждой свой (visitDateOf). Ключ пробирки (день + стадия + прибор + материал)
+    // визита не знает: ОАК одного визита и ретикулоциты другого на одном BC-780 — одна пробирка.
+    const { deviceOf, skip, visitDateOf, today } = optsOf(opts);
     const open = (rows || [])
         .filter((r) => r && r.id != null && TUBE_STATUSES.includes(r.status) && !skip.has(Number(r.id)))
         .slice().sort((a, b) => Number(a.id) - Number(b.id));
@@ -230,6 +226,18 @@ export function tubeGroups(rows, opts = {}) {
  * patientDayLabSides), копии — по пробиркам всех его строк дня, исключения M-2 и M-3 —
  * тоже по всем его строкам дня. Без visitDateOf — как прежде, день визита visitDate.
  *
+ * LAB_LATER_DRAW_V1 (решение владельца 2026-12-24, ревью R5) — ПОЗДНИЙ ЗАБОР. С opts.drawnAtOf
+ * (момент забора строки: «Проба взята» или первый результат — shared/lab-draw.js drawnAt)
+ * строка, назначенная ПОСЛЕ того, как пробирку её прибора за день уже взяли (dayDraws ниже),
+ * уходит из пробирок номера дня: своя этикетка (own, why 'later') — номер САМОЙ СТАРОЙ строки
+ * её группы (прибор + номер забора + моча/не моча), анализы и время — этой группы. Утренний
+ * ОАК взят, днём назначили «Ретикулоциты» на тот же BC-780: обе пробирки с номером дня —
+ * анализатор их не различает, и какая прогнана первой, та пишет в заказ другой. Тот же расчёт
+ * у приёма (ingest.js patientDayDraws) и у списка дня (orders-day.js). Повторный забор (M-2) и
+ * моча + другой материал (M-3) — по строкам номера дня, как прежде. Номер дня (code) — прежний:
+ * самая старая открытая строка ключа, и поздняя тоже (приём разрешает любую строку ключа).
+ * Без drawnAtOf — поздних заборов нет (прежнее поведение).
+ *
  * LAB_LABEL_COPIES_V1 (решение владельца 2026-12-24) — копий номера дня столько, сколько
  * РАЗНЫХ цветов пробирок (services.tube_color, shared/tube-color-key.js) у строк номера дня без
  * своей этикетки; строки без цвета вместе — один цвет; есть хоть одна строка — хоть одна копия.
@@ -238,31 +246,50 @@ export function tubeGroups(rows, opts = {}) {
  * путь «номер дня не помещается») — прежние: приём их не замечает.
  * @returns {Array<{day:string, lineId:number, code:string, copies:number, tests:string[],
  *                  rowIds:number[], collectedAt:string|null, recent:boolean, tubes:object[],
- *                  own:Array<{code:string, why:'repeat'|'material', tests:string[], rowIds:number[], collectedAt:string|null}>}>}
+ *                  own:Array<{code:string, why:'repeat'|'material'|'later', tests:string[], rowIds:number[], collectedAt:string|null}>}>}
  *          по возрастанию дня; code '' — номер строки не помещается в номер дня
- *          (тогда печатаются прежние этикетки пробирок этого дня: tubes);
- *          own — пробирки со своей этикеткой (ревью S3, M-2, M-3), copies — без них;
+ *          (тогда печатаются прежние этикетки пробирок этого дня: tubes, и поздние заборы — own);
+ *          own — пробирки со своей этикеткой (ревью S3, M-2, M-3; LAB_LATER_DRAW_V1), copies — без них;
+ *          tubes — пробирки номера дня (без поздних заборов); rowIds — все строки дня;
  *          labelTests, labelCollectedAt — анализы и забор пробирок с номером дня
  */
 export function dayLabels(rows, opts = {}) {
     const rowById = new Map((rows || []).filter((r) => r && r.id != null).map((r) => [Number(r.id), r]));
+    const o = optsOf(opts);
+    // LAB_LATER_DRAW_V1 — строки позднего забора — не в пробирках номера дня.
+    const draws = dayDraws(rows, opts);
+    const late = new Set([...draws].filter(([, e]) => e.idx > 0).map(([id]) => id));
+    const first = late.size ? (rows || []).filter((r) => !(r && r.id != null && late.has(Number(r.id)))) : rows;
     const byDay = new Map();
-    for (const t of tubeGroups(rows, opts)) {
-        let d = byDay.get(t.day);
+    const dayOf = (day, lineId, recent) => {
+        let d = byDay.get(day);
         if (!d) {
-            d = { day: t.day, lineId: t.labelId, code: '', copies: 0, tests: [], rowIds: [], collectedAt: null, recent: t.recent, tubes: [] };
-            byDay.set(t.day, d);
+            d = { day, lineId, code: '', copies: 0, tests: [], rowIds: [], collectedAt: null, recent, tubes: [] };
+            byDay.set(day, d);
         }
+        return d;
+    };
+    for (const t of tubeGroups(first, opts)) {
+        const d = dayOf(t.day, t.labelId, t.recent);
         d.lineId = Math.min(d.lineId, t.labelId);
         d.tubes.push(t);
         for (const x of t.tests) if (!d.tests.includes(x)) d.tests.push(x);
         d.rowIds.push(...t.rowIds);
         if (t.collectedAt && (!d.collectedAt || t.collectedAt < d.collectedAt)) d.collectedAt = t.collectedAt;
     }
+    // LAB_LATER_DRAW_V1 — пробирки поздних заборов: строки в работе (как у пробирок), по группам.
+    const lateTubes = new Map();   // день + группа → { day, anchorId, ids }
+    for (const r of rows || []) {
+        const id = r && r.id != null ? Number(r.id) : null;
+        if (id == null || !late.has(id) || !TUBE_STATUSES.includes(r.status) || o.skip.has(id)) continue;
+        const e = draws.get(id);
+        const k = e.day + '|' + e.group;
+        if (!lateTubes.has(k)) lateTubes.set(k, { day: e.day, anchorId: e.anchorId, ids: [] });
+        lateTubes.get(k).ids.push(id);
+    }
     const out = [...byDay.values()];
     for (const d of out) {
         d.rowIds.sort((a, b) => a - b);
-        d.code = dayLabelValue(d.lineId);
         d.own = [];
         const repeats = repeatTubes(d, rowById);   // ревью S3, M-2
         const split = urineSplitDevices(d);        // ревью S3, M-3
@@ -275,12 +302,32 @@ export function dayLabels(rows, opts = {}) {
             }
         }
         // На этикетке дня — анализы и время забора только тех пробирок, что её получают.
-        const own = new Set(d.own.flatMap((o) => o.rowIds));
+        const own = new Set(d.own.flatMap((x) => x.rowIds));
         const dayTubes = d.tubes.filter((t) => !t.rowIds.some((id) => own.has(id)));
         d.labelTests = [...new Set(dayTubes.flatMap((t) => t.tests))];
         d.labelCollectedAt = dayTubes.map((t) => t.collectedAt).filter(Boolean).sort()[0] || null;
         d.copies = copiesOf(dayTubes.flatMap((t) => t.rowIds), rowById);   // LAB_LABEL_COPIES_V1
     }
+    for (const g of [...lateTubes.values()].sort((a, b) => a.anchorId - b.anchorId)) {
+        const ids = g.ids.sort((a, b) => a - b);
+        const d = dayOf(g.day, ids[0], tubeRecent(g.day, o.today));
+        if (!out.includes(d)) { d.own = []; d.labelTests = []; d.labelCollectedAt = null; out.push(d); }
+        d.lineId = Math.min(d.lineId, ids[0]);
+        const tests = [];
+        let collectedAt = null;
+        for (const id of ids) {
+            const r = rowById.get(id);
+            const t = shortTestName(((r && r.services) || {}).name);
+            if (t && !tests.includes(t)) tests.push(t);
+            if (!d.tests.includes(t) && t) d.tests.push(t);
+            const c = r && r.sample_collected_at ? String(r.sample_collected_at) : '';
+            if (c && (!collectedAt || c < collectedAt)) collectedAt = c;
+        }
+        d.rowIds.push(...ids);
+        d.rowIds.sort((a, b) => a - b);
+        d.own.push({ code: labBarcodeValue(g.anchorId), why: 'later', tests, rowIds: ids, collectedAt });
+    }
+    for (const d of out) d.code = dayLabelValue(d.lineId);
     return out.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.lineId - b.lineId));
 }
 
@@ -291,6 +338,54 @@ export function dayLabels(rows, opts = {}) {
 function copiesOf(ids, rowById) {
     if (!ids.length) return 0;
     return new Set(ids.map((id) => tubeColorKey((((rowById.get(id) || {}).services) || {}).tube_color))).size;
+}
+
+/** Общие опции tubeGroups / dayDraws: прибор услуги, пропуск строк, день визита строки, сегодня. */
+function optsOf(opts) {
+    const devices = opts.deviceByService || {};
+    const visitDate = opts.visitDate || null;
+    return {
+        deviceOf: (sid) => {
+            const v = devices instanceof Map ? devices.get(sid) : devices[sid];
+            return v == null || v === '' ? null : v;
+        },
+        skip: opts.skipIds instanceof Set ? opts.skipIds : new Set(),
+        visitDateOf: typeof opts.visitDateOf === 'function' ? opts.visitDateOf : () => visitDate,
+        today: opts.today || localDay(new Date()),
+    };
+}
+
+/**
+ * LAB_LATER_DRAW_V1 — поздние заборы строк пациента по дням (shared/lab-draw.js laterDraws):
+ * строки дня (tubeDay — тот же день, что у пробирок) в DRAW_STATUSES без пропущенных (skipIds:
+ * «услуга возвращена»), прибор — панель услуги у лабораторной (как у пробирки), моча — по
+ * материалу (specimenKey). Когда создана — opts.createdAtOf(row) (по умолчанию created_at; у
+ * сервера в created_at — местный день, ему нужен полный момент), когда взята — opts.drawnAtOf(row).
+ * Без drawnAtOf — пусто: поздних заборов нет (прежнее поведение, старые вызовы).
+ * Тот же расчёт делает приём (ingest.js patientDayDraws) — этой же функцией.
+ * @returns {Map<number, {idx:number, group:string, anchorId:number, day:string}>}
+ */
+export function dayDraws(rows, opts = {}) {
+    if (typeof opts.drawnAtOf !== 'function') return new Map();
+    const o = optsOf(opts);
+    const createdAtOf = typeof opts.createdAtOf === 'function' ? opts.createdAtOf : (r) => r.created_at;
+    const byDay = new Map();
+    for (const r of rows || []) {
+        if (!r || r.id == null || !DRAW_STATUSES.includes(r.status) || o.skip.has(Number(r.id))) continue;
+        const svc = r.services || {};
+        const day = tubeDay(r, { visitDate: o.visitDateOf(r) || null, today: o.today });
+        if (!byDay.has(day)) byDay.set(day, []);
+        byDay.get(day).push({
+            id: Number(r.id),
+            deviceId: isOn(svc.is_lab) ? o.deviceOf(r.service_id) : null,
+            createdAt: createdAtOf(r),
+            drawnAt: opts.drawnAtOf(r),
+            urine: specimenKey(svc.specimen) === 'urine',
+        });
+    }
+    const out = new Map();
+    for (const [day, list] of byDay) for (const [id, e] of laterDraws(list)) out.set(id, { ...e, day });
+    return out;
 }
 
 /**
@@ -370,6 +465,8 @@ export function patientDayKey(row, patientMap, today = localDay(new Date())) {
  *     пробирки строки (tubes[].code);
  *   • строка не в пробирке (выдана, возвращена, ждёт оплаты) — '' : вызывающий
  *     печатает номер самой строки (lab-doc.js labBarcodeValue), как прежде.
+ *   • LAB_LATER_DRAW_V1 — строка позднего забора — этикетка её группы (own, why 'later'),
+ *     и когда номер дня не помещается: её пробирки в tubes нет.
  * @param {number|string} rowId
  * @param {ReturnType<typeof dayLabels>} days
  * @returns {string}
@@ -378,6 +475,8 @@ export function lineLabelCode(rowId, days) {
     const id = Number(rowId);
     for (const d of days || []) {
         if (!d || !Array.isArray(d.rowIds) || !d.rowIds.includes(id)) continue;
+        const later = (d.own || []).find((o) => o.why === 'later' && o.rowIds.includes(id));
+        if (later) return later.code;
         if (d.code) {
             const own = (d.own || []).find((o) => o.rowIds.includes(id));
             return own ? own.code : d.code;

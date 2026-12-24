@@ -45,6 +45,7 @@ import { tubeGroups, tubeDeviceMap, tubeLabelStamp, shortTestName, BARE_ID_MAX_A
 import { dayLabels } from './lab-tube.js';   // LAB_ONE_BARCODE_V1 — один номер на день визита
 import { patientDayKey, lineLabelCode, tubeDay } from './lab-tube.js';   // LAB_PATIENT_BARCODE_V1 — один номер на пациента в день
 import { dayLabelLine } from '../../shared/lab-day-label.js';   // LAB_ONE_BARCODE_V1 — скан этикетки дня в поиске
+import { drawnAt } from '../../shared/lab-draw.js';   // LAB_LATER_DRAW_V1 — момент забора строки: одно правило с приёмом
 import { labShownValue } from '../../shared/lab-round.js';   // LAB_ROUND_V1 — значение прибора до 2 знаков
 import { loadRoundSetting as loadLabRound } from './lab-round-card.js';
 import { panelMatrix, matrixGroupPart, cellName } from '../../shared/lab-matrix.js';   // LAB_MATRIX_PANEL_V1 — панель-таблица: лист ввода и бланк; TG_LAB_MATRIX_V1 — matrixGroupPart
@@ -824,7 +825,7 @@ async function fetchAndPaint({ quiet = false, canSwap = null } = {}) {   // LIVE
             for (let i = 0; i < vsIds.length; i += CHUNK) chunks.push(vsIds.slice(i, i + CHUNK));
             const parts = await Promise.all(chunks.map((ids) =>
                 supabase.from('lab_results')
-                    .select('id,visit_service_id,parameter,value,unit,flag,notes,entered_at,source,raw_value')   // source, raw_value: LAB_ROUND_V1
+                    .select('id,visit_service_id,parameter,value,unit,flag,notes,entered_at,created_at,source,raw_value')   // source, raw_value: LAB_ROUND_V1; created_at: LAB_LATER_DRAW_V1 — момент первого результата
                     .in('visit_service_id', ids).limit(100000)));
             if (token !== lastFetchToken) return;
             for (const part of parts) {
@@ -1496,7 +1497,9 @@ function cardLabels(g, byVisit, byPatient) {
         if (!byKey.has(k)) byKey.set(k, new Map(((byPatient && byPatient.get(k)) || []).map((x) => [Number(x.id), x])));
         byKey.get(k).set(Number(r.id), r);   // своя строка — всегда
     }
-    const opts = { deviceByService: state.deviceByService, skipIds: state.refundedIds, visitDateOf };
+    // LAB_LATER_DRAW_V1 — drawnAtOf: строки, назначенные после забора пробирки их прибора, —
+    // своя этикетка (lab-tube.js dayLabels own 'later'); тот же расчёт у приёма.
+    const opts = { deviceByService: state.deviceByService, skipIds: state.refundedIds, visitDateOf, drawnAtOf: lineDrawnAt };
     const mine = (x) => x.rowIds.some((id) => ownIds.has(id));
     const tubes = [];
     const days = [];
@@ -1510,6 +1513,14 @@ function cardLabels(g, byVisit, byPatient) {
         days.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.lineId - b.lineId));
     }
     return { tubes, days, ownIds };
+}
+
+// LAB_LATER_DRAW_V1 — момент забора строки (shared/lab-draw.js drawnAt): «Проба взята», иначе —
+// первый результат: lab_results.created_at (когда строку бланка завели). entered_at — не то: его
+// приём переписывает на каждом прогоне прибора (ingest.js writeFills), и момент «ехал» бы.
+function lineDrawnAt(r) {
+    const first = (state.resultsByVs[r.id] || []).map((x) => x.created_at || x.entered_at).filter(Boolean).sort()[0] || null;
+    return drawnAt(r, first);
 }
 
 // LAB_TUBE_LABEL_V1 — этикетки визита ОДНИМ окном: второе окно подряд браузер
@@ -1546,6 +1557,8 @@ function printDayLabels(days, patient, ownIds = null) {
             for (const o of d.own || []) list.push({ ...who, code: o.code, dateStr: tubeLabelStamp(o.collectedAt), tests: o.tests.join(', ') });   // ревью S3, M-2
         } else {
             for (const t of d.tubes) list.push({ ...who, code: t.code, dateStr: tubeLabelStamp(t.collectedAt), tests: t.tests.join(', ') });
+            // LAB_LATER_DRAW_V1 — пробирки позднего забора в tubes не входят: их этикетки — own.
+            for (const o of (d.own || []).filter((x) => x.why === 'later')) list.push({ ...who, code: o.code, dateStr: tubeLabelStamp(o.collectedAt), tests: o.tests.join(', ') });
         }
     }
     if (list.length) printBarcodeLabels(list);
@@ -1560,6 +1573,11 @@ function printDayLabels(days, patient, ownIds = null) {
     // Ревью S3, M-3 — моча и другой материал на одном приборе: у его пробирок свои этикетки.
     if (fresh.some((d) => d.code && (d.own || []).some((o) => o.why === 'material'))) {
         notes.push(tr('Моча и другой материал на одном анализаторе — у его пробирок свои этикетки (номера пробирок): по общему номеру дня анализатор, который не называет материал пробы, их не разделил бы.'));
+    }
+    // LAB_LATER_DRAW_V1 (решение владельца 2026-12-24) — поздний забор: своя этикетка, сказано почему.
+    const later = fresh.flatMap((d) => (d.own || []).filter((o) => o.why === 'later'));
+    if (later.length) {
+        notes.push(trf('Анализы, назначенные после того, как пробирка этого анализатора уже взята, — со своей этикеткой (номер {codes}): это отдельный забор, и по общему номеру анализатор не отличил бы пробирки.', { codes: later.map((o) => o.code).join(', ') }));
     }
     if (fresh.length < days.length) {
         notes.push(trf('Пробирки старше {days} дней не напечатаны: результат анализатора по такому номеру не принимается — привяжите его кнопкой «Привязать».', { days: BARE_ID_MAX_AGE_DAYS }));
@@ -1599,7 +1617,8 @@ function lineLabel(rowId, days) {
     if (!code) return null;
     const id = Number(rowId);
     const d = (days || []).find((x) => x && Array.isArray(x.rowIds) && x.rowIds.includes(id));
-    const own = d && d.code ? (d.own || []).find((o) => o.rowIds.includes(id)) : null;
+    // LAB_LATER_DRAW_V1 — своя этикетка позднего забора — и когда номер дня не помещается.
+    const own = d ? (d.own || []).find((o) => o.rowIds.includes(id) && (d.code || o.why === 'later')) : null;
     if (own) return { code, tests: own.tests.join(', '), collectedAt: own.collectedAt };
     if (d && d.code === code) return { code, tests: (d.labelTests || d.tests).join(', '), collectedAt: d.labelCollectedAt || d.collectedAt };
     const t = d ? (d.tubes || []).find((x) => x.rowIds.includes(id)) : null;
