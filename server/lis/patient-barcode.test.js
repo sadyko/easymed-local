@@ -527,3 +527,31 @@ test('ревью P4, F6: «неоднозначно» по одинаковым 
   assert.equal(resultsOf(db), 0);
   db.close();
 });
+
+// ═══ Ревью P4b (2026-12-24) — LAB_PATIENT_BARCODE_V1 ══════════════════════════════
+// Проверка исправлений P4: G1 — после F5 повторный прогон выданной мочи без материала
+// переписывал сывороточный креатинин; G2 — этикетка повторного забора отдавала прибору и
+// посчитанные тесты соседей по визиту (вечерний холестерин переписывал утренний); G3 —
+// «без значения» считалось по строке, а не по тесту: строка наполовину выпадала.
+test('ревью P4b, G1: выданный или возвращённый «Креатинин мочи» другого визита — повторный прогон мочи без материала «неоднозначно», сывороточный креатинин не переписан', () => {
+  for (const closed of ['completed', 'refunded']) {
+    const db = clinicCopy();
+    db.exec(`INSERT INTO services (id, name, is_lab, specimen) VALUES (47, 'Креатинин мочи', 1, 'Моча')`);
+    bindPanel(db, { id: 47, serviceId: 47, deviceId: 1, name: 'Креатинин мочи', lines: [['CREA', 'Креатинин мочи', 'CREA']] });
+    db.exec(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES
+               (101, 20, 47, '${closed === 'completed' ? 'completed' : 'queued'}', ${NOW}), (102, 21, 42, 'queued', ${NOW})`);
+    if (closed === 'refunded') db.exec(`INSERT INTO pay_refund_releases (kind, line_id, invoice_id) VALUES ('out', 101, 1)`);
+    assert.deepEqual(wl(db, '90000101').codes, ['GLU', 'CREA'], closed + ': рабочий список — как F5 (сообщения ещё нет)');
+    bs(db, '90000101', 'GLU', '5.1', '');
+    bs(db, '90000101', 'CREA', '80', 'serum');
+    const serum = { 'Глюкоза': '5.1', 'Креатинин': '80' };
+    assert.deepEqual(blank(db, 102), serum, closed + ': сыворотка посчитана — GLU без материала (у мочи его нет), CREA с материалом');
+    bs(db, '90000101', 'CREA', '9.1', '');   // утренний стаканчик мочи прогнали снова; материал прибор не назвал (LIS Proxy)
+    const m = lastRow(db);
+    assert.equal(m.status, 'unmatched', closed + ': ' + m.detail);
+    assert.match(m.detail, /^неоднозначно: номер пробы «90000101» — этикетка дня пациента/, closed);
+    assert.match(m.detail, /моча: «Креатинин мочи» \(№ 101\); сыворотка: «Биохимия» \(№ 102\)/, closed);
+    assert.deepEqual([blank(db, 101), blank(db, 102)], [{}, serum], closed + ': ничего не записано, сыворотка не переписана');
+    db.close();
+  }
+});

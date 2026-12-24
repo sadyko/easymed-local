@@ -1245,7 +1245,12 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
   // выданный утром в другом визите, делал номер дня сыворотки «неоднозначным», и
   // результат без материала (LIS Proxy) уходил в лоток, хотя карточка (только открытые
   // оплаченные пробирки) печатала номер дня без исключения.
-  const split = pool.filter((s) => s.closed === '' || s.closed === 'unpaid');
+  // Ревью P4b, G1 — но у пробы (сообщение есть) выданная и возвращённая строка снова в
+  // счёте, если строки сообщения подходят к её анализам: стаканчик выданного «Креатинина
+  // мочи», прогнанный снова без материала, иначе переписывал креатинин сыворотки. Без
+  // сообщения (рабочий список) — только строки в работе, как в F5.
+  const split = pool.filter((s) => s.closed === '' || s.closed === 'unpaid'
+    || (!!observations && planObservations(observations, s.analytes).taken.length > 0));
   if (split.some(urineSide) && split.some(otherMaterialSide)) {
     const groups = new Map();
     for (const s of split) {
