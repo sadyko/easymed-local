@@ -43,6 +43,7 @@ import { tr, trf } from '../i18n.js';   // I18N_COVERAGE_V1 — перевод �
 import { printBarcodeLabel, printBarcodeLabels } from './lab-barcode.js';   // LAB_TUBE_LABEL_V1 — этикетки визита одним окном печати
 import { tubeGroups, tubeDeviceMap, tubeLabelStamp, shortTestName, BARE_ID_MAX_AGE_DAYS } from './lab-tube.js';   // LAB_TUBE_LABEL_V1 — этикетка на пробирку (чистые правила); срок голого номера — ревью U11, L6
 import { dayLabels } from './lab-tube.js';   // LAB_ONE_BARCODE_V1 — один номер на день визита
+import { patientDayKey, lineLabelCode, tubeDay } from './lab-tube.js';   // LAB_PATIENT_BARCODE_V1 — один номер на пациента в день
 import { dayLabelLine } from '../../shared/lab-day-label.js';   // LAB_ONE_BARCODE_V1 — скан этикетки дня в поиске
 import { labShownValue } from '../../shared/lab-round.js';   // LAB_ROUND_V1 — значение прибора до 2 знаков
 import { loadRoundSetting as loadLabRound } from './lab-round-card.js';
@@ -930,13 +931,16 @@ function paintRows() {
     // раскладки) находит этот заказ; обычный поиск (ID карты из цифр) — как прежде.
     const scanned = labScanNumber(state.search);
     // LAB_ONE_BARCODE_V1 — скан этикетки дня визита (9 и семь цифр) находит визит её строки.
+    // LAB_PATIENT_BARCODE_V1 — номер дня один на пациента: скан находит карточки ВСЕХ его
+    // визитов этого дня в этом здании (тот же набор, что у приёма — ingest.js patientDayLabSides).
     const dayLine = scanned != null ? dayLabelLine(scanned) : null;
     const dayRow = dayLine != null ? state.rows.find(r => Number(r.id) === dayLine) : null;
+    const dayVisits = dayRow ? patientDayVisits(dayRow) : null;
     const visible = state.rows.filter(r => {
         if (!f.match(r.status)) return false;
         if (!q) return true;
         if (scanned != null && Number(r.id) === scanned) return true;
-        if (dayRow && dayRow.visit_id != null && r.visit_id === dayRow.visit_id) return true;
+        if (dayVisits && r.visit_id != null && dayVisits.has(r.visit_id)) return true;
         const info = state.patientMap[r.visit_id] || {};
         const p = info.patient || {};
         return (p.full_name || '').toLowerCase().includes(q)
@@ -958,8 +962,35 @@ function paintRows() {
         if (!byVisit.has(r.visit_id)) byVisit.set(r.visit_id, []);
         byVisit.get(r.visit_id).push(r);
     }
+    // LAB_PATIENT_BARCODE_V1 (решение владельца 2026-12-24) — номер дня один на ПАЦИЕНТА:
+    // строки всех его визитов этого здания (lab-tube.js patientDayKey), тоже из ВСЕХ строк
+    // очереди. Карточки остаются по визиту (groupLabRows), номер у них общий.
+    const byPatient = new Map();
+    for (const r of state.rows) {
+        const k = patientDayKey(r, state.patientMap);
+        if (!byPatient.has(k)) byPatient.set(k, []);
+        byPatient.get(k).push(r);
+    }
     const groups = groupLabRows(visible, state.patientMap, accession);
-    for (const g of groups) refs.list.appendChild(labGroupCard(g, byVisit));
+    for (const g of groups) refs.list.appendChild(labGroupCard(g, byVisit, byPatient));
+}
+
+// LAB_PATIENT_BARCODE_V1 — день визита строки (строки пациента — из разных визитов).
+const visitDateOf = (r) => ((state.patientMap || {})[r && r.visit_id] || {}).visit_date || null;
+
+// LAB_PATIENT_BARCODE_V1 — визиты, чьи карточки находит скан номера дня строки `row`:
+// строки того же пациента и здания (patientDayKey) того же дня (tubeDay — как у приёма
+// orderAge). Визит самой строки — всегда.
+function patientDayVisits(row) {
+    const key = patientDayKey(row, state.patientMap);
+    const day = tubeDay(row, { visitDate: visitDateOf(row) });
+    const out = new Set();
+    if (row.visit_id != null) out.add(row.visit_id);
+    for (const r of state.rows) {
+        if (r.visit_id == null || out.has(r.visit_id)) continue;
+        if (patientDayKey(r, state.patientMap) === key && tubeDay(r, { visitDate: visitDateOf(r) }) === day) out.add(r.visit_id);
+    }
+    return out;
 }
 
 // -----------------------------------------------------------------------------
@@ -1096,6 +1127,8 @@ function tubeChips(tubes, fallback) {
 // «Штрих-код»: один на все анализы дня визита (его набирают в анализатор, когда
 // этикетка не читается, и в «Привязать»). Дней с номером несколько (стационар) —
 // по кнопке на день; номера дня нет (строка не помещается) — прежние номера пробирок.
+// LAB_PATIENT_BARCODE_V1 — номер дня теперь один на пациента (все его визиты дня в этом
+// здании, cardLabels): у обеих карточек пациента и в их окнах — один и тот же номер.
 function dayChip(d) {
     const tests = (d.tests || []).join(', ');
     return h('button', {
@@ -1154,7 +1187,7 @@ function refundedTag(r) {
 // Одна строка — один анализ. Действия те же, что были (LAB_QUEUE_V2): забор,
 // в работу, результаты, изменить, проверить и выдать, отчёт, этикетка — но ни
 // одно из них здесь больше не главное (см. actionButtons).
-function lqItem(r, patient) {
+function lqItem(r, patient, days = []) {   // days: LAB_PATIENT_BARCODE_V1 — дни пациента карточки
     const svc = r.services || {};
     const results = state.resultsByVs[r.id] || [];
     return h('div', { class: 'lq-item', 'data-status': r.status || '', 'data-vs': String(r.id) },   // LAB_STATUS_TICKS_V1 — data-vs: строка по номеру (проверки)
@@ -1172,12 +1205,12 @@ function lqItem(r, patient) {
         ),
         resultsCell(r),
         statePill(r.status),
-        h('div', { class: 'lq-item-do' }, ...actionButtons(r, patient, results)),
+        h('div', { class: 'lq-item-do' }, ...actionButtons(r, patient, results, days)),
     );
 }
 
 // Одна карточка на пациента-визит.
-function labGroupCard(g, byVisit = new Map()) {
+function labGroupCard(g, byVisit = new Map(), byPatient = new Map()) {
     const rows = g.rows;
     const total = rows.length;
     const hasRes = (r) => (state.resultsByVs[r.id] || []).length > 0;
@@ -1201,8 +1234,10 @@ function labGroupCard(g, byVisit = new Map()) {
     const patient = info.patient || {};
     // LAB_TUBE_LABEL_V1 — пробирки визита (lab-tube.js): этикетка на каждую,
     // номер — самая старая открытая строка пробирки.
-    const tubes = visitTubes(g, byVisit, info);
-    const days = visitDays(g, byVisit, info);   // LAB_ONE_BARCODE_V1 — один номер на день визита
+    // LAB_PATIENT_BARCODE_V1 — пробирки и дни ПАЦИЕНТА (все его визиты этого дня в этом
+    // здании), карточке — те, в которых есть строки её визита: номер на обеих карточках
+    // пациента один, «Штрих-код» любой из них печатает все его пробирки дня (D4).
+    const { tubes, days, ownIds } = cardLabels(g, byVisit, byPatient);   // LAB_ONE_BARCODE_V1 — один номер на день
 
     const sexTxt = g.patientSex === 'male' ? 'М' : g.patientSex === 'female' ? 'Ж' : '';
     const age = ageYears(g.patientDob);
@@ -1229,8 +1264,9 @@ function labGroupCard(g, byVisit = new Map()) {
             'Печать бланка: все анализы образца', () => printGroupReport(pickedOf(rows), patient)] : null,   // LAB_DOC_SPLIT_V1 — отмеченные, иначе все
         // LAB_TUBE_LABEL_V1 — этикетка на каждую пробирку (было: одна, rows[0] — самая новая строка).
         // LAB_ONE_BARCODE_V1 — номер на них один: номер дня визита (копий — по числу пробирок).
+        // LAB_PATIENT_BARCODE_V1 (D4) — номер дня пациента, копии — по всем его пробиркам дня.
         tubes.length ? ['barcode', 'Штрих-код', 'Scan',
-            'Один номер на все пробирки дня визита — этикетка на каждую пробирку', () => printDayLabels(days, patient)] : null,
+            'Один номер на все пробирки пациента за день — этикетка на каждую пробирку', () => printDayLabels(days, patient, ownIds)] : null,
     ].filter(Boolean);
     // Главная — первой слева: порядок ряда и есть подсказка «начни отсюда».
     // ADMIN_ACT_AS_V1 (R3) — «Подтвердить» (проверить и выдать всё) от чужого имени неактивна.
@@ -1314,7 +1350,7 @@ function labGroupCard(g, byVisit = new Map()) {
         h('div', { class: 'lq-list' },
             manyLabels(days, tubes) ? h('div', { class: 'lq-tubes' }, ...labelChips(days, tubes, g.accession)) : null,   // LAB_ONE_BARCODE_V1 — по номеру на день
             pickAllRow(rows),   // LAB_DOC_SPLIT_V1 — отметить все анализы карточки
-            ...rows.map(r => lqItem(r, patient))),
+            ...rows.map(r => lqItem(r, patient, days))),   // LAB_PATIENT_BARCODE_V1 — days: что печатает значок строки
     );
 }
 
@@ -1397,7 +1433,7 @@ function iconBtn(icon, title, onclick) {
 // равнозначных призывов плюс два в шапке. Действия остались все до одного и
 // делают ровно то же — они просто перестали спорить с единственным главным
 // действием карточки за то, куда смотреть первым.
-function actionButtons(r, patient, results) {
+function actionButtons(r, patient, results, days = []) {   // days: LAB_PATIENT_BARCODE_V1 (D2)
     const btns = [];
     const step = (label, icon, onclick) => h('button', {
         class: 'btn btn-outline btn-sm', type: 'button', onclick,
@@ -1424,8 +1460,9 @@ function actionButtons(r, patient, results) {
         btns.push(step('Отчёт', 'Print', () => printReport(r, patient, results)));
     }
     // label reprint once a sample exists (or is about to be taken)
+    // LAB_PATIENT_BARCODE_V1 (D2) — тот же номер, что «Штрих-код» карточки (printLabel).
     if (r.status !== 'added' && r.status !== 'queued') {
-        btns.push(iconBtn('Scan', 'Печать этикетки', () => printLabel(r, patient)));
+        btns.push(iconBtn('Scan', 'Печать этикетки', () => printLabel(r, patient, days)));
     }
     if (back) btns.push(back);   // LAB_STATUS_TICKS_V1 — последней: ошибка — не главное
     return btns;
@@ -1441,30 +1478,43 @@ async function advance(r, values, okMsg) {
 
 // LAB_TUBE_LABEL_V1 — пробирки визита карточки: все его лабораторные строки в
 // очереди (byVisit); возвращённые без результата — не пробирка (refundedIds).
-function visitTubes(g, byVisit, info) {
-    const rows = g.visitId != null ? (byVisit.get(g.visitId) || g.rows) : g.rows;
-    return tubeGroups(rows, {
-        deviceByService: state.deviceByService,
-        skipIds: state.refundedIds,
-        visitDate: (info && info.visit_date) || null,
-    });
+// LAB_ONE_BARCODE_V1 — и дни (lab-tube.js dayLabels): те же строки и правила — один
+// номер на день.
+// LAB_PATIENT_BARCODE_V1 (решение владельца 2026-12-24) — строки ПАЦИЕНТА: все его
+// визиты этого здания (byPatient, ключ patientDayKey — тот же, что у приёма), день
+// визита у каждой строки свой (visitDateOf). Считается по каждому ключу отдельно:
+// строки разных зданий пробирку и номер не делят. Карточке — пробирки и дни, в которых
+// есть строки её визита (ownIds): номера одинаковы на всех карточках пациента, а копии
+// «Штрих-кода» — по всем его пробиркам дня (D4).
+function cardLabels(g, byVisit, byPatient) {
+    const own = g.visitId != null ? (byVisit.get(g.visitId) || g.rows) : g.rows;
+    const ownIds = new Set(own.map((r) => Number(r.id)));
+    const byKey = new Map();
+    for (const r of own) {
+        const k = patientDayKey(r, state.patientMap);
+        if (!byKey.has(k)) byKey.set(k, new Map(((byPatient && byPatient.get(k)) || []).map((x) => [Number(x.id), x])));
+        byKey.get(k).set(Number(r.id), r);   // своя строка — всегда
+    }
+    const opts = { deviceByService: state.deviceByService, skipIds: state.refundedIds, visitDateOf };
+    const mine = (x) => x.rowIds.some((id) => ownIds.has(id));
+    const tubes = [];
+    const days = [];
+    for (const rows of byKey.values()) {
+        const list = [...rows.values()];
+        tubes.push(...tubeGroups(list, opts).filter(mine));
+        days.push(...dayLabels(list, opts).filter(mine));
+    }
+    if (byKey.size > 1) {   // строки визита в двух зданиях — порядок, как у одного ключа
+        tubes.sort((a, b) => a.labelId - b.labelId);
+        days.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.lineId - b.lineId));
+    }
+    return { tubes, days, ownIds };
 }
 
 // LAB_TUBE_LABEL_V1 — этикетки визита ОДНИМ окном: второе окно подряд браузер
 // блокирует как всплывающее. Время — местное. Ревью U11, L4 и L6 — правила
 // «возвраты не прочитались» и «старше срока голого номера» — в printDayLabels ниже
 // (LAB_ONE_BARCODE_V1 заменил этикетку на пробирку этикеткой дня визита).
-
-// LAB_ONE_BARCODE_V1 — дни визита карточки (lab-tube.js dayLabels): те же строки и
-// правила, что у пробирок (visitTubes), — один номер на день.
-function visitDays(g, byVisit, info) {
-    const rows = g.visitId != null ? (byVisit.get(g.visitId) || g.rows) : g.rows;
-    return dayLabels(rows, {
-        deviceByService: state.deviceByService,
-        skipIds: state.refundedIds,
-        visitDate: (info && info.visit_date) || null,
-    });
-}
 
 // LAB_ONE_BARCODE_V1 (решение владельца 2026-11-07, п. 10) — «Штрих-код»: ОДИН номер
 // на день визита, одна и та же этикетка на каждую пробирку (копий — по числу
@@ -1478,7 +1528,10 @@ function visitDays(g, byVisit, info) {
 // одного анализа не разложит. Человеку сказано почему.
 // Ревью S3, M-3 — и пробирки прибора, который в этот день кормит мочу и другой
 // материал (LIS Proxy материал пробы не передаёт): свои этикетки пробирок 3.21.
-function printDayLabels(days, patient) {
+// LAB_PATIENT_BARCODE_V1 (D4) — дни пациента (cardLabels): копии — по ВСЕМ его пробиркам
+// дня, и другого его визита тоже; ownIds — строки визита карточки: есть напечатанные
+// не из них — сказано почему этикеток больше, чем анализов на карточке.
+function printDayLabels(days, patient, ownIds = null) {
     if (!state.refundedKnown) {
         toast(tr('Не удалось проверить возвраты кассы — этикетки пробирок не печатаются. Этикетку строки печатают «Забор пробы» и «Печать этикетки».'), 'warn');
         return;
@@ -1496,6 +1549,9 @@ function printDayLabels(days, patient) {
     }
     if (list.length) printBarcodeLabels(list);
     const notes = [];
+    if (list.length && ownIds instanceof Set && fresh.some((d) => d.rowIds.some((id) => !ownIds.has(id)))) {   // LAB_PATIENT_BARCODE_V1 (D4)
+        notes.push(tr('Этикетки — на все пробирки пациента за день, включая анализы другого его визита.'));
+    }
     const repeats = fresh.filter((d) => d.code).flatMap((d) => (d.own || []).filter((o) => o.why === 'repeat'));   // ревью S3, M-2
     if (repeats.length) {
         notes.push(trf('Повторный забор того же анализа в этот день — у его пробирки своя этикетка (номер заказа {codes}): по общему номеру дня анализатор не понял бы, в какой из заказов писать.', { codes: repeats.map((o) => o.code).join(', ') }));
@@ -1510,16 +1566,43 @@ function printDayLabels(days, patient) {
     if (notes.length) toast(notes.join(' '), fresh.length < days.length ? 'warn' : 'info');
 }
 
-function printLabel(r, patient) {
+// LAB_PATIENT_BARCODE_V1 (D2, решение владельца 2026-12-24) — значок строки «Печать
+// этикетки» печатает тот же номер, что «Штрих-код» карточки (lab-tube.js lineLabelCode):
+// номер дня пациента; пробирка-исключение (повторный забор, моча + другой материал на
+// одном приборе) — её своя этикетка; номер дня не помещается — номер пробирки. Анализы
+// и время — той этикетки, что печатается (как у копии «Штрих-кода»). Строка не в
+// пробирке (выдана, возвращена) — номер строки, как прежде. Возвраты кассы не
+// прочитались — тоже номер строки (ревью U11, L4: номером дня могла бы оказаться
+// возвращённая строка; «Штрих-код» в этом случае не печатает вовсе).
+function printLabel(r, patient, days = []) {
+    const label = state.refundedKnown ? lineLabel(r.id, days) : null;
     printBarcodeLabel({
-        code: labBarcodeValue(r.id),   // LAB_BARCODE_DIGITS_V1 — только цифры номера заказа
+        code: label ? label.code : labBarcodeValue(r.id),   // LAB_BARCODE_DIGITS_V1 — только цифры номера заказа
         patientName: patient.full_name || '',
         mrn: patient.mrn || '',
         // LAB_TUBE_LABEL_V1 — время местное («02.11.2026, 19:06»): раньше печатался
         // UTC из ISO-строки — 14:06 вместо 19:06.
-        dateStr: tubeLabelStamp(r.sample_collected_at),
-        tests: shortTestName((r.services || {}).name),   // LAB_TUBE_LABEL_V1 — что в пробирке
+        dateStr: tubeLabelStamp(label ? label.collectedAt : r.sample_collected_at),
+        tests: label ? label.tests : shortTestName((r.services || {}).name),   // LAB_TUBE_LABEL_V1 — что в пробирке
     });
+}
+
+/**
+ * LAB_PATIENT_BARCODE_V1 — этикетка значка строки: номер — lineLabelCode, анализы и
+ * время забора — той же этикетки в днях карточки (своя этикетка исключения, этикетка дня
+ * или пробирки). null — строка не в пробирке: печатается номер строки.
+ * @returns {{code:string, tests:string, collectedAt:string|null}|null}
+ */
+function lineLabel(rowId, days) {
+    const code = lineLabelCode(rowId, days);
+    if (!code) return null;
+    const id = Number(rowId);
+    const d = (days || []).find((x) => x && Array.isArray(x.rowIds) && x.rowIds.includes(id));
+    const own = d && d.code ? (d.own || []).find((o) => o.rowIds.includes(id)) : null;
+    if (own) return { code, tests: own.tests.join(', '), collectedAt: own.collectedAt };
+    if (d && d.code === code) return { code, tests: (d.labelTests || d.tests).join(', '), collectedAt: d.labelCollectedAt || d.collectedAt };
+    const t = d ? (d.tubes || []).find((x) => x.rowIds.includes(id)) : null;
+    return { code, tests: t ? t.tests.join(', ') : '', collectedAt: t ? t.collectedAt : null };
 }
 
 // -----------------------------------------------------------------------------

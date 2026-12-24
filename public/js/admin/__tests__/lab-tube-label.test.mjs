@@ -14,6 +14,12 @@
 // LAB_ONE_BARCODE_V1 (решение владельца 2026-11-07, п. 10) — «Штрих-код» печатает
 // ОДИН номер на день визита (одну и ту же этикетку на каждую пробирку); этикетка
 // строки («Печать этикетки», «Забор пробы») — номер строки, как прежде.
+//
+// LAB_PATIENT_BARCODE_V1 (решение владельца 2026-12-24) — номер дня один на ПАЦИЕНТА
+// (все его визиты этого дня в этом здании): обе карточки пациента показывают и печатают
+// один номер, «Штрих-код» любой из них — копии на все его пробирки дня; значок строки
+// «Печать этикетки» печатает тот же номер (D2; исключения — свои этикетки, строка не в
+// пробирке и «возвраты не известны» — номер строки). Раздел в конце файла.
 import { test } from 'node:test';
 import assert from 'node:assert';
 
@@ -82,6 +88,7 @@ const hasClass = (n, c) => String(n.className || '').split(/\s+/).includes(c);
 const byClass = (root, c) => walk(root).filter((n) => hasClass(n, c));
 const buttons = (root) => walk(root).filter((n) => n.tagName === 'BUTTON');
 const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+const SEARCH_WAIT = 560;   // ui.js SEARCH_DEBOUNCE_MS (500) — поиск очереди срабатывает после паузы ввода
 const clean = (b) => textOf(b).replace(/<[^>]*>/g, '').trim();
 
 let toastMsg = null;
@@ -188,7 +195,7 @@ test('снимок владельца (до забора): «Штрих-код»
   const c = await mount(PHOTO_QUEUED());
   const btn = barcodeBtn(c);
   assert.ok(btn, 'кнопка «Штрих-код» пропала');
-  assert.strictEqual(btn.getAttribute('title'), 'Один номер на все пробирки дня визита — этикетка на каждую пробирку');
+  assert.strictEqual(btn.getAttribute('title'), 'Один номер на все пробирки пациента за день — этикетка на каждую пробирку');   // LAB_PATIENT_BARCODE_V1
   btn.click();
   await tick();
   assert.strictEqual(opened, 1, 'этикетки визита — одним окном печати');
@@ -277,25 +284,30 @@ test('скан этикетки дня в поиске очереди наход
   assert.ok(search, 'нет поля поиска');
   search.value = '90000028';
   search.dispatchEvent({ type: 'input', target: search, currentTarget: search });
-  await tick();
+  await tick(SEARCH_WAIT);   // LAB_PATIENT_BARCODE_V1 — поиск срабатывает после паузы ввода (было tick(): перерисовки не ждали)
   assert.strictEqual(byClass(root, 'lq-card').length, 1, 'карточка визита по номеру дня');
 });
 
 // ═══ Строка: «Печать этикетки» и «Проба взята» ═════════════════════════════
 
-test('«Печать этикетки» строки — её номер, местное время и название анализа', async () => {
+// LAB_PATIENT_BARCODE_V1 (D2) — было: номер самой строки (00000028) и её анализ. Решение
+// владельца 2026-12-24: значок строки печатает тот же номер, что «Штрих-код» карточки, —
+// ту же этикетку дня (её анализы и время забора).
+test('«Печать этикетки» строки — номер дня (как «Штрих-код»), местное время забора, анализы этикетки дня', async () => {
   const c = await mount(PHOTO());
   const item = byClass(c, 'lq-item').find((n) => buttons(n).some((b) => b.getAttribute('title') === 'Печать этикетки'));
   assert.ok(item, 'у взятой пробы нет «Печать этикетки»');
   buttons(item).find((b) => b.getAttribute('title') === 'Печать этикетки').click();
   await tick();
   assert.strictEqual(opened, 1);
-  assert.deepStrictEqual(labelsOf(printed[0]), [{ code: '00000028', date: '02.11.2026, 19:06', tests: 'Анализ крови' }]);
+  assert.deepStrictEqual(labelsOf(printed[0]), [{ code: '90000028', date: '02.11.2026, 19:06', tests: 'Анализ крови, Анализ мочи' }]);
 });
 
 // LAB_STATUS_TICKS_V1 — окна «Забор пробы» больше нет: «Проба взята» на строке — сразу, и у
-// взятой строки появляется её «Печать этикетки» — тот же номер строки и местное время взятия.
-test('«Проба взята» на строке → «Печать этикетки» строки: её номер, название, время — местное, числом', async () => {
+// взятой строки появляется её «Печать этикетки» — местное время взятия.
+// LAB_PATIENT_BARCODE_V1 (D2) — было: номер строки (00000031). Теперь № 31 взята — она в
+// пробирке № 28 (та же кровь того же прибора, обе взяты), и значок печатает номер дня.
+test('«Проба взята» на строке → «Печать этикетки» строки: номер дня, анализы этикетки, время — местное, числом', async () => {
   const saved = globalThis.fetch;
   globalThis.fetch = async (url, opts) => {
     const body = opts && opts.body ? JSON.parse(opts.body) : null;
@@ -326,8 +338,8 @@ test('«Проба взята» на строке → «Печать этике�
     await tick();
     assert.strictEqual(opened, 1, 'этикетка не напечатана');
     const [l] = labelsOf(printed[0]);
-    assert.strictEqual(l.code, '00000031');
-    assert.strictEqual(l.tests, 'Анализ крови');
+    assert.strictEqual(l.code, '90000028', 'LAB_PATIENT_BARCODE_V1 (D2) — номер дня, а не строки № 31');
+    assert.strictEqual(l.tests, 'Анализ крови, Анализ мочи');
     assert.match(l.date, /^\d\d\.\d\d\.\d{4}, \d\d:\d\d$/, 'время — местное, числом, а не ISO в UTC: ' + l.date);
   } finally {
     globalThis.fetch = saved;
@@ -400,6 +412,8 @@ test('стационар: два дня визита — по номеру на 
 // пуст, и возвращённая строка № 28 становилась номером пробирки. Теперь, пока
 // возвраты не известны, карточка этикеток пробирок не печатает и говорит почему;
 // этикетка строки («Печать этикетки», «Забор пробы») — как прежде.
+// LAB_PATIENT_BARCODE_V1 — и значок строки в этом случае печатает номер строки, а не
+// номер дня: номером дня могла бы оказаться возвращённая строка.
 test('ревью U11, L4: возвраты кассы не прочитались — «Штрих-код» этикетки пробирок не печатает и говорит почему; этикетка строки печатается', async () => {
   const saved = globalThis.fetch;
   globalThis.fetch = async (url, opts) => (String(url).startsWith('/api/rpc/refunded_lines')
@@ -484,4 +498,180 @@ test('ревью M-3: моча и кровь на одном анализато�
   await tick();
   assert.deepStrictEqual(labelsOf(printed[0]).map((l) => [l.code, l.tests]), [['00000028', 'Анализ крови'], ['00000029', 'Анализ мочи']]);
   assert.match(String(toastMsg), /Моча и другой материал на одном анализаторе/);
+});
+
+// ═══ LAB_PATIENT_BARCODE_V1 — один номер на пациента в день ═════════════════
+// Решение владельца 2026-12-24: приём у врача и отдельный визит в лабораторию того же
+// дня — две карточки очереди (D4), но ОДИН номер дня пациента: самая старая открытая
+// оплаченная строка всех его визитов этого дня в этом здании (lab-tube.js patientDayKey).
+// Приём по этому номеру заполняет строки обоих визитов (ingest.js patientDayLabSides).
+
+const OTHER = { id: 'p-30', full_name: 'Другой Пациент Тестович', mrn: 'P-26-00030', gender: 'male', date_of_birth: '1985-05-06' };
+const BIO = { name: 'Биохимия крови', is_lab: 1, type: 'lab', specimen: null, tube_color: null, department_id: 'd-1' };
+// Кровь — BC-780 (прибор 3), биохимия — BS-200 (прибор 4); у мочи панели нет.
+const PANELS2 = [...PANELS, { id: 9, name: 'Биохимия', code: '', service_id: 42, has_narrative: 0, device_id: 4 }];
+const vl = (visitId, id, svc, status, extra = {}) => line(id, svc, status, { visit_id: visitId, ...(svc === BIO ? { service_id: 42 } : {}), ...extra });
+const LAB_VISIT = { id: 21, visit_date: TODAY_NOON, patients: PATIENT };      // тот же пациент, отдельный визит в лабораторию
+const OTHER_VISIT = { id: 30, visit_date: TODAY_NOON, patients: OTHER };      // другой пациент
+const B_VISIT = { id: 22, visit_date: TODAY_NOON, patients: PATIENT };        // тот же пациент, другое здание (строки sync_origin 'B')
+const YDAY_VISIT = { id: 23, visit_date: daysAgoNoon(1), patients: PATIENT }; // тот же пациент, вчера
+// Визит 20 — у врача: кровь (№ 28); визит 21 — лаборатория: биохимия (№ 33) и моча (№ 34).
+const TWO_VISITS = () => [vl(21, 34, URINE, 'queued'), vl(21, 33, BIO, 'queued'), vl(20, 28, BLOOD, 'queued')];
+const SEEN = '2026-11-02T14:06:00Z';
+const OTHER_NOTE = 'включая анализы другого его визита';
+
+async function withVisits(extra, fn) {
+  const saved = VISITS.slice();
+  VISITS.push(...extra);
+  try { return await fn(); } finally { VISITS.splice(0, VISITS.length, ...saved); }
+}
+async function mountAll(rows, { filter = null, panels = PANELS2 } = {}) {
+  VISIT_SERVICES = rows;
+  LAB_PANELS = panels;
+  printed = []; opened = 0; toastMsg = null;
+  fakeBody.children.length = 0;
+  const root = mk('div');
+  await renderLaboratory(root, { tabId: 't-1' });
+  await tick();
+  if (filter) {
+    const chip = buttons(root).find((b) => textOf(b).startsWith(filter));
+    assert.ok(chip, 'фильтр «' + filter + '» пропал из шапки очереди');
+    chip.click();
+    await tick();
+  }
+  return root;
+}
+const reset = () => { printed = []; opened = 0; toastMsg = null; };
+const cardWith = (root, vsId) => {
+  const c = byClass(root, 'lq-card').find((x) => byClass(x, 'lq-item').some((n) => n.getAttribute('data-vs') === String(vsId)));
+  assert.ok(c, 'нет карточки со строкой № ' + vsId);
+  return c;
+};
+const headOf = (root, vsId) => textOf(headAcc(cardWith(root, vsId))[0]);
+async function rowIconLabels(root, vsId) {
+  const item = byClass(root, 'lq-item').find((n) => n.getAttribute('data-vs') === String(vsId));
+  const btn = item && buttons(item).find((b) => b.getAttribute('title') === 'Печать этикетки');
+  assert.ok(btn, 'у строки № ' + vsId + ' нет «Печать этикетки»');
+  reset();
+  btn.click();
+  await tick();
+  assert.strictEqual(opened, 1, 'этикетка строки № ' + vsId + ' не напечатана');
+  return labelsOf(printed[0]);
+}
+async function barcodeLabels(root, vsId) {
+  const btn = barcodeBtn(cardWith(root, vsId));
+  assert.ok(btn, 'у карточки строки № ' + vsId + ' нет «Штрих-код»');
+  reset();
+  btn.click();
+  await tick();
+  assert.strictEqual(opened, 1, 'этикетки — одним окном печати');
+  return labelsOf(printed[0]);
+}
+const cardsShown = (root) => byClass(root, 'lq-card')
+  .map((c) => byClass(c, 'lq-item').map((n) => Number(n.getAttribute('data-vs'))).sort((a, b) => a - b).join(',')).sort();
+
+test('LAB_PATIENT_BARCODE_V1: два визита пациента за день — две карточки, на обеих один номер (и в «Внести результаты»)', async () => {
+  await withVisits([LAB_VISIT], async () => {
+    const root = await mountAll(TWO_VISITS());
+    assert.strictEqual(byClass(root, 'lq-card').length, 2, 'карточки остаются по визиту');
+    assert.ok(headOf(root, 28).includes('90000028'), 'карточка визита у врача: ' + headOf(root, 28));
+    assert.ok(headOf(root, 33).includes('90000028'), 'карточка визита в лабораторию — тот же номер: ' + headOf(root, 33));
+    const ws = await worksheetHead(cardWith(root, 33));
+    assert.ok(textOf(ws).includes('90000028'), 'окно «Внести результаты» второго визита — тот же номер: ' + textOf(ws));
+  });
+});
+
+test('LAB_PATIENT_BARCODE_V1 (D4): «Штрих-код» ЛЮБОЙ карточки пациента — копии номера на все его пробирки дня; сказано, что и другого визита', async () => {
+  await withVisits([LAB_VISIT], async () => {
+    const root = await mountAll(TWO_VISITS());
+    for (const vsId of [28, 33]) {
+      const labels = await barcodeLabels(root, vsId);
+      assert.deepStrictEqual(labels.map((l) => [l.code, l.tests]), Array(3).fill(['90000028', 'Анализ крови, Биохимия крови, Анализ мочи']),
+        'карточка строки № ' + vsId + ': три пробирки пациента (BC-780, BS-200, моча) — три копии одного номера');
+      assert.ok(String(toastMsg).includes(OTHER_NOTE), 'карточка строки № ' + vsId + ': ' + toastMsg);
+    }
+  });
+});
+
+test('LAB_PATIENT_BARCODE_V1: другой пациент и другое здание — свои номера; у одного визита подсказки о другом визите нет', async () => {
+  await withVisits([LAB_VISIT, OTHER_VISIT, B_VISIT], async () => {
+    const root = await mountAll([vl(30, 50, BLOOD, 'queued'), vl(22, 45, BIO, 'queued', { sync_origin: 'B' }), ...TWO_VISITS()]);
+    assert.strictEqual(byClass(root, 'lq-card').length, 4);
+    assert.ok(headOf(root, 28).includes('90000028') && headOf(root, 33).includes('90000028'));
+    assert.ok(headOf(root, 50).includes('90000050'), 'другой пациент — свой номер: ' + headOf(root, 50));
+    assert.ok(headOf(root, 45).includes('90000045'), 'другое здание — свой номер: ' + headOf(root, 45));
+    assert.deepStrictEqual((await barcodeLabels(root, 33)).map((l) => l.code), ['90000028', '90000028', '90000028'],
+      'пробирки другого пациента и другого здания в копии не попали');
+    assert.deepStrictEqual((await barcodeLabels(root, 50)).map((l) => l.code), ['90000050']);
+    assert.ok(!String(toastMsg || '').includes(OTHER_NOTE), String(toastMsg));
+    assert.deepStrictEqual((await barcodeLabels(root, 45)).map((l) => l.code), ['90000045']);
+    assert.ok(!String(toastMsg || '').includes(OTHER_NOTE), String(toastMsg));
+  });
+});
+
+test('LAB_PATIENT_BARCODE_V1 (D2): значок строки второго визита — номер дня пациента, а не свой номер строки', async () => {
+  await withVisits([LAB_VISIT], async () => {
+    const root = await mountAll([vl(21, 34, URINE, 'queued'), vl(21, 33, BIO, 'collected', { sample_collected_at: SEEN }),
+      vl(20, 28, BLOOD, 'collected', { sample_collected_at: SEEN })]);
+    assert.deepStrictEqual(await rowIconLabels(root, 33),
+      [{ code: '90000028', date: '02.11.2026, 19:06', tests: 'Анализ крови, Биохимия крови, Анализ мочи' }]);
+    assert.deepStrictEqual((await rowIconLabels(root, 28)).map((l) => l.code), ['90000028']);
+  });
+});
+
+test('LAB_PATIENT_BARCODE_V1 (D3): значок строки пробирки-исключения — её своя этикетка, и через визиты (M-2, M-3)', async () => {
+  await withVisits([LAB_VISIT], async () => {
+    // M-2 — кровь визита 20 (№ 28) ждёт забора, кровь визита 21 (№ 31) уже взята: две
+    // пробирки одного анализа одного прибора — у второй своя этикетка строки.
+    const rep = await mountAll([vl(21, 31, BLOOD, 'collected', { sample_collected_at: SEEN }), vl(20, 28, BLOOD, 'queued')]);
+    assert.ok(headOf(rep, 28).includes('90000028') && headOf(rep, 31).includes('90000028'));
+    assert.deepStrictEqual((await rowIconLabels(rep, 31)).map((l) => [l.code, l.tests]), [['00000031', 'Анализ крови']]);
+    // M-3 — моча визита 21 и кровь визита 20 на одном анализаторе: свои этикетки пробирок.
+    const URINE_M = { ...URINE, specimen: 'Моча' };
+    const panels = [...PANELS2, { id: 8, name: 'Моча', code: '', service_id: 41, has_narrative: 0, device_id: 3 }];
+    const mat = await mountAll([vl(21, 36, URINE_M, 'collected', { sample_collected_at: SEEN }),
+      vl(20, 28, BLOOD, 'collected', { sample_collected_at: SEEN })], { panels });
+    assert.deepStrictEqual((await rowIconLabels(mat, 36)).map((l) => [l.code, l.tests]), [['00000036', 'Анализ мочи']]);
+    assert.deepStrictEqual((await rowIconLabels(mat, 28)).map((l) => [l.code, l.tests]), [['00000028', 'Анализ крови']]);
+  });
+});
+
+test('LAB_PATIENT_BARCODE_V1: строка не в пробирке — выданная и возвращённая — значок печатает её номер строки, как прежде', async () => {
+  REFUNDED = [33];
+  LAB_RESULTS = [{ id: 1, visit_service_id: 33, parameter: 'Глюкоза', value: '5.1', unit: '', flag: 'normal', notes: null, entered_at: SEEN }];
+  try {
+    await withVisits([LAB_VISIT], async () => {
+      const root = await mountAll([vl(21, 34, URINE, 'queued'), vl(21, 33, BIO, 'resulted', { sample_collected_at: SEEN }),
+        vl(20, 28, BLOOD, 'completed', { sample_collected_at: SEEN })], { filter: 'Все' });
+      assert.deepStrictEqual((await rowIconLabels(root, 28)).map((l) => l.code), ['00000028'], 'выданная строка');
+      assert.deepStrictEqual((await rowIconLabels(root, 33)).map((l) => l.code), ['00000033'], 'возвращённая строка');
+      // Открытая строка пациента — № 34: номер дня — её, на карточке визита 21.
+      assert.ok(headOf(root, 34).includes('90000034'), headOf(root, 34));
+    });
+  } finally {
+    REFUNDED = [];
+    LAB_RESULTS = [];
+  }
+});
+
+test('LAB_PATIENT_BARCODE_V1: скан номера дня находит карточки ОБОИХ визитов пациента — по номеру любой его строки дня; не другого пациента, здания и дня', async () => {
+  await withVisits([LAB_VISIT, OTHER_VISIT, B_VISIT, YDAY_VISIT], async () => {
+    const root = await mountAll([vl(23, 47, BLOOD, 'queued', { created_at: daysAgoNoon(1) }), vl(30, 50, BLOOD, 'queued'),
+      vl(22, 45, BIO, 'queued', { sync_origin: 'B' }), ...TWO_VISITS()]);
+    assert.strictEqual(byClass(root, 'lq-card').length, 5);
+    assert.ok(headOf(root, 47).includes('90000047'), 'вчерашний визит — свой номер дня: ' + headOf(root, 47));
+    const search = walk(root).find((n) => n.tagName === 'INPUT' && (n.attrs.type === 'search' || /Поиск|поиск/.test(n.attrs.placeholder || '')));
+    assert.ok(search, 'нет поля поиска');
+    const scan = async (value) => {
+      search.value = value;
+      search.dispatchEvent({ type: 'input', target: search, currentTarget: search });
+      await tick(SEARCH_WAIT);
+      return cardsShown(root);
+    };
+    assert.deepStrictEqual(await scan('90000028'), ['28', '33,34'], 'номер дня — обе карточки пациента');
+    assert.deepStrictEqual(await scan('90000033'), ['28', '33,34'], 'номер другой строки того же дня — тот же набор');
+    assert.deepStrictEqual(await scan('90000045'), ['45'], 'другое здание — своя карточка');
+    assert.deepStrictEqual(await scan('90000050'), ['50'], 'другой пациент — своя карточка');
+    assert.deepStrictEqual(await scan('90000047'), ['47'], 'вчерашний день — своя карточка');
+  });
 });
