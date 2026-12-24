@@ -1988,8 +1988,10 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
 // @returns {{ok:true, codes:string[], patient:{date_of_birth:string|null, gender:string|null, full_name:string, last_name:string, first_name:string, middle_name:string}, specimen:string, lineIds:number[]}
 //          | {ok:false, why:string, reason:string}}
 // LIS_TWO_WAY_V1: reason — код причины отказа, lineIds — строки заказа ответа, patient — и ФИО.
-// LAB_PATIENT_BARCODE_V1: lineCodes — коды по строкам. Ревью P4, F1 — у номера дня codes,
-// lineIds и lineCodes — строки дня БЕЗ значения (значения у всех — все: dayWorklist).
+// LAB_PATIENT_BARCODE_V1: lineCodes — по строкам: {lineId, codes — что строка дала ответу,
+// waiting — её тесты без значения, specimen}. Ревью P4, F1 и P4b, G3 — у номера дня codes —
+// тесты БЕЗ значения (значения у всех — все: dayWorklist); P4b, G2 — у этикетки строки соседи
+// дают только тесты без значения. lineIds — строки, давшие хоть один тест.
 // LAB_BARCODE_DIGITS_V1 (решение владельца 2026-10-20) — bare: номер пришёл
 // штрихкодом из одних цифр (не этикеткой LAB-) — тесты отдаются только по
 // правилу голых цифр приёма (bareIdRefusal: открытый заказ последних 7 дней):
@@ -2032,22 +2034,22 @@ export function worklistLines(db, { deviceId, orderId, bare = false, shown = '' 
   // Ревью 3.17.1, L2 — «неоднозначно» — после ворот заказа номера, на месте его отказа orderSide.
   if (anchor && anchor.ambiguous) return { ok: false, why: anchor.ambiguous, reason: 'ambiguous' };
   if (!own.ok) return { ok: false, why: own.detail, reason: 'no_codes' };
-  const sides = [own, ...siblingSides(db, order, ctx).filter((s) => !s.closed)];
-  const seen = new Set();
-  const codes = [];
-  for (const s of sides) {
-    for (const a of s.analytes.filter(confirmedCode)) {
-      const code = String(a.device_code).trim();
-      if (seen.has(codeKey(code))) continue;
-      seen.add(codeKey(code));
-      codes.push(code);
-    }
+  // LAB_PATIENT_BARCODE_V1 (ревью P4b, G2) — строка номера отдаёт все свои тесты (повторный
+  // прогон её пробирки — как прежде); соседи по визиту (D3) — только тесты без значения
+  // (analyteValued, G3). Утренние «Биохимия» и «Липидограмма» посчитаны, вечерняя
+  // «Биохимия» повторного забора — со своей этикеткой: по ней прибор получал и CHOL, и
+  // вечерний холестерин переписывал утренний. Путь РЕЗУЛЬТАТОВ этикетки строки — прежний.
+  const valued = analyteValued(db);
+  const lineCodes = [{ lineId: order.id, codes: lineCodesOf(own), waiting: waitingCodesOf(own, order.id, valued), specimen: order.service_specimen || '' }];
+  for (const s of siblingSides(db, order, ctx).filter((x) => !x.closed)) {
+    const waiting = waitingCodesOf(s, s.order.id, valued);
+    if (waiting.length) lineCodes.push({ lineId: s.order.id, codes: waiting, waiting, specimen: s.order.service_specimen || '' });
   }
+  const codes = mergeLineCodes(lineCodes);   // по порядку строк и бланка, без повторов — как прежде
   if (!codes.length) return { ok: false, why: 'у панели нет подтверждённых кодов этого прибора', reason: 'no_codes' };
   const patient = db.prepare(PATIENT_OF_VISIT).get(order.visit_id) || { ...NO_PATIENT };
-  // LIS_TWO_WAY_V1 — строки заказа, тесты которых ушли (список дня проверяет по ним сохранённые результаты).
-  const lineIds = [order.id, ...sides.slice(1).map((s) => s.order.id)];
-  const lineCodes = sides.map((s, i) => ({ lineId: lineIds[i], codes: lineCodesOf(s), specimen: (i === 0 ? order : s.order).service_specimen || '' }));   // LAB_PATIENT_BARCODE_V1
+  // LIS_TWO_WAY_V1 — строки заказа, тесты которых ушли (ревью P4b, G2: строка номера и соседи, давшие хоть один тест).
+  const lineIds = lineCodes.map((l) => l.lineId);
   return { ok: true, codes, patient, specimen: order.service_specimen || '', lineIds, lineCodes };
 }
 
@@ -2082,14 +2084,27 @@ export function mergeLineCodes(lines) {
 }
 
 /**
- * LAB_PATIENT_BARCODE_V1 (ревью P4, F1) — у строки уже есть значение (хоть одно непустое
- * в бланке). Одно правило для вопроса прибора по номеру дня (dayWorklist) и для списка
- * дня (orders-day.js dayList).
- * @returns {(lineId:number) => boolean}
+ * LAB_PATIENT_BARCODE_V1 (ревью P4, F1; ревью P4b, G3 — по ТЕСТУ, а не по строке) — у
+ * показателя строки уже есть значение: строка бланка с его именем (lab_panel_analytes.name
+ * = lab_results.parameter — так пишет writeFills), самая новая (её показывают лист ввода и
+ * бланк), не пустая и не из одних пробелов. По строке целиком «Биохимия» с глюкозой, но без
+ * креатинина считалась посчитанной, и креатинин прибору больше не отдавался.
+ * @returns {(lineId:number, analyte:object) => boolean}
  */
-export function lineValued(db) {
-  const st = db.prepare("SELECT 1 FROM lab_results WHERE visit_service_id = ? AND TRIM(COALESCE(value, '')) <> '' LIMIT 1");
-  return (id) => !!st.get(id);
+function analyteValued(db) {
+  const st = db.prepare('SELECT value FROM lab_results WHERE visit_service_id = ? AND parameter = ? ORDER BY id DESC LIMIT 1');
+  return (lineId, a) => {
+    const r = st.get(lineId, a.name);
+    return !!r && String(r.value == null ? '' : r.value).trim() !== '';
+  };
+}
+
+/**
+ * LAB_PATIENT_BARCODE_V1 (ревью P4b, G3) — подтверждённые коды строки, у показателя
+ * которых ещё нет значения (analyteValued), без повторов — как lineCodesOf.
+ */
+function waitingCodesOf(s, lineId, valued) {
+  return mergeLineCodes([{ codes: s.analytes.filter((a) => confirmedCode(a) && !valued(lineId, a)).map((a) => String(a.device_code).trim()) }]);
 }
 
 /**
@@ -2100,9 +2115,11 @@ export function lineValued(db) {
  * LAB_PATIENT_BARCODE_V1 (ревью P4, F1) — номер один на пациента в день: утром
  * «Биохимия» на BS-200 посчитана (значения в черновике), днём под тем же номером —
  * «Липидограмма» того же прибора. Ответ прибору был «GLU, CREA, CHOL»: прибор гнал
- * глюкозу на дневной пробирке, и она переписывала утреннюю. Теперь — тесты только
- * строк БЕЗ значения (lineValued); значения у всех — все (повторный прогон — решение
- * человека, как прежде). codes, lineIds и lineCodes — ровно этих строк.
+ * глюкозу на дневной пробирке, и она переписывала утреннюю. Теперь — только тесты БЕЗ
+ * значения (ревью P4b, G3: по тесту — analyteValued, строка наполовину отдаёт свой
+ * недостающий тест); значения у всех тестов — все (повторный прогон — решение человека,
+ * как прежде). codes — эти тесты; lineIds — строки, которые дают хоть один; lineCodes —
+ * по строкам: codes — что строка дала, waiting — её тесты без значения (список дня).
  */
 function dayWorklist(db, line, ctx, { bare, label }) {
   if (!ctx) return { ok: false, why: 'прибор не найден', reason: 'device_unknown' };
@@ -2116,13 +2133,14 @@ function dayWorklist(db, line, ctx, { bare, label }) {
     const gate = gateRefusal(db, a.order);
     return { ok: false, why: gate || 'результат заказа уже выдан', reason: gate ? gateReason(gate) : 'released' };
   }
-  // Ревью P4, F1 — строки без значения; значения у всех — все.
-  const valued = lineValued(db);
-  const waiting = open.filter((s) => !valued(s.order.id));
-  const give = waiting.length ? waiting : open;
-  const lineCodes = give.map((s) => ({ lineId: s.order.id, codes: lineCodesOf(s), specimen: s.order.service_specimen || '' }));   // LAB_PATIENT_BARCODE_V1
+  // Ревью P4, F1; ревью P4b, G3 — тесты без значения; значения у всех — все.
+  const valued = analyteValued(db);
+  const lines = open.map((s) => ({ s, all: lineCodesOf(s), waiting: waitingCodesOf(s, s.order.id, valued) }));
+  const rerun = !lines.some((l) => l.waiting.length);
+  const give = rerun ? lines : lines.filter((l) => l.waiting.length);
+  const lineCodes = give.map((l) => ({ lineId: l.s.order.id, codes: rerun ? l.all : l.waiting, waiting: l.waiting, specimen: l.s.order.service_specimen || '' }));   // LAB_PATIENT_BARCODE_V1
   const codes = mergeLineCodes(lineCodes);   // по порядку строк и бланка, без повторов — как прежде
   if (!codes.length) return { ok: false, why: 'у панели нет подтверждённых кодов этого прибора', reason: 'no_codes' };
   const patient = db.prepare(PATIENT_OF_VISIT).get(a.order.visit_id) || { ...NO_PATIENT };
-  return { ok: true, codes, patient, specimen: give[0].order.service_specimen || '', lineIds: give.map((s) => s.order.id), lineCodes };
+  return { ok: true, codes, patient, specimen: give[0].s.order.service_specimen || '', lineIds: give.map((l) => l.s.order.id), lineCodes };
 }

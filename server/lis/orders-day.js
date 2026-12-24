@@ -8,7 +8,7 @@
 // DAY пробирку ставят по нему. Каждая проба проверяется ТЕМ ЖЕ worklistLines,
 // что и вопрос об одной пробирке: что приём не примет, в список не идёт (в том
 // числе «неоднозначно» — пробирки повторного забора и мочи со своими этикетками).
-import { worklistLines, mergeLineCodes, lineValued } from './ingest.js';   // mergeLineCodes, lineValued: LAB_PATIENT_BARCODE_V1
+import { worklistLines, mergeLineCodes } from './ingest.js';   // mergeLineCodes: LAB_PATIENT_BARCODE_V1
 import { dayLabels, tubeDeviceMap, TUBE_STATUSES, patientDayKey } from '../../public/js/admin/views/lab-tube.js';   // patientDayKey: LAB_PATIENT_BARCODE_V1
 import { isLabService, deptKindMap, typeNameMap } from '../../public/js/admin/views/lab-service.js';
 import { refundedOpenLineIds } from '../services/domain/pay-releases.js';
@@ -119,7 +119,6 @@ export function dayList(db, device, { onlyNew = false, max = DAY_LIST_MAX } = {}
   const keys = todayLabels(db, t);
   // Отданные этому прибору сегодня (номер → строки заказа): учёт дописывает, а не множит (ревью: DAY множил строки).
   const sentToday = sentTodayOf(db, device.id, t);
-  const valued = lineValued(db);   // ревью P4, F1 — то же правило, что у вопроса об одной пробе (dayWorklist)
   const samples = [];
   const given = [];   // LAB_PATIENT_BARCODE_V1 — строки заказа каждой пробы списка (для учёта)
   let more = false;
@@ -129,15 +128,17 @@ export function dayList(db, device, { onlyNew = false, max = DAY_LIST_MAX } = {}
     const w = worklistLines(db, { deviceId: device.id, orderId: Number(label), bare: true, shown: label });
     if (!w.ok) continue;
     // LAB_PATIENT_BARCODE_V1 — номер на пациента в день: днём во втором визите добавляют
-    // анализ того же прибора под тем же номером. Отдаются строки прибора БЕЗ значения
-    // (тесты только их); все со значениями — номера в списке нет. Значений нет ни у
-    // одной — как прежде: все тесты номера.
-    // Ревью P4, F1 — у номера дня w.lineCodes уже только строки без значения; значения у
-    // всех — все (повторный прогон по скану): списку дня такой номер не нужен.
+    // анализ того же прибора под тем же номером. Отдаются тесты прибора БЕЗ значения;
+    // значения у всех тестов — номера в списке нет. Значений нет ни у одного — как
+    // прежде: все тесты номера.
+    // Ревью P4b, G3 — «без значения» — по тесту (lineCodes[].waiting, ingest.js
+    // analyteValued): «Биохимия» с глюкозой, но без креатинина отдаёт креатинин и не
+    // выпадает из списка насовсем. Прежде — по строке (ревью P4, F1).
     // Ревью P4, F3 — и только строки этой пробы списка (rowIds): у номера дня — без
     // пробирок со своей этикеткой, у своей этикетки — строки её пробирки.
     const mine = new Set(rowIds);
-    const waiting = w.lineCodes.filter((l) => mine.has(l.lineId) && !valued(l.lineId));
+    const waiting = w.lineCodes.filter((l) => mine.has(l.lineId) && l.waiting.length)
+      .map((l) => ({ lineId: l.lineId, codes: l.waiting, specimen: l.specimen }));
     // NEW: номер сегодня не отдавали — все ждущие строки; отдавали — только ждущие
     // строки, которых в учёте ещё нет. Учёт до мигр. 306 строк не помнит (null): что
     // ушло, неизвестно — номер ещё раз со всеми ждущими строками (один раз: учёт

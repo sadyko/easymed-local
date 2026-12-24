@@ -442,7 +442,9 @@ test('ревью P4, F2: строку номера удалили — ключ �
 test('ревью P4, F3: повторный забор — список дня BC-780 отдаёт вечернюю пробирку её своей этикеткой; номер дня (утро посчитано) — нет; NEW — один раз', () => {
   const db = clinicCopy();
   addLines(db, [['cbc', 20, 'resulted'], ['cbc', 21]]);
-  db.exec(`INSERT INTO lab_results (visit_service_id, parameter, value, flag, source) VALUES (101, 'Лейкоциты', '6.0', 'normal', 'analyzer')`);
+  // Ревью P4b, G3 — утро посчитано целиком: значение у каждого теста ОАК (по тесту, не по строке).
+  db.exec(`INSERT INTO lab_results (visit_service_id, parameter, value, flag, source) VALUES
+             (101, 'Лейкоциты', '6.0', 'normal', 'analyzer'), (101, 'Гемоглобин', '135', 'normal', 'analyzer')`);
   const { days, day } = card(db, 101);
   assert.deepEqual([day.code, day.own.map((o) => o.code), lineLabelCode(102, days)], ['90000101', ['00000102'], '00000102']);
   const others = [['90000011', ['WBC', 'HGB']], ['90000012', ['WBC', 'HGB']]];   // здание «B» и другой пациент
@@ -451,8 +453,11 @@ test('ревью P4, F3: повторный забор — список дня B
   assert.deepEqual(listOf(db, 3), [...others, ['00000102', ['WBC', 'HGB']]], 'DAY: то же; номера дня 90000101 нет — у его пробирки значения есть');
   bc(db, '00000102');
   assert.equal(lastRow(db).status, 'applied', lastRow(db).detail);
-  assert.deepEqual([blank(db, 101), blank(db, 102)], [{ 'Лейкоциты': '6.0' }, { 'Лейкоциты': '7.25', 'Гемоглобин': '140' }], 'вечер — в вечернюю строку, утро цело');
+  assert.deepEqual([blank(db, 101), blank(db, 102)], [{ 'Лейкоциты': '6.0', 'Гемоглобин': '135' }, { 'Лейкоциты': '7.25', 'Гемоглобин': '140' }], 'вечер — в вечернюю строку, утро цело');
   assert.deepEqual(listOf(db, 3), others);
+  // Ревью P4b, G3 — у утра стёрт гемоглобин (пробелы — не значение): номер дня — снова, только HGB.
+  db.exec(`UPDATE lab_results SET value = '  ' WHERE visit_service_id = 101 AND parameter = 'Гемоглобин'`);
+  assert.deepEqual(listOf(db, 3), [...others, ['90000101', ['HGB']]]);
   db.close();
 });
 
@@ -554,4 +559,38 @@ test('ревью P4b, G1: выданный или возвращённый «К�
     assert.deepEqual([blank(db, 101), blank(db, 102)], [{}, serum], closed + ': ничего не записано, сыворотка не переписана');
     db.close();
   }
+});
+
+test('ревью P4b, G2: этикетка повторного забора — вопрос прибора отдаёт тесты своей строки и только те тесты соседей по визиту, у которых нет значения', () => {
+  const db = clinicCopy();
+  db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES
+                (101, 20, 42, 'resulted', ${NOW}), (102, 20, ?, 'resulted', ${NOW}), (103, 20, 42, 'queued', ${NOW})`).run(LIPIDS);
+  db.exec(`INSERT INTO lab_results (visit_service_id, parameter, value) VALUES (101, 'Глюкоза', '5.1'), (101, 'Креатинин', '80')`);
+  const { days, day } = card(db, 103);
+  assert.deepEqual([day.code, day.own.map((o) => [o.code, o.why]), lineLabelCode(103, days)], ['90000101', [['00000103', 'repeat']], '00000103']);
+  const w = wl(db, '00000103');
+  assert.deepEqual([w.codes, w.lineIds], [['GLU', 'CREA', 'CHOL'], [103, 102]], 'холестерин утренней пробирки ещё без значения — сосед его отдаёт; посчитанная «Биохимия» — нет');
+  db.exec(`INSERT INTO lab_results (visit_service_id, parameter, value) VALUES (102, 'Холестерин', '4.0')`);
+  const w2 = wl(db, '00000103');
+  assert.deepEqual([w2.codes, w2.lineIds], [['GLU', 'CREA'], [103]], 'утро посчитано — только тесты вечерней строки: её CHOL утренний не перепишет');
+  assert.deepEqual(ask(db, 'bs', '00000103').samples.map((s) => s.codes), [['GLU', 'CREA']], 'вопрос прибора (ONE)');
+  assert.deepEqual(listOf(db, 1), [['90000012', ['GLU', 'CREA']], ['00000103', ['GLU', 'CREA']]], 'список дня: номер дня (всё посчитано) — нет; вечерняя пробирка — её этикеткой');
+  db.close();
+});
+
+test('ревью P4b, G3: «без значения» — по тесту: «Биохимия» наполовину (GLU есть, CREA нет), «Липидограмма» ждёт — вопрос и список дня отдают CREA и CHOL; номер в работе, пока есть тест без значения', () => {
+  const db = clinicCopy();
+  db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (101, 20, 42, 'collected', ${NOW}), (102, 21, ?, 'collected', ${NOW})`).run(LIPIDS);
+  db.exec(`INSERT INTO lab_results (visit_service_id, parameter, value) VALUES (101, 'Глюкоза', '5.1'), (101, 'Креатинин', '  ')`);   // пробелы — не значение
+  const one = () => { const w = wl(db, '90000101'); return [w.codes, w.lineIds, w.lineCodes.map((l) => [l.lineId, l.codes])]; };
+  const day = () => listOf(db, 1).filter(([n]) => n === '90000101');
+  assert.deepEqual(one(), [['CREA', 'CHOL'], [101, 102], [[101, ['CREA']], [102, ['CHOL']]]]);
+  assert.deepEqual(day(), [['90000101', ['CREA', 'CHOL']]]);
+  db.exec(`INSERT INTO lab_results (visit_service_id, parameter, value) VALUES (102, 'Холестерин', '4.2')`);
+  assert.deepEqual(one(), [['CREA'], [101], [[101, ['CREA']]]], 'у каждой строки есть значение, а у CREA нет — номер остаётся в работе');
+  assert.deepEqual(day(), [['90000101', ['CREA']]]);
+  db.exec(`UPDATE lab_results SET value = '80' WHERE visit_service_id = 101 AND parameter = 'Креатинин'`);
+  assert.deepEqual(one()[0], ['GLU', 'CREA', 'CHOL'], 'значения у всех тестов — все (повторный прогон по решению человека)');
+  assert.deepEqual(day(), [], 'список дня его не отдаёт');
+  db.close();
 });

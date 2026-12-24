@@ -35,10 +35,20 @@ test('DAY: сегодняшние пробы этого прибора от ст
   db.close();
 });
 
+// LAB_PATIENT_BARCODE_V1 (ревью P4b, G3) — «со значением» — по тесту: строка бланка
+// (lab_results.parameter = имя теста панели) с непустым значением, как пишет writeFills.
 test('DAY: проба с сохранённым значением не идёт', () => {
   const { db, device } = clinic();
-  db.prepare("INSERT INTO lab_results (visit_service_id, value) VALUES (101, '5.1')").run();
+  db.prepare("INSERT INTO lab_results (visit_service_id, parameter, value) VALUES (101, 'Лейкоциты', '5.1'), (101, 'Эритроциты', '4.4')").run();
   assert.deepEqual(dayList(db, device).samples.map((s) => s.number), ['90000100']);
+  db.close();
+});
+
+test('LAB_PATIENT_BARCODE_V1, ревью P4b: заполнена половина теста строки — номер идёт с тестами без значения; пустое и пробелы — не значение', () => {
+  const { db, device } = clinic();
+  db.prepare("INSERT INTO lab_results (visit_service_id, parameter, value) VALUES (101, 'Лейкоциты', '5.1'), (101, 'Эритроциты', '  ')").run();
+  const r = dayList(db, device).samples;
+  assert.deepEqual(r.map((s) => [s.number, s.codes]), [['90000100', ['WBC', 'RBC']], ['90000101', ['RBC']]]);
   db.close();
 });
 
@@ -158,7 +168,10 @@ function afternoon() {
   bindPanel(db, { id: 4, serviceId: 4, deviceId: 2, name: 'Электролиты', lines: [['K', 'Калий', 'K'], ['NA', 'Натрий', 'NA']] });
   bindPanel(db, { id: 5, serviceId: 5, deviceId: 2, name: 'Мочевина', lines: [['UREA', 'Мочевина', 'UREA']] });
   const bs = db.prepare('SELECT * FROM lab_devices WHERE id = 2').get();
-  const valued = (id) => db.prepare("INSERT INTO lab_results (visit_service_id, parameter, value) VALUES (?, 'проба', '5.1')").run(id);
+  // Ревью P4b, G3 — значение у каждого теста панели строки (как пишет writeFills).
+  const valued = (id) => db.prepare(`INSERT INTO lab_results (visit_service_id, parameter, value)
+    SELECT vs.id, a.name, '5.1' FROM visit_services vs JOIN lab_panels p ON p.service_id = vs.service_id
+    JOIN lab_panel_analytes a ON a.panel_id = p.id WHERE vs.id = ?`).run(id);
   const addLine = (id, serviceId) => db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (?, 18, ?, 'collected', ${NOW})`).run(id, serviceId);
   const ledger = () => db.prepare('SELECT barcode, line_ids FROM lab_device_orders_sent WHERE device_id = 2 ORDER BY id').all()
     .map((r) => [r.barcode, r.line_ids == null ? null : JSON.parse(r.line_ids)]);

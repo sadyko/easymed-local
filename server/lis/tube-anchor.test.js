@@ -120,7 +120,7 @@ test('рабочий список (worklistLines) по номеру первой
   const db = ownerClinic();
   assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52 }), {
     ok: true, codes: ['WBC'], specimen: 'Кровь', lineIds: [57],
-    lineCodes: [{ lineId: 57, codes: ['WBC'], specimen: 'Кровь' }],   // LAB_PATIENT_BARCODE_V1: коды по строкам заказа
+    lineCodes: [{ lineId: 57, codes: ['WBC'], waiting: ['WBC'], specimen: 'Кровь' }],   // LAB_PATIENT_BARCODE_V1: коды по строкам заказа (ревью P4b: и тесты без значения)
     // LIS_TWO_WAY_V1: ответ несёт ФИО полями и строки заказа
     patient: { date_of_birth: '1985-03-10', gender: 'male', full_name: 'Пробный', last_name: '', first_name: '', middle_name: '' } });
   assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52, bare: true, shown: '00000052' }).codes, ['WBC']);
@@ -502,10 +502,13 @@ function oneTubeClinic(profile, svcs) {
 test('M1: разные услуги одной пробирки одним сообщением — не «одни и те же»: CL-900i ТТГ, Т4 св., Т3 св.; BC-5300 ОАК и лейкоформула — все бланки заполнены', () => {
   for (const sample of ['00000052', 'LAB-000052']) {
     const cl = oneTubeClinic('mindray-cl-900i', [['ТТГ', 'TSH', 'Сыворотка'], ['Т4 св.', 'FT4', 'Сыворотка'], ['Т3 св.', 'FT3', 'Сыворотка']]);
+    assert.deepEqual([...worklistLines(cl, { deviceId: 1, orderId: 52 }).codes].sort(), ['FT3', 'FT4', 'TSH'], 'рабочий список — все три');
     ingestMessage(cl, CL3(sample), '10.0.0.43', 1);
     assert.equal(lastRow(cl).status, 'applied', 'CL-900i ' + sample + ': ' + lastRow(cl).detail);
     assert.deepEqual([blank(cl, 60), blank(cl, 61), blank(cl, 62)], [{ 'ТТГ': '1.2' }, { 'Т4 св.': '15.1' }, { 'Т3 св.': '4.4' }], 'CL-900i ' + sample);
-    assert.deepEqual([...worklistLines(cl, { deviceId: 1, orderId: 52 }).codes].sort(), ['FT3', 'FT4', 'TSH'], 'рабочий список — все три');
+    // LAB_PATIENT_BARCODE_V1 (ревью P4b, G2) — после записи соседи найденной строки (№ 62) — со
+    // значениями: повторный прогон — только её тесты (все три — до записи, в начале теста).
+    assert.deepEqual(worklistLines(cl, { deviceId: 1, orderId: 52 }).codes, ['FT3'], 'рабочий список после записи — тесты найденной строки');
     cl.close();
 
     const hem = oneTubeClinic('mindray-bc-5300', [['Общий анализ крови', 'WBC', 'Кровь'], ['Лейкоформула', 'NEU%', 'Кровь']]);
