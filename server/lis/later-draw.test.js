@@ -150,10 +150,13 @@ test('R5 P1a: утром ОАК (визит 20) взят, не прогнан; �
   assert.deepEqual([blank(db, 101), blank(db, 102)], [{}, { 'Ретикулоциты': '1.5' }], 'утренний ОАК не получил дневную кровь');
   // Потом утреннюю:
   bc(db, day.code, [['6690-2^WBC^LN', '7.25'], ['718-7^HGB^LN', '140'], ['RET', '1.1']]);
-  assert.equal(lastRow(db).status, 'applied', said(db));
+  // Ревью R6 (находка 5, D-R6-4) — было: applied, RET утренней пробирки — молча «не использованы», лоток пуст.
+  // Теперь — утро записано, а RET — пометка у строки позднего забора и лоток («Привязать», если его делали отсюда).
+  assert.equal(lastRow(db).status, 'unmapped', said(db));
   assert.deepEqual([blank(db, 101), blank(db, 102)], [{ 'Лейкоциты': '7.25', 'Гемоглобин': '140' }, { 'Ретикулоциты': '1.5' }],
     'номер дня — в утренний ОАК; RET утренней пробирки дневные ретикулоциты не переписал');
-  assert.equal(tray(db).length, 0);
+  assert.ok(String(lastRow(db).detail).includes('«Ретикулоциты»: анализ назначен после забора пробирки'), said(db));
+  assert.equal(tray(db).length, 1);
   db.close();
 });
 
@@ -581,5 +584,22 @@ test('R6 (D-R6-2): оплатили ДО утреннего забора — н�
   assert.deepEqual(ownOf(card(db, 102).day), [], 'взятая с утренней пробиркой стала поздним забором');
   bc(db, '90000101', [['6690-2^WBC^LN', '7.25'], ['718-7^HGB^LN', '140'], ['RET', '1.1']]);
   assert.deepEqual([blank(db, 101), blank(db, 102)], [{ 'Лейкоциты': '7.25', 'Гемоглобин': '140' }, { 'Ретикулоциты': '1.1' }], said(db));
+  db.close();
+});
+
+test('R6 (находка 5, D-R6-4): код позднего забора пришёл по номеру дня — не «не использованы» молча: утро записано, «Ретикулоциты» — пометка и «Привязать»', () => {
+  const db = clinic();
+  line(db, 101, 20, 'cbc', { status: 'collected', at: 1, drawn: 2 });
+  line(db, 102, 21, 'ret', { at: 3 });
+  assert.deepEqual(ownOf(card(db, 102).day), [['00000102', 'later', [102]]]);
+  const w = wl(db, '90000101', 3);
+  assert.deepEqual([w.codes, w.lineIds], [['WBC', 'HGB'], [101]], 'вопрос по номеру дня — без кодов позднего забора');
+  bc(db, '90000101', [['6690-2^WBC^LN', '7.25'], ['718-7^HGB^LN', '140'], ['RET', '1.1']]);
+  const m = lastRow(db);
+  assert.deepEqual([blank(db, 101), blank(db, 102)], [{ 'Лейкоциты': '7.25', 'Гемоглобин': '140' }, {}], said(db));
+  assert.equal(m.status, 'unmapped', 'код позднего забора — молча: ' + said(db));
+  assert.ok(String(m.detail).includes('«Ретикулоциты»: анализ назначен после забора пробирки — у него своя этикетка; если его делали из этой пробирки — «Привязать»'), said(db));
+  assert.ok(!/не использованы[^;]*RET/.test(String(m.detail)), 'RET — ещё и в «не использованы»: ' + said(db));
+  assert.equal(tray(db).length, 1);
   db.close();
 });

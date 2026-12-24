@@ -171,6 +171,12 @@ const GATE_DETAIL = {
   canceled: 'заказ отменён',
   refunded: 'по заказу возврат',
 };
+// LAB_LATER_DRAW_V1 (ревью R6, находка 5, решение D-R6-4) — код анализа позднего забора пришёл по
+// НОМЕРУ ДНЯ: у его пробирки своя этикетка, и номер дня в него не пишет. Было — молча «не
+// использованы» (принято, лоток пуст). Теперь — в лоток с этой пометкой у его строки: если анализ
+// всё же делали из пробирки номера дня — человек «Привязать». Текст журнала, как соседние, —
+// по-русски (лоток показывает detail как есть).
+const LATER_DRAW_DETAIL = 'анализ назначен после забора пробирки — у него своя этикетка; если его делали из этой пробирки — «Привязать»';
 // REFUND_ANY_V1 (2026-10-29) — и заказ, за который пациенту вернули деньги
 // (касса отпустила строку со счёта с возвратом: pay_refund_releases 'out'), пока
 // результата по нему нет: статус у такой строки прежний ('collected',
@@ -1377,6 +1383,12 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
   const isLate = (o) => ((card.draws.get(Number(o.id)) || {}).idx > 0);
   const first = card ? card.lines.filter((o) => !isLate(o)) : [];
   let pool = patientDayLabSides(db, line, ctx, day, first);   // LAB_PATIENT_BARCODE_V1 — строки дня пациента (все его визиты, это здание)
+  // Ревью R6 (находка 5, D-R6-4) — строки позднего забора идут вслед за строками номера дня, но
+  // ЗАКРЫТЫМИ ('later'): значения не получают, а код, доставшийся только им, — не «не использованы»
+  // молча, а пометка у их строки и лоток (LATER_DRAW_DETAIL). В выбор строки, общие коды и «моча и
+  // другой материал» они не входят; рабочий список по номеру дня (dayWorklist) их не просит.
+  let late = card ? patientDayLabSides(db, line, ctx, day, card.lines.filter((o) => isLate(o) && !card.skip.has(Number(o.id))))
+    .map((s) => ({ ...s, closed: s.closed || 'later' })) : [];
   // Ревью S3, L-5 — проба мочи: есть строка мочи — только строки мочи (строка без
   // «Материала» — обычно биохимия, у которой его не заполнили: креатинин мочи лёг бы
   // в сывороточный бланк); строки мочи нет — и строки без материала, как прежде.
@@ -1385,6 +1397,8 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
   // строки без материала (L-5 выше).
   if (hint === 'urine') pool = pool.some(urineSide) ? pool.filter(urineSide) : pool.filter((s) => !otherMaterialSide(s));
   else if (hint === 'other') pool = pool.filter((s) => !urineSide(s));
+  if (hint === 'urine') late = late.filter(urineSide);
+  else if (hint === 'other') late = late.filter((s) => !urineSide(s));
   if (!pool.length) return null;
   // Ревью P4, F5 — «моча и другой материал» решают только строки в работе: открытые
   // оплаченные и НЕ оплаченные (стаканчик мочи бывает на приборе до оплаты — как прежде
@@ -1407,7 +1421,8 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
     }
     return { ambiguous: dayAmbiguousText(label, day, materialsWhy(groups, DAY_OF) + ', и материал пробы прибор не назвал') };
   }
-  return tubeFill(pool, observations, (twins) => dayAmbiguousText(label, day, twinsWhy(twins, DAY_OF), TWINS_ADVICE));   // ревью P4, F6
+  const a = tubeFill(pool, observations, (twins) => dayAmbiguousText(label, day, twinsWhy(twins, DAY_OF), TWINS_ADVICE));   // ревью P4, F6
+  return a.ambiguous || !late.length ? a : { ...a, rest: [...a.rest, ...late] };
 }
 
 /**
@@ -1983,7 +1998,7 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
         // LIS_VENDOR_EXACT_V1 (D3) — заказ визита принять не может: значения не
         // пишутся, сказано почему (выдан — D7; не оплачен — ворота лаборатории).
         Object.assign(report, s.closed === 'released' ? { status: 'superseded', detail: SUPERSEDED_DETAIL }
-          : { detail: s.closed === 'refunded' ? GATE_DETAIL.refunded : GATE_DETAIL.added });   // REFUND_ANY_V1
+          : { detail: s.closed === 'later' ? LATER_DRAW_DETAIL : s.closed === 'refunded' ? GATE_DETAIL.refunded : GATE_DETAIL.added });   // REFUND_ANY_V1; 'later' — ревью R6, D-R6-4
         return;
       }
       const plan = tube.plans[k];
