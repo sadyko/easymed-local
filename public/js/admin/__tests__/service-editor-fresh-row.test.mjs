@@ -412,3 +412,45 @@ test('регистратор: «Услуги» открывают редакто
 });
 
 test.after(() => { if (DB) DB.close(); DB = null; });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SERVICE_TYPE_GROUP_V1 (решение владельца 2026-12-24) — тип не из чужой группы
+// ═══════════════════════════════════════════════════════════════════════════
+const groupSelect = () => tags(editorCard(), 'select').find((s) => s.children.some((o) => o.attrs && o.attrs.value === 'lab') && s.children.some((o) => o.attrs && o.attrs.value === 'other'));
+const typeInput = () => tags(editorCard(), 'input').filter((i) => i.attrs.placeholder === 'Выберите или впишите новую…')[0];
+const pickGroup = (v) => { const s = groupSelect(); s.value = v; s.dispatchEvent({ type: 'change', target: s, currentTarget: s }); };
+
+test('SERVICE_TYPE_GROUP_V1: смена группы подставляет тип своей группы вместо пустого и чужого; своё слово остаётся', async () => {
+  seed();
+  for (const n of ['Консультации', 'Лаборатория', 'Процедуры']) DB.prepare('INSERT INTO service_types (name) VALUES (?)').run(n);
+  await open(null);
+  assert.equal(typeInput().value, '');
+  pickGroup('lab');
+  assert.equal(typeInput().value, 'Лаборатория', 'пустой тип не заполнился типом группы');
+  typeInto(typeInput(), 'Консультации');
+  pickGroup('procedure');
+  assert.equal(typeInput().value, 'Процедуры', 'тип чужой группы остался после смены группы');
+  typeInto(typeInput(), 'Анализы крови');
+  pickGroup('lab');
+  assert.equal(typeInput().value, 'Анализы крови', 'своё слово клиники затёрто');
+  pickGroup('other');   // «Хирургия» в справочнике нет — подставлять нечего, своё слово на месте
+  assert.equal(typeInput().value, 'Анализы крови');
+});
+
+test('SERVICE_TYPE_GROUP_V1: «Сохранить» с типом чужой группы — отказ до сервера, тост называет обе группы', async () => {
+  seed();
+  for (const n of ['Консультации', 'Лаборатория']) DB.prepare('INSERT INTO service_types (name) VALUES (?)').run(n);
+  const h = await open(null);
+  typeInto(nameInput(), 'АЛТ');
+  typeInto(priceInput(), '50000');
+  pickGroup('lab');
+  typeInto(typeInput(), 'консультации');
+  await save();
+  assert.equal(RPC.filter((c) => c.name === 'service_save').length, 0, 'запрос ушёл на сервер с типом чужой группы');
+  assert.ok(TOASTS.some((t) => t.includes('«консультации»') && t.includes('«Консультация»') && t.includes('«Лаборатория»')), JSON.stringify(TOASTS));
+  assert.equal(h.saved(), 0);
+  typeInto(typeInput(), 'Лаборатория');
+  await save();
+  assert.ok(TOASTS.includes('Услуга сохранена.'), JSON.stringify(TOASTS));
+  assert.equal(DB.prepare("SELECT st.name FROM services s JOIN service_types st ON st.id = s.type_id WHERE s.name = 'АЛТ'").get().name, 'Лаборатория');
+});

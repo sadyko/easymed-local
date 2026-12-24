@@ -14957,4 +14957,7 @@ export const STRINGS = {
   "СОЭ": {"en":"ESR","ru":"СОЭ","uz":"EChT"},
   "Без пробирки": {"en":"No tube","ru":"Без пробирки","uz":"Probirkasiz"},
   "Моча, кал, мазок, слюна": {"en":"Urine, stool, swab, saliva","ru":"Моча, кал, мазок, слюна","uz":"Siydik, najas, surtma, so‘lak"},
+  // SERVICE_TYPE_GROUP_V1 — тип со словом другой группы
+  "Тип «{type}» — название группы «{other}». Для группы «{group}» выберите другой тип или впишите своё слово.": {"en":"Type «{type}» is the name of the «{other}» group. For the «{group}» group, choose another type or enter your own word.","ru":"Тип «{type}» — название группы «{other}». Для группы «{group}» выберите другой тип или впишите своё слово.","uz":"«{type}» turi — «{other}» guruhining nomi. «{group}» guruhi uchun boshqa turni tanlang yoki o‘z so‘zingizni yozing."},
+  "Строка {n}, «{service}»: тип «{type}» — название другой группы, подставлен тип по разделу.": {"en":"Row {n}, «{service}»: type «{type}» is another group's name, so the section's type was used.","ru":"Строка {n}, «{service}»: тип «{type}» — название другой группы, подставлен тип по разделу.","uz":"{n}-qator, «{service}»: «{type}» turi — boshqa guruhning nomi, shuning uchun bo‘lim turi qo‘yildi."},
 };

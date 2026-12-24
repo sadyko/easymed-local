@@ -26,6 +26,7 @@ import {
   SERVICE_SECTIONS, labBlockVisible, normName, mergeServiceRates,
   performerGate, ratesArray, tierStepsProblem, tierStepRangeProblem,
 } from '../../../public/js/admin/service-editor-logic.js';
+import { typeGroupConflict, sectionLabelOf } from '../../../public/js/admin/service-editor-logic.js';   // SERVICE_TYPE_GROUP_V1
 
 export class RpcError extends Error {
   // extra.code / extra.params — машинная личность ошибки для ошибок с
@@ -135,6 +136,23 @@ export function serviceSave(db, args, user) {
 
   const type = String(a.type ?? '');
   if (!KNOWN_TYPES.has(type)) throw new RpcError('Неизвестный раздел услуги.', 400);
+
+  // SERVICE_TYPE_GROUP_V1 (решение владельца 2026-12-24) — тип, чьё имя — слово
+  // ДРУГОЙ группы (анализ с типом «Консультации»), не сохраняется: то же правило,
+  // что у окна услуги и импорта (service-editor-logic.js typeGroupConflict). Своё
+  // слово клиники — можно. Проверка до транзакции: отказ ничего не создаёт.
+  if (a.type_ref != null) {
+    const ref = a.type_ref;
+    const typeName = ref.id != null
+      ? (db.prepare('SELECT name FROM service_types WHERE id = ?').get(Number(ref.id)) || {}).name
+      : ref.name;
+    const other = typeGroupConflict(typeName, type);
+    if (other) {
+      const params = { type: String(typeName ?? '').trim(), other: sectionLabelOf(other), group: sectionLabelOf(type) };
+      throw new RpcError(`Тип «${params.type}» — название группы «${params.other}». Для группы «${params.group}» выберите другой тип или впишите своё слово.`, 400,
+        { code: 'type_other_group', params });
+    }
+  }
 
   const price = Number(a.price);
   if (a.price === undefined || a.price === null || a.price === '' || !Number.isFinite(price) || price < 0) {

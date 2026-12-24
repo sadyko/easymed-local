@@ -23,6 +23,7 @@ import {
     SERVICE_SECTIONS, labBlockVisible, resolveCombobox, splitPerformers,
     currentPerformerIds, performerGate, rpcErrorTemplate,
     TIER_STEP_COLUMNS, tierStepsProblem, tierStepRangeProblem, tierPctDropWarnings, storedTierProblem,
+    typeGroupConflict, groupTypeRow, sectionLabelOf,   // SERVICE_TYPE_GROUP_V1
 } from '../service-editor-logic.js';
 
 // TUBE_COLORS_V1 (решение владельца 2026-12-24) — перечень пробирок один на всю
@@ -320,6 +321,15 @@ export async function openServiceEditor({ row = null, readOnly = false, onSaved 
         // performers — авторитетный СПИСОК ЧЛЕНСТВА: сервер добавит недостающих
         // и снимет неотмеченных. Отправляется и при выключенном «оказывает
         // специалист» — членство меняют галочки, а не видимость блока.
+        // SERVICE_TYPE_GROUP_V1 — тип, чьё имя — слово другой группы (анализ с типом
+        // «Консультации»), не сохраняется: сервер откажет тем же правилом, а здесь
+        // курсор сразу встаёт в поле «Тип».
+        const typeOther = typeGroupConflict(typeCombo.input.value, typeSel.value);
+        if (typeOther) {
+            toast(trf('Тип «{type}» — название группы «{other}». Для группы «{group}» выберите другой тип или впишите своё слово.',
+                { type: typeCombo.input.value.trim(), other: tr(sectionLabelOf(typeOther)), group: tr(sectionLabelOf(typeSel.value)) }), 'warn');
+            goTo('main', typeCombo.input); return;
+        }
         const performers = [...picked];
         const gate = performerGate(reqDoc.checked, performers.length);
         if (!gate.ok) { toast(gate.error, 'warn'); return; }
@@ -514,6 +524,15 @@ export async function openServiceEditor({ row = null, readOnly = false, onSaved 
         if (!tabVisible(tab)) showTab('main');
     };
     typeSel.addEventListener('change', () => { syncRail(); paintHead(); });
+    // SERVICE_TYPE_GROUP_V1 — смена группы: пустой тип или тип со словом другой
+    // группы меняется на тип своей группы, если такой есть в справочнике клиники.
+    // Своё слово клиники остаётся.
+    typeSel.addEventListener('change', () => {
+        const cur = typeCombo.input.value;
+        if (cur.trim() && !typeGroupConflict(cur, typeSel.value)) return;
+        const own = groupTypeRow(typeSel.value, types);
+        if (own) typeCombo.input.value = own.name;
+    });
     reqDoc.addEventListener('change', syncRail);
     syncRail();
     showTab('main');

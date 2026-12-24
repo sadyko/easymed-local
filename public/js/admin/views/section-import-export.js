@@ -116,6 +116,7 @@ async function _injectDataValidations(buf, cfg, XLSX) {
 import { h, Icon, toast, clear } from '../ui.js';
 import { tr, trf } from '../i18n.js';   // I18N_COVERAGE_V1 — перевод СНАЧАЛА, подстановка ПОТОМ
 import { TIER_STEP_COLUMNS, tierStepsProblem, tierStepRangeProblem } from '../service-editor-logic.js';   // DOCTOR_TIER_V2
+import { typeGroupConflict } from '../service-editor-logic.js';   // SERVICE_TYPE_GROUP_V1
 import { SECTIONS, FK_LABEL_COLUMN } from '../sections.js?v=noikpu1';
 import { mrnSeriesRefusal } from '../patient-duplicates.js';   // MRN_BEYOND_99999_V1 — номер, исчерпавший бы серию года
 import { visitTierStateProblem, visitTierValue } from '../../shared/visit-tier-rules.js';   // CLINIC_API_FIX_V1 (ревью 5) — одно правило с окном услуги
@@ -481,6 +482,16 @@ const IMPORT_CONFIGS = {
             // ОБНОВЛЯЕТ услугу с тем же «Разделом» — тип не трогается: правка
             // одних цен сбрасывала тип, выбранный клиникой, на тип раздела.
             // Сменился «Раздел» — тип по новому разделу, как раньше.
+            // SERVICE_TYPE_GROUP_V1 (решение владельца 2026-12-24) — тип, чьё имя —
+            // слово ДРУГОЙ группы (анализ с типом «Консультации»), не берётся: как
+            // неизвестный тип — подставляется тип по «Разделу», строка предупреждает.
+            // То же правило, что у окна услуги и service_save.
+            var typeCell = ('type' in r) && r.type != null ? String(r.type).trim() : '';
+            if (typeCell && typeGroupConflict(typeCell, payload.type)) {
+                payload.type_id = null;
+                if (ctx) ctx.warn(trf('Строка {n}, «{service}»: тип «{type}» — название другой группы, подставлен тип по разделу.',
+                    { n: ctx.rowNum, service: String(payload.name || '').trim(), type: typeCell }));
+            }
             var keepType = !('type' in r) && serviceRowUpdates(payload, ctx && ctx.lookups)
                 && String((ctx.lookups.__stored.get(normKey(payload.name)) || {}).type || '') === String(payload.type || '');
             if (keepType) delete payload.type_id;

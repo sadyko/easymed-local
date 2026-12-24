@@ -476,3 +476,33 @@ test('DOCTOR_TIER_V2: правка без ключей ступеней 2–3 о
     (e) => e.status === 400 && e.message === 'Порог ступени 2 должен быть больше порога ступени 1.');
   assert.equal(stepsOf(db, id).doctor_tier_from, 20, 'отказ ничего не записал');
 });
+
+// SERVICE_TYPE_GROUP_V1 (решение владельца 2026-12-24) — анализ с типом «Консультации»
+// показывался в настройках услуг под группой «Лаборатория» с чужим типом и в ряду
+// групп окна регистрации — под «Консультациями». Тип со словом ДРУГОЙ группы не
+// сохраняется ни по имени, ни по id; своё слово клиники — можно.
+test('SERVICE_TYPE_GROUP_V1: lab service with another group\'s type word is refused — by name and by id, nothing created', () => {
+  const db = freshDb();
+  const consult = Number(db.prepare("INSERT INTO service_types (name) VALUES ('Консультации')").run().lastInsertRowid);
+  const typesBefore = db.prepare('SELECT COUNT(*) AS n FROM service_types').get().n;
+  const servicesBefore = db.prepare('SELECT COUNT(*) AS n FROM services').get().n;
+  const lab = (type_ref) => baseArgs({ name: 'АЛТ', type: 'lab', type_ref, category_ref: { name: 'Новая категория' } });
+  for (const ref of [{ name: 'Консультации' }, { name: '  консультации ' }, { id: consult }, { name: 'Процедуры' }, { name: 'Surgery' }]) {
+    assert.throws(() => serviceSave(db, lab(ref), admin), (e) => e.status === 400 && e.code === 'type_other_group'
+      && e.params.group === 'Лаборатория' && /Лаборатория/.test(e.message), JSON.stringify(ref));
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM service_types').get().n, typesBefore, 'refusal created a type');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM services').get().n, servicesBefore, 'refusal saved the service');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM service_categories WHERE name = 'Новая категория'").get().n, 0, 'refusal created a category');
+});
+
+test('SERVICE_TYPE_GROUP_V1: own group word, the clinic\'s own words and no type are saved', () => {
+  const db = freshDb();
+  const own = serviceSave(db, baseArgs({ name: 'АЛТ', type: 'lab', type_ref: { name: 'Лаборатория' } }), admin);
+  assert.ok(own.refs.type_id > 0);
+  assert.ok(serviceSave(db, baseArgs({ name: 'МРТ', type: 'imaging', type_ref: { name: 'Лучевая диагностика' } }), admin).id > 0);
+  assert.ok(serviceSave(db, baseArgs({ name: 'Рентген', type: 'imaging', type_ref: { name: 'Диагностика' } }), admin).id > 0);
+  assert.ok(serviceSave(db, baseArgs({ name: 'ОАК', type: 'lab', type_ref: { name: 'Анализы крови' } }), admin).id > 0);
+  assert.ok(serviceSave(db, baseArgs({ name: 'Без типа', type: 'lab' }), admin).id > 0);
+  assert.ok(serviceSave(db, baseArgs({ name: 'Резекция', type: 'other', type_ref: { name: 'Хирургия' } }), admin).id > 0);
+});

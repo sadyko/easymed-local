@@ -51,6 +51,60 @@ export function labBlockVisible(type) {
 }
 
 // ---------------------------------------------------------------------------
+// SERVICE_TYPE_GROUP_V1 (решение владельца 2026-12-24) — ТИП НЕ ИЗ ЧУЖОЙ ГРУППЫ.
+//
+// Группа — одна из пяти (services.type), тип — слово клиники (service_types), и
+// стандартные типы названы как группы. Ничто не мешало дать анализу тип
+// «Консультации»: в настройках услуг под группой «Лаборатория» стояли анализы с
+// типами «Консультации», «Диагностика», «Процедуры», а ряд групп окна регистрации,
+// который строится по типам, показывал такой анализ под «Консультациями».
+// Владелец: исправить при обновлении (миграция 307) и не допускать дальше.
+//
+// Правило одно на окно услуги, service_save и импорт Excel: тип, чьё имя — слово
+// ДРУГОЙ группы (сравнение по normName), не годится. Свои слова клиники («Лучевая
+// диагностика», «Анализы крови») правило не трогает.
+// ---------------------------------------------------------------------------
+/* i18n-exempt-start: слова групп для сравнения с именем типа — данные правила, не текст экрана */
+export const GROUP_TYPE_WORDS = Object.freeze({
+  consultation: ['Консультация', 'Консультации', 'Konsultatsiya', 'Konsultatsiyalar', 'Consultation', 'Consultations'],
+  lab:          ['Лаборатория', 'Laboratoriya', 'Laboratory'],
+  imaging:      ['Диагностика', 'Diagnostika', 'Diagnostics'],
+  procedure:    ['Процедура', 'Процедуры', 'Protsedura', 'Protseduralar', 'Procedure', 'Procedures'],
+  other:        ['Хирургия', 'Jarrohlik', 'Surgery'],
+});
+/* i18n-exempt-end */
+
+const groupOf = (type) => (type === 'radiology' ? 'imaging' : String(type ?? ''));
+
+/** Группа, чьё слово — это имя типа; null — своё слово клиники или пусто. */
+export function typeWordGroup(typeName) {
+  const n = normName(typeName);
+  if (!n) return null;
+  for (const [g, words] of Object.entries(GROUP_TYPE_WORDS)) {
+    if (words.some((w) => normName(w) === n)) return g;
+  }
+  return null;
+}
+
+/** Тип — слово ДРУГОЙ группы, чем `type`: та группа; иначе null. */
+export function typeGroupConflict(typeName, type) {
+  const owner = typeWordGroup(typeName);
+  return owner && owner !== groupOf(type) ? owner : null;
+}
+
+/** Строка справочника типов со словом своей группы (активная — первой); null — нет такой. */
+export function groupTypeRow(type, rows) {
+  const g = groupOf(type);
+  const mine = (rows || []).filter((r) => r && typeWordGroup(r.name) === g);
+  return mine.find((r) => r.active !== 0 && r.active !== false) || mine[0] || null;
+}
+
+/** Подпись группы окна услуги (SERVICE_SECTIONS) — по-русски, для tr(). */
+export function sectionLabelOf(type) {
+  return (SERVICE_SECTIONS.find((s) => s.type === groupOf(type)) || {}).label || '';
+}
+
+// ---------------------------------------------------------------------------
 // DOCTOR_TIER_V2 — три ступени доли исполнителя по объёму (миграции 140 + 147).
 // Владелец: «another 2 (overall 3) steps of the percentage for the service».
 // Правило ПОРЯДКА — одно на три потребителя: rpc/service-save.js (отказ 400),
@@ -323,6 +377,8 @@ const RPC_ERROR_TEMPLATES = {
   ref_row_missing: 'Справочник {table}: строка {id} не найдена.',
   employee_missing: 'Сотрудник {id} не найден.',
   rates_corrupt: 'У сотрудника «{name}» повреждён список ставок — откройте его карточку и сохраните её заново, затем повторите.',
+  // SERVICE_TYPE_GROUP_V1 — тот же текст, что у проверки окна услуги перед сохранением.
+  type_other_group: 'Тип «{type}» — название группы «{other}». Для группы «{group}» выберите другой тип или впишите своё слово.',
 };
 
 /**
