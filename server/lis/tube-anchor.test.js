@@ -120,6 +120,7 @@ test('рабочий список (worklistLines) по номеру первой
   const db = ownerClinic();
   assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52 }), {
     ok: true, codes: ['WBC'], specimen: 'Кровь', lineIds: [57],
+    lineCodes: [{ lineId: 57, codes: ['WBC'], specimen: 'Кровь' }],   // LAB_PATIENT_BARCODE_V1: коды по строкам заказа
     // LIS_TWO_WAY_V1: ответ несёт ФИО полями и строки заказа
     patient: { date_of_birth: '1985-03-10', gender: 'male', full_name: 'Пробный', last_name: '', first_name: '', middle_name: '' } });
   assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52, bare: true, shown: '00000052' }).codes, ['WBC']);
