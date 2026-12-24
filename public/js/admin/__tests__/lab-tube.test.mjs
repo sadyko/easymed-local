@@ -248,7 +248,8 @@ test('LAB_ONE_BARCODE_V1: один номер на день — 90000000 + са�
     assert.equal(more.length, 0, 'день один');
     assert.equal(d.code, '90000028');
     assert.equal(d.lineId, 28);
-    assert.equal(d.copies, 3, 'кровь двух счетов — одна пробирка, моча — две');
+    // LAB_LABEL_COPIES_V1 — копии по ЦВЕТАМ пробирок; у фикстуры цвета не заданы — одна копия (было 3: по пробиркам правил).
+    assert.equal(d.copies, 1, 'цвет пробирки не задан ни у одной строки — одна копия');
     assert.deepEqual(d.rowIds, [28, 29, 31, 32]);
     assert.deepEqual(d.tests, ['Анализ крови', 'Анализ мочи']);
     assert.equal(d.recent, true);
@@ -284,7 +285,7 @@ test('ревью M-2: повторный забор того же анализа
     const [d, ...more] = dayLabels(rows, { deviceByService: BC780, today: TODAY });
     assert.equal(more.length, 0);
     assert.equal(d.code, '90000100');
-    assert.equal(d.copies, 2, 'утренняя кровь и моча — номер дня');
+    assert.equal(d.copies, 1, 'утренняя кровь и моча — номер дня; цвета не заданы — одна копия (LAB_LABEL_COPIES_V1; было 2)');
     assert.deepEqual(d.own.map((o) => [o.code, o.why, o.tests]), [['00000106', 'repeat', ['Анализ крови']]]);
     assert.deepEqual(d.own[0].rowIds, [106]);
 });
@@ -293,7 +294,7 @@ test('ревью M-2: два одинаковых анализа в ОДНОЙ �
     const same = dayLabels([line(100, 40, BLOOD), line(106, 40, BLOOD)], { deviceByService: BC780, today: TODAY })[0];
     assert.deepEqual([same.code, same.copies, same.own], ['90000100', 1, []]);
     const noDevice = dayLabels([line(100, 40, BLOOD, 'collected'), line(106, 40, BLOOD)], { deviceByService: {}, today: TODAY })[0];
-    assert.deepEqual([noDevice.copies, noDevice.own], [2, []], 'анализ без прибора приём не заполняет — номер дня, как был');
+    assert.deepEqual([noDevice.copies, noDevice.own], [1, []], 'анализ без прибора приём не заполняет — номер дня, как был; цвета не заданы — одна копия (LAB_LABEL_COPIES_V1; было 2)');
 });
 
 // Ревью S3, M-3 — LIS Proxy материал пробы (OBR-15) не передаёт: у BS-200 в один
@@ -316,5 +317,5 @@ test('ревью M-3: моча и другой материал на одном 
     assert.deepEqual([n.copies, n.own.map((o) => o.code)], [0, ['00000103', '00000104']]);
     // Мочи нет — как было: номер дня на всех.
     const [o] = dayLabels([line(101, 42, SERUM), line(102, 41, CBC_M)], { deviceByService: devices, today: TODAY });
-    assert.deepEqual([o.copies, o.own], [2, []]);
+    assert.deepEqual([o.copies, o.own], [1, []], 'цвета не заданы — одна копия (LAB_LABEL_COPIES_V1; было 2)');
 });

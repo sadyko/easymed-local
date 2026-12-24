@@ -209,7 +209,8 @@ function oneCase(order, mask) {
     const { days, day } = card(db, 101);
     assert.equal(day.code, dayLabelValue(101), label + ': номер — самая старая строка пациента за день');
     assert.deepEqual(day.rowIds, ours, label + ': в номере — все четыре строки обоих визитов, ничего чужого');
-    assert.deepEqual([day.copies, day.own], [4, []], label + ': четыре пробирки (плазма, кровь, сыворотка, моча), одна и та же этикетка');
+    // LAB_LABEL_COPIES_V1 — было [4, []]: копия на пробирку правил; теперь — на цвет пробирки, у услуг цвет не задан.
+    assert.deepEqual([day.copies, day.own], [1, []], label + ': четыре пробирки (плазма, кровь, сыворотка, моча) без цвета — одна копия, своих этикеток нет');
     for (const id of ours) assert.equal(lineLabelCode(id, days), day.code, label + ': значок строки ' + id);
     const yesterday = days.find((d) => d.rowIds.includes(10));
     assert.ok(yesterday && yesterday !== day && yesterday.code === '90000010', label + ': у вчерашней строки — свой день и свой номер');
@@ -404,7 +405,7 @@ test('ревью P4, F1: утром «Биохимия» (визит 20) пос�
   assert.deepEqual(blank(db, 101), morning, 'утро: значения записаны');
   db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (102, 21, ?, 'queued', ${NOW})`).run(LIPIDS);
   const { days, day } = card(db, 102);
-  assert.deepEqual([day.code, day.copies, day.own, lineLabelCode(102, days)], ['90000101', 2, [], '90000101'], 'днём — тот же номер пациента, вторая пробирка');
+  assert.deepEqual([day.code, day.copies, day.own, lineLabelCode(102, days)], ['90000101', 1, [], '90000101'], 'днём — тот же номер пациента; цвета пробирок не заданы — одна копия (LAB_LABEL_COPIES_V1; было 2)');
   const w = wl(db, day.code);
   assert.deepEqual([w.codes, w.lineIds, w.lineCodes.map((l) => l.lineId), w.specimen], [['CHOL'], [102], [102], 'Сыворотка'],
     'рабочий список номера дня — только строки без значения');

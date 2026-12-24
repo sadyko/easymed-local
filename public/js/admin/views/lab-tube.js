@@ -39,6 +39,7 @@ import { labBarcodeValue } from './lab-doc.js?v=labshared1';   // тот же а
 import { dateNumeric } from '../../shared/date-words.js';
 import { BARE_ID_MAX_AGE_DAYS } from '../../shared/lab-label-age.js';   // LAB_TUBE_LABEL_V1 (ревью U11, L6) — срок голого номера, общий с приёмом
 import { dayLabelValue } from '../../shared/lab-day-label.js';   // LAB_ONE_BARCODE_V1 — номер этикетки дня визита
+import { tubeColorKey } from '../../shared/tube-color-key.js';   // LAB_LABEL_COPIES_V1 — копии номера дня — по цветам пробирок
 
 export { BARE_ID_MAX_AGE_DAYS };
 export const TUBE_STATUSES = Object.freeze(['queued', 'collected', 'in_progress', 'resulted']);
@@ -228,6 +229,13 @@ export function tubeGroups(rows, opts = {}) {
  * визита каждой строки: номер один на все визиты пациента за день (приём — ingest.js
  * patientDayLabSides), копии — по пробиркам всех его строк дня, исключения M-2 и M-3 —
  * тоже по всем его строкам дня. Без visitDateOf — как прежде, день визита visitDate.
+ *
+ * LAB_LABEL_COPIES_V1 (решение владельца 2026-12-24) — копий номера дня столько, сколько
+ * РАЗНЫХ цветов пробирок (services.tube_color, shared/tube-color-key.js) у строк номера дня без
+ * своей этикетки; строки без цвета вместе — один цвет; есть хоть одна строка — хоть одна копия.
+ * Было: копия на каждую пробирку tubeGroups, и у строки без прибора и без материала — своя
+ * «пробирка»: АЛТ и АСТ печатали две одинаковые этикетки. Пробирки (ключи, номера, запасной
+ * путь «номер дня не помещается») — прежние: приём их не замечает.
  * @returns {Array<{day:string, lineId:number, code:string, copies:number, tests:string[],
  *                  rowIds:number[], collectedAt:string|null, recent:boolean, tubes:object[],
  *                  own:Array<{code:string, why:'repeat'|'material', tests:string[], rowIds:number[], collectedAt:string|null}>}>}
@@ -246,7 +254,6 @@ export function dayLabels(rows, opts = {}) {
             byDay.set(t.day, d);
         }
         d.lineId = Math.min(d.lineId, t.labelId);
-        d.copies += 1;
         d.tubes.push(t);
         for (const x of t.tests) if (!d.tests.includes(x)) d.tests.push(x);
         d.rowIds.push(...t.rowIds);
@@ -262,10 +269,8 @@ export function dayLabels(rows, opts = {}) {
         for (const t of d.tubes) {
             const ids = repeats.get(t);
             if (ids) {
-                d.copies -= 1;
                 d.own.push({ code: labBarcodeValue(Math.min(...ids)), why: 'repeat', tests: t.tests.slice(), rowIds: t.rowIds.slice(), collectedAt: t.collectedAt });
             } else if (t.deviceId != null && split.has(String(t.deviceId))) {
-                d.copies -= 1;
                 d.own.push({ code: t.code, why: 'material', tests: t.tests.slice(), rowIds: t.rowIds.slice(), collectedAt: t.collectedAt });
             }
         }
@@ -274,8 +279,18 @@ export function dayLabels(rows, opts = {}) {
         const dayTubes = d.tubes.filter((t) => !t.rowIds.some((id) => own.has(id)));
         d.labelTests = [...new Set(dayTubes.flatMap((t) => t.tests))];
         d.labelCollectedAt = dayTubes.map((t) => t.collectedAt).filter(Boolean).sort()[0] || null;
+        d.copies = copiesOf(dayTubes.flatMap((t) => t.rowIds), rowById);   // LAB_LABEL_COPIES_V1
     }
     return out.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.lineId - b.lineId));
+}
+
+/**
+ * LAB_LABEL_COPIES_V1 — сколько копий номера дня: разные цвета пробирок строк (tubeColorKey),
+ * пусто — один «цвет» на всех без цвета; строк нет — 0.
+ */
+function copiesOf(ids, rowById) {
+    if (!ids.length) return 0;
+    return new Set(ids.map((id) => tubeColorKey((((rowById.get(id) || {}).services) || {}).tube_color))).size;
 }
 
 /**

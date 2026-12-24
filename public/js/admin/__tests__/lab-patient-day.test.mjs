@@ -49,7 +49,8 @@ test('LAB_PATIENT_BARCODE_V1: строки двух визитов пациен�
     const [d] = days;
     assert.equal(d.code, '90000101', 'номер — самая старая открытая строка дня пациента');
     assert.deepEqual(d.rowIds, [101, 102, 103, 104, 105]);
-    assert.equal(d.copies, 3, 'три пробирки: плазма, кровь BC-780, сыворотка BS-200');
+    // LAB_LABEL_COPIES_V1 — копии по ЦВЕТАМ пробирок; у фикстуры цвета не заданы — одна копия (было 3: по пробиркам).
+    assert.equal(d.copies, 1, 'три пробирки (плазма, кровь BC-780, сыворотка BS-200), цвет не задан ни у одной — одна копия');
     assert.deepEqual(d.own, []);
     assert.deepEqual(d.tubes.map((t) => [t.labelId, t.rowIds]), [[101, [101]], [102, [102, 104]], [103, [103, 105]]]);
     for (const id of d.rowIds) assert.equal(lineLabelCode(id, days), '90000101', 'значок строки ' + id + ' — тот же номер, что карточка');
@@ -97,7 +98,7 @@ test('LAB_PATIENT_BARCODE_V1, исключение M-2 через визиты: 
     const [d] = days;
     assert.equal(d.code, '90000100');
     assert.deepEqual(d.own.map((o) => [o.code, o.why, o.rowIds]), [['00000106', 'repeat', [106]]]);
-    assert.equal(d.copies, 2, 'утренняя кровь и сыворотка BS-200 — номер дня');
+    assert.equal(d.copies, 1, 'утренняя кровь и сыворотка BS-200 — номер дня; цвета не заданы — одна копия (LAB_LABEL_COPIES_V1; было 2)');
     assert.deepEqual([lineLabelCode(100, days), lineLabelCode(106, days), lineLabelCode(107, days)], ['90000100', '00000106', '90000100']);
 });
 

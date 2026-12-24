@@ -191,16 +191,18 @@ const labelsOf = (html) => html.split('<div class="lbl">').slice(1).map((part) =
 // этикетку столько раз, сколько у дня пробирок (lab-tube.js tubeGroups). Приём по
 // этому номеру заполняет каждую строку дня, которую кормит прибор.
 
-test('снимок владельца (до забора): «Штрих-код» — один номер дня (90000028) на каждую пробирку, одним окном', async () => {
+test('снимок владельца (до забора): «Штрих-код» — один номер дня (90000028) на каждый цвет пробирки, одним окном', async () => {
   const c = await mount(PHOTO_QUEUED());
   const btn = barcodeBtn(c);
   assert.ok(btn, 'кнопка «Штрих-код» пропала');
-  assert.strictEqual(btn.getAttribute('title'), 'Один номер на все пробирки пациента за день — этикетка на каждую пробирку');   // LAB_PATIENT_BARCODE_V1
+  assert.strictEqual(btn.getAttribute('title'), 'Один номер на все пробирки пациента за день — этикетка на каждый цвет пробирки');   // LAB_PATIENT_BARCODE_V1; LAB_LABEL_COPIES_V1
   btn.click();
   await tick();
   assert.strictEqual(opened, 1, 'этикетки визита — одним окном печати');
   const labels = labelsOf(printed[0]);
-  assert.deepStrictEqual(labels.map((l) => l.code), ['90000028', '90000028', '90000028'], 'три пробирки (кровь двух счетов — одна) — три копии одного номера');
+  // LAB_LABEL_COPIES_V1 — было три копии (по пробиркам правил: кровь и две «пробирки» мочи без материала); цвет
+  // пробирки не задан ни у одной услуги — один цвет, одна копия.
+  assert.deepStrictEqual(labels.map((l) => l.code), ['90000028'], 'цвет пробирки не задан ни у одной строки — одна копия номера');
   for (const l of labels) {
     assert.strictEqual(l.tests, 'Анализ крови, Анализ мочи');
     assert.match(l.date, /^\d\d\.\d\d\.\d{4}, \d\d:\d\d$/, 'проба не взята — время печати, числом');
@@ -210,12 +212,13 @@ test('снимок владельца (до забора): «Штрих-код»
 
 // Ревью S3, M-2 — № 28 взята, а «Анализ крови» второго счёта (№ 31) ждёт: это
 // второй забор того же анализа — его пробирке своя этикетка строки (00000031).
-test('проба № 28 уже взята — номер дня прежний, копий по числу пробирок; время — забора, местное (19:06)', async () => {
+test('проба № 28 уже взята — номер дня прежний, копий по цветам пробирок; время — забора, местное (19:06)', async () => {
   const c = await mount(PHOTO());
   barcodeBtn(c).click();
   await tick();
   const labels = labelsOf(printed[0]);
-  assert.deepStrictEqual(labels.map((l) => l.code), ['90000028', '90000028', '90000028', '00000031']);
+  // LAB_LABEL_COPIES_V1 — копия номера дня одна (цвета не заданы; было три). № 31 — своя этикетка, как прежде.
+  assert.deepStrictEqual(labels.map((l) => l.code), ['90000028', '00000031']);
   assert.strictEqual(labels[0].date, '02.11.2026, 19:06', 'забор в 14:06 UTC — на этикетке 19:06 по Ташкенту');
 });
 
@@ -244,14 +247,14 @@ test('номер не зависит от вкладки: под «Проба в
   assert.strictEqual(byClass(c, 'lq-item').length, 1, 'под «Проба взята» — только взятая проба № 28');
   barcodeBtn(c).click();
   await tick();
-  assert.deepStrictEqual(labelsOf(printed[0]).map((l) => l.code), ['90000028', '90000028', '90000028', '00000031']);   // ревью S3, M-2
+  assert.deepStrictEqual(labelsOf(printed[0]).map((l) => l.code), ['90000028', '00000031']);   // ревью S3, M-2; LAB_LABEL_COPIES_V1 — одна копия (было три)
 });
 
-test('панель без прибора — номер дня тот же, копий по числу пробирок; выданный визит — этикеток нет', async () => {
+test('панель без прибора — номер дня тот же, копий по цветам пробирок; выданный визит — этикеток нет', async () => {
   const c = await mount(PHOTO(), { panels: [] });
   barcodeBtn(c).click();
   await tick();
-  assert.deepStrictEqual(labelsOf(printed[0]).map((l) => l.code), ['90000028', '90000028', '90000028', '90000028']);
+  assert.deepStrictEqual(labelsOf(printed[0]).map((l) => l.code), ['90000028'], 'LAB_LABEL_COPIES_V1 — цвета не заданы: одна копия (было четыре)');
 
   const done = await mount([line(28, BLOOD, 'completed', { sample_collected_at: '2026-11-02T14:06:00Z' })], { filter: 'Все' });
   assert.ok(!barcodeBtn(done), 'открытых пробирок нет — клеить нечего');
@@ -267,7 +270,7 @@ test('К4: строка «услуга возвращена» номер дня 
     assert.strictEqual(byClass(c, 'lq-refunded').length, 1, 'возвращённая строка с результатом видна с пометкой');
     barcodeBtn(c).click();
     await tick();
-    assert.deepStrictEqual(labelsOf(printed[0]).map((l) => l.code), ['90000029', '90000029', '90000029']);
+    assert.deepStrictEqual(labelsOf(printed[0]).map((l) => l.code), ['90000029'], 'LAB_LABEL_COPIES_V1 — цвета не заданы: одна копия (было три)');
   } finally {
     REFUNDED = [];
     LAB_RESULTS = [];
@@ -481,8 +484,9 @@ test('ревью M-2: повторный забор — номер дня утр
   barcodeBtn(c).click();
   await tick();
   assert.strictEqual(opened, 1, 'одним окном');
+  // LAB_LABEL_COPIES_V1 — одна копия номера дня (цвета не заданы; было две).
   assert.deepStrictEqual(labelsOf(printed[0]).map((l) => [l.code, l.tests]),
-    [['90000028', 'Анализ крови, Анализ мочи'], ['90000028', 'Анализ крови, Анализ мочи'], ['00000031', 'Анализ крови']]);
+    [['90000028', 'Анализ крови, Анализ мочи'], ['00000031', 'Анализ крови']]);
   assert.match(String(toastMsg), /Повторный забор/);
   assert.ok(String(toastMsg).includes('00000031'), String(toastMsg));
 });
@@ -586,8 +590,9 @@ test('LAB_PATIENT_BARCODE_V1 (D4): «Штрих-код» ЛЮБОЙ карточ
     const root = await mountAll(TWO_VISITS());
     for (const vsId of [28, 33]) {
       const labels = await barcodeLabels(root, vsId);
-      assert.deepStrictEqual(labels.map((l) => [l.code, l.tests]), Array(3).fill(['90000028', 'Анализ крови, Биохимия крови, Анализ мочи']),
-        'карточка строки № ' + vsId + ': три пробирки пациента (BC-780, BS-200, моча) — три копии одного номера');
+      // LAB_LABEL_COPIES_V1 — было три копии (BC-780, BS-200, моча); цвет пробирки не задан ни у одной — одна копия.
+      assert.deepStrictEqual(labels.map((l) => [l.code, l.tests]), [['90000028', 'Анализ крови, Биохимия крови, Анализ мочи']],
+        'карточка строки № ' + vsId + ': три пробирки пациента без цвета — одна копия одного номера');
       assert.ok(String(toastMsg).includes(OTHER_NOTE), 'карточка строки № ' + vsId + ': ' + toastMsg);
     }
   });
@@ -600,8 +605,8 @@ test('LAB_PATIENT_BARCODE_V1: другой пациент и другое зда
     assert.ok(headOf(root, 28).includes('90000028') && headOf(root, 33).includes('90000028'));
     assert.ok(headOf(root, 50).includes('90000050'), 'другой пациент — свой номер: ' + headOf(root, 50));
     assert.ok(headOf(root, 45).includes('90000045'), 'другое здание — свой номер: ' + headOf(root, 45));
-    assert.deepStrictEqual((await barcodeLabels(root, 33)).map((l) => l.code), ['90000028', '90000028', '90000028'],
-      'пробирки другого пациента и другого здания в копии не попали');
+    assert.deepStrictEqual((await barcodeLabels(root, 33)).map((l) => l.code), ['90000028'],
+      'пробирки другого пациента и другого здания в копии не попали (LAB_LABEL_COPIES_V1 — одна копия: цвета не заданы)');
     assert.deepStrictEqual((await barcodeLabels(root, 50)).map((l) => l.code), ['90000050']);
     assert.ok(!String(toastMsg || '').includes(OTHER_NOTE), String(toastMsg));
     assert.deepStrictEqual((await barcodeLabels(root, 45)).map((l) => l.code), ['90000045']);
