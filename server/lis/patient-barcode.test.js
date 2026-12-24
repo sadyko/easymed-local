@@ -43,6 +43,7 @@ const { dayLabelValue } = await import('../../public/js/shared/lab-day-label.js'
 
 const NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')";
 const YESTERDAY = "strftime('%Y-%m-%dT07:00:00Z', 'now', 'localtime', '-1 days')";
+const NEXT_WEEK = "strftime('%Y-%m-%dT07:00:00Z', 'now', 'localtime', '+7 days')";   // ревью P4, F2 — запись на следующую неделю
 const seg = (...s) => s.join('\r');
 const statusOf = (db, id) => db.prepare('SELECT status FROM visit_services WHERE id = ?').get(id).status;
 const resultsOf = (db) => db.prepare('SELECT COUNT(*) c FROM lab_results').get().c;
@@ -102,7 +103,8 @@ function seedClinic(db) {
       (22, 7, ${NOW}, 'arrived', 'B'), (30, 8, ${NOW}, 'arrived', NULL);
     INSERT INTO services (id, name, is_lab, specimen) VALUES
       (40, 'Коагулограмма', 1, 'Плазма'), (41, 'Общий анализ крови', 1, 'Кровь'),
-      (42, 'Биохимия', 1, 'Сыворотка'), (43, 'Общий анализ мочи', 1, 'Моча'), (44, 'Белок мочи', 1, 'Моча');
+      (42, 'Биохимия', 1, 'Сыворотка'), (43, 'Общий анализ мочи', 1, 'Моча'), (44, 'Белок мочи', 1, 'Моча'),
+      (45, 'Липидограмма', 1, 'Сыворотка');   -- ревью P4: второй анализ BS-200 (днём, в другом визите)
     INSERT INTO visit_services (id, visit_id, service_id, status, created_at, sync_origin) VALUES
       (10, 19, 41, 'queued', ${YESTERDAY}, NULL),
       (11, 22, 41, 'queued', ${NOW}, 'B'),
@@ -110,6 +112,7 @@ function seedClinic(db) {
   bindPanel(db, { id: 41, serviceId: 41, deviceId: 3, name: 'ОАК', lines: [['WBC', 'Лейкоциты', 'WBC'], ['HGB', 'Гемоглобин', 'HGB']] });
   bindPanel(db, { id: 42, serviceId: 42, deviceId: 1, name: 'Биохимия', lines: [['GLU', 'Глюкоза', 'GLU'], ['CREA', 'Креатинин', 'CREA']] });
   bindPanel(db, { id: 44, serviceId: 44, deviceId: 1, name: 'Белок мочи', lines: [['UPRO', 'Белок мочи', 'UPRO']] });
+  bindPanel(db, { id: 45, serviceId: 45, deviceId: 1, name: 'Липидограмма', lines: [['CHOL', 'Холестерин', 'CHOL']] });
 }
 // Миграции — один раз (около секунды); каждый случай — своя копия базы (миллисекунды).
 const SNAP = (() => { const db = freshDb(); seedClinic(db); const s = db.serialize(); db.close(); return s; })();
@@ -365,6 +368,34 @@ test('тексты журнала говорят «день пациента»: 
   assert.match(m.detail, /^номер пробы «90000101» — этикетка дня пациента \d\d\.\d\d\.\d{4}: ни одну лабораторную строку этого дня пациента этот прибор не кормит/);
   ingestMessage(db, BC780('90000101'), '10.0.0.99', null);
   assert.match(lastRow(db).detail, /^номер пробы — этикетка дня пациента, а прибор этого сообщения неизвестен/);
+  assert.equal(resultsOf(db), 0);
+  db.close();
+});
+
+// ═══ Ревью P4 (2026-12-24) — LAB_PATIENT_BARCODE_V1 ═══════════════════════════════
+// Два независимых ревью нашли на выдуманных данных: F1 — дневная пробирка
+// переписывала утренний черновик (вопрос прибора отдавал тесты строк, у которых уже
+// есть значения); F2 — строка визита следующей недели, заведённая сегодня, входила в
+// сегодняшний номер; F3 — список дня отдавал номер дня пробирке со своей этикеткой;
+// F5 — выданная моча другого визита делала сывороточный номер «неоднозначным»;
+// F6 — «неоднозначно» советовало «Печать этикетки», а значок строки теперь печатает
+// номер дня.
+const LIPIDS = 45;
+const wl = (db, number, deviceId = 1) => worklistLines(db, { deviceId, orderId: Number(number), bare: true, shown: number });
+const listOf = (db, deviceId, o) => dayList(db, device(db, deviceId), o).samples.map((s) => [s.number, s.codes]);
+
+test('ревью P4, F6: «неоднозначно» по одинаковым анализам советует снять лишний заказ или «Привязать», а не «Печать этикетки» (значок строки печатает номер дня)', () => {
+  const db = clinicCopy();
+  addLines(db, [['cbc', 20], ['cbc', 21]]);   // ОАК выставлен в обоих визитах, оба ждут забора — одна пробирка
+  const { day } = card(db, 101);
+  assert.deepEqual([day.code, day.copies, day.own], ['90000101', 1, []]);
+  bc(db, day.code);
+  const m = lastRow(db).detail;
+  assert.match(m, /^неоднозначно: номер пробы «90000101» — этикетка дня пациента/);
+  assert.match(m, /одни и те же анализы этого прибора — в нескольких открытых заказах дня пациента/);
+  assert.match(m, /снимите лишний заказ/);
+  assert.match(m, /кнопкой «Привязать»/);
+  assert.doesNotMatch(m, /Печать этикетки/);
   assert.equal(resultsOf(db), 0);
   db.close();
 });

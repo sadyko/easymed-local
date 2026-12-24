@@ -1024,10 +1024,14 @@ const byId = (sides) => [...sides].sort((a, b) => a.order.id - b.order.id);
  * LAB_TUBE_ANCHOR_V1 — пробирку визита не выбрать: почему (why — заказы по
  * материалам или одинаковые анализы) и что делать.
  */
-function anchorAmbiguousText(order, why) {
+// LAB_PATIENT_BARCODE_V1 (ревью P4, F6) — совет был «печатайте этикетку … («Печать
+// этикетки»)», а значок строки теперь печатает номер дня пациента (решение D2) —
+// совет вёл туда же. Теперь: «Привязать»; у одинаковых анализов — и снять лишний заказ.
+const BIND_ADVICE = 'привяжите пробу к нужному заказу кнопкой «Привязать»';
+const TWINS_ADVICE = 'если анализ выставлен дважды по ошибке — снимите лишний заказ; иначе ' + BIND_ADVICE;
+function anchorAmbiguousText(order, why, advice = BIND_ADVICE) {
   return 'неоднозначно: номер пробы — заказ № ' + order.id + ' «' + (order.service_name || order.service_id) + '», его панель этот прибор не кормит,'
-    + ' а ' + why + ': чья это пробирка, не понять;'
-    + ' печатайте этикетку каждой пробирки из строки её услуги («Печать этикетки») или привяжите пробу кнопкой «Привязать»';
+    + ' а ' + why + ': чья это пробирка, не понять; ' + advice;
 }
 // LAB_PATIENT_BARCODE_V1 — of: чьи заказы — «визита» (пробирка визита) или «дня
 // пациента» (номер этикетки дня, dayAnchor).
@@ -1084,7 +1088,7 @@ function tubeAnchor(db, order, ctx, observations = null) {
   const twins = observations
     ? open.filter((s) => observations.some((obs) => lineHits(obs, s) && open.some((o) => o !== s && lineHits(obs, o))))
     : open.filter((s) => open.some((o) => o !== s && [...confirmedCodes(o)].some((c) => confirmedCodes(s).has(c))));
-  if (twins.length > 1) return { ambiguous: anchorAmbiguousText(order, twinsWhy(twins)) };
+  if (twins.length > 1) return { ambiguous: anchorAmbiguousText(order, twinsWhy(twins), TWINS_ADVICE) };   // ревью P4, F6
   const rank = (s) => (s.closed === '' ? 0 : s.closed === 'unpaid' ? 1 : 2);
   // Открытый оплаченный, к которому подходит сообщение, — новейший первым;
   // другие такие же придут к нему заказами визита (D3). Нет — по рангу; sort
@@ -1114,7 +1118,8 @@ function tubeAnchor(db, order, ctx, observations = null) {
 // моча, и другой материал — «неоднозначно», ничего не пишется.
 // Одни и те же анализы в двух открытых строках дня (отдельный забор того же дня,
 // дважды выставленный ОАК) — «неоднозначно», как у пробирки визита (ревью 3.17.1,
-// M1): угадывать нельзя; этикетка строки («Печать этикетки») ведёт точно.
+// M1): угадывать нельзя; этикетка строки ведёт точно (у пробирки повторного забора
+// она своя — lab-tube.js dayLabels own; ревью P4, F6: совет журнала — «Привязать»).
 // Ревью S3, M-2 — «неоднозначно» только ОБЩИЕ коды: строка прибора, которая
 // подходит к двум и больше открытым строкам дня («ОАК» и отдельный «Гемоглобин»:
 // HGB; «Биохимия» и отдельная «Глюкоза»: GLU), не пишется никуда и названа в
@@ -1154,9 +1159,9 @@ const otherMaterialSide = (s) => { const k = specimenKey(s.order.service_specime
 const dayWords = (label, day) => 'номер пробы «' + label + '» — этикетка дня пациента ' + dmy(day);
 const DAY_OF = 'дня пациента';   // LAB_PATIENT_BARCODE_V1 — чьи заказы в materialsWhy / twinsWhy номера дня
 
-function dayAmbiguousText(label, day, why) {
-  return 'неоднозначно: ' + dayWords(label, day) + ', а ' + why + ': чья это пробирка, не понять;'
-    + ' печатайте для этой пробирки этикетку строки («Печать этикетки») или привяжите пробу кнопкой «Привязать»';
+// Ревью P4, F6 — совет «Привязать» (у одинаковых анализов — и снять лишний заказ), см. BIND_ADVICE.
+function dayAmbiguousText(label, day, why, advice = BIND_ADVICE) {
+  return 'неоднозначно: ' + dayWords(label, day) + ', а ' + why + ': чья это пробирка, не понять; ' + advice;
 }
 const dayAgeText = (label, day) => dayWords(label, day) + ' — старше ' + BARE_ID_MAX_AGE_DAYS
   + ' дней: возможно, это старая этикетка; если проба этого пациента — нажмите «Привязать»';
@@ -1246,7 +1251,7 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
     if (shared.length) {
       if (shared.length === observations.length) {
         const twins = open.filter((s) => shared.some((a) => a.orders.includes(s.order.id)));
-        return { ambiguous: dayAmbiguousText(label, day, twinsWhy(twins, DAY_OF)) };
+        return { ambiguous: dayAmbiguousText(label, day, twinsWhy(twins, DAY_OF), TWINS_ADVICE) };   // ревью P4, F6
       }
       const gone = new Set(shared.map((a) => a.obs));
       rest = observations.filter((o) => !gone.has(o));
