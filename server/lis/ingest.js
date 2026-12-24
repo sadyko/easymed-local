@@ -967,15 +967,20 @@ const originOf = (o) => (o && o.sync_origin != null ? String(o.sync_origin) : ''
  * номера. Проверки каждой строки — labSideOf, те же, что у visitLabSides. Тот же
  * ключ у карточки (lab-tube.js patientDayKey) и у списка дня (orders-day.js).
  * У визита без пациента (визита нет) — как прежде: строки визита этого дня.
+ * Ревью P4, F2 — визит позже сегодняшнего местного дня (запись на следующую неделю,
+ * строку завели и оплатили заранее — её orderAge-день сегодня) в день пациента не
+ * входит: строки ДРУГИХ таких визитов не в наборе, а у строки такого визита набор — её
+ * визит, как прежде. Тот же ключ у карточки (lab-tube.js patientDayKey, today).
  */
 function patientDayLabSides(db, line, ctx, day) {
-  const who = line.visit_id != null ? db.prepare('SELECT patient_id FROM visits WHERE id = ?').get(line.visit_id) : null;
-  if (!who || who.patient_id == null) return visitLabSides(db, line, ctx, { day, includeSelf: true });
+  const t = today(db);
+  const who = line.visit_id != null ? db.prepare(`SELECT patient_id, ${localDate('visit_date')} AS d FROM visits WHERE id = ?`).get(line.visit_id) : null;
+  if (!who || who.patient_id == null || (who.d && who.d > t)) return visitLabSides(db, line, ctx, { day, includeSelf: true });
   const rows = db.prepare(`SELECT vs.*, s.is_lab, s.name AS service_name, s.specimen AS service_specimen FROM visit_services vs
                              JOIN services s ON s.id = vs.service_id
-                            WHERE vs.visit_id IN (SELECT id FROM visits WHERE patient_id = ?)
+                            WHERE vs.visit_id IN (SELECT id FROM visits WHERE patient_id = ? AND COALESCE(${localDate('visit_date')}, '') <= ?)
                               AND COALESCE(vs.sync_origin, '') = ? AND s.is_lab = 1
-                            ORDER BY vs.id DESC LIMIT ?`).all(who.patient_id, originOf(line), SIBLINGS_MAX);
+                            ORDER BY vs.id DESC LIMIT ?`).all(who.patient_id, t, originOf(line), SIBLINGS_MAX);
   rows.reverse();   // новейшие SIBLINGS_MAX, по возрастанию номера
   const out = [];
   for (const o of rows) {
@@ -1196,13 +1201,15 @@ function goneDayKey(db, lineId) {
                              JOIN services s ON s.id = vs.service_id
                             WHERE vs.visit_id = ? ORDER BY s.is_lab DESC, vs.id ASC LIMIT ?`).all(g.visit_id, SIBLINGS_MAX);
   const same = rows.find((r) => orderAge(db, r.id).day === day);
-  if (same || g.patient_id == null) return same || null;
+  // Ревью P4, F2 — визит следа позже сегодня — в день пациента он не входил: только его строки.
+  if (same || g.patient_id == null || (g.v && g.v > t)) return same || null;
   // LAB_PATIENT_BARCODE_V1 — другой визит того же пациента, тот же день и здание; новейшие SIBLINGS_MAX строк пациента.
+  // Ревью P4, F2 — не визит позже сегодня (patientDayLabSides его в набор не берёт).
   const other = db.prepare(`SELECT vs.*, s.is_lab, s.name AS service_name, s.specimen AS service_specimen FROM visit_services vs
                               JOIN services s ON s.id = vs.service_id
-                             WHERE vs.visit_id IN (SELECT id FROM visits WHERE patient_id = ? AND id <> ?)
+                             WHERE vs.visit_id IN (SELECT id FROM visits WHERE patient_id = ? AND id <> ? AND COALESCE(${localDate('visit_date')}, '') <= ?)
                                AND COALESCE(vs.sync_origin, '') = ?
-                             ORDER BY vs.id DESC LIMIT ?`).all(g.patient_id, g.visit_id, originOf(g), SIBLINGS_MAX)
+                             ORDER BY vs.id DESC LIMIT ?`).all(g.patient_id, g.visit_id, t, originOf(g), SIBLINGS_MAX)
     .filter((r) => orderAge(db, r.id).day === day)
     .sort((a, b) => (Number(b.is_lab) || 0) - (Number(a.is_lab) || 0) || a.id - b.id);
   return other[0] || null;

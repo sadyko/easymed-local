@@ -78,7 +78,7 @@ function todayLabels(db, t) {
   for (const r of lab) if (r.visit_id != null && !patientMap.has(r.visit_id)) patientMap.set(r.visit_id, { visit_date: r.visit_day, patient: { id: r.patient_id } });
   const byPatient = new Map();
   for (const r of lab) {
-    const k = patientDayKey(r, patientMap);
+    const k = patientDayKey(r, patientMap, t);   // ревью P4, F2 — визит позже сегодня — свой ключ (визита)
     if (!byPatient.has(k)) byPatient.set(k, []);
     byPatient.get(k).push({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab } });
   }

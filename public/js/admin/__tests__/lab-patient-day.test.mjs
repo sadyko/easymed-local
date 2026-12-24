@@ -133,6 +133,31 @@ test('LAB_PATIENT_BARCODE_V1: patientDayKey — пациент и здание; 
     assert.equal(patientDayKey(row(10, 21, 41, CBC), null), 'v21', 'карты нет — ключ визита');
 });
 
+// Ревью P4, F2 — строку на визит следующей недели заводят и оплачивают сегодня (счёт
+// плательщику, счёт на ноль — сразу в очередь): её день — сегодня, и она входила в
+// сегодняшний номер пациента. Визит позже сегодняшнего дня — ключ визита, как до
+// номера на пациента; тот же ключ у приёма (ingest.js patientDayLabSides).
+test('ревью P4, F2: patientDayKey — визит позже сегодняшнего дня — ключ визита; сегодня, раньше и без дня — ключ пациента', () => {
+    const map = {
+        20: VISITS[20],
+        23: { visit_date: '2026-12-31T04:00:00Z', patient: { id: 7 } },   // запись на следующую неделю
+        24: { visit_date: '2026-12-20T04:00:00Z', patient: { id: 7 } },   // стационар с 20.12
+        25: { visit_date: null, patient: { id: 7 } },
+    };
+    assert.equal(patientDayKey(row(1, 20, 41, CBC), map, TODAY), 'p7|');
+    assert.equal(patientDayKey(row(2, 23, 41, CBC), map, TODAY), 'v23', 'визит следующей недели — свой ключ');
+    assert.equal(patientDayKey(row(3, 24, 41, CBC), map, TODAY), 'p7|');
+    assert.equal(patientDayKey(row(4, 25, 41, CBC), map, TODAY), 'p7|', 'день визита не известен — ключ пациента');
+    assert.equal(patientDayKey(row(5, 23, 41, CBC), map, '2026-12-31'), 'p7|', 'в день визита — ключ пациента');
+    assert.equal(patientDayKey(row(6, 26, 41, CBC), { 26: { visit_date: '2999-01-01T04:00:00Z', patient: { id: 7 } } }), 'v26', 'без today — сегодняшний местный день');
+    assert.equal(patientDayKey(row(7, 27, 41, CBC), { 27: { visit_date: '2000-01-01T04:00:00Z', patient: { id: 7 } } }), 'p7|');
+    // Карточка: строки ключа пациента без строки следующей недели — у неё свой номер.
+    const rows = [row(101, 20, 42, BIO), row(102, 23, 42, BIO)];
+    const byKey = (k) => rows.filter((r) => patientDayKey(r, map, TODAY) === k);
+    assert.deepEqual(dayLabels(byKey('p7|'), { deviceByService: DEVICES, visitDateOf: (r) => map[r.visit_id].visit_date, today: TODAY }).map((d) => [d.code, d.rowIds]), [['90000101', [101]]]);
+    assert.deepEqual(dayLabels(byKey('v23'), { deviceByService: DEVICES, visitDateOf: (r) => map[r.visit_id].visit_date, today: TODAY }).map((d) => [d.code, d.rowIds]), [['90000102', [102]]]);
+});
+
 test('LAB_PATIENT_BARCODE_V1: lineLabelCode — выданная/возвращённая строка ничего не получает; номер дня не помещается — номер пробирки', () => {
     const days = dayLabels([row(101, 20, 41, CBC), row(102, 21, 44, RET), row(103, 21, 41, CBC, 'completed')], { deviceByService: DEVICES, visitDateOf, today: TODAY });
     assert.equal(lineLabelCode(101, days), '90000101');

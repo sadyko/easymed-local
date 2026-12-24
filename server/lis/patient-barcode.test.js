@@ -384,6 +384,39 @@ const LIPIDS = 45;
 const wl = (db, number, deviceId = 1) => worklistLines(db, { deviceId, orderId: Number(number), bare: true, shown: number });
 const listOf = (db, deviceId, o) => dayList(db, device(db, deviceId), o).samples.map((s) => [s.number, s.codes]);
 
+test('ревью P4, F2: строка, заведённая сегодня на визит следующей недели (счёт плательщику — сразу в очередь), — не в сегодняшнем номере пациента; у неё свой номер по визиту', () => {
+  const db = clinicCopy();
+  db.exec(`INSERT INTO visits (id, patient_id, visit_date, status) VALUES (23, 7, ${NEXT_WEEK}, 'scheduled')`);
+  db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (101, 20, 42, 'queued', ${NOW}), (102, 23, ?, 'queued', ${NOW})`).run(LIPIDS);
+  const now = card(db, 101);
+  assert.deepEqual([now.key, now.day.code, now.day.rowIds], ['p7|', '90000101', [101]], 'сегодня — номер пациента без строки следующей недели');
+  const later = card(db, 102);
+  assert.deepEqual([later.key, later.day.code, later.day.rowIds], ['v23', '90000102', [102]], 'визит в будущем — ключ визита, как до номера на пациента');
+  assert.deepEqual(wl(db, '90000101').codes, ['GLU', 'CREA'], 'вопрос прибора по сегодняшнему номеру — без CHOL следующей недели');
+  assert.deepEqual(listOf(db, 1), [['90000012', ['GLU', 'CREA']], ['90000101', ['GLU', 'CREA']], ['90000102', ['CHOL']]],
+    'список дня: сегодняшний номер — без CHOL; строка следующей недели — своим номером (как прежде, по визиту)');
+  bs(db, '90000101', 'GLU', '5.1');
+  bs(db, '90000101', 'CREA', '80');
+  bs(db, '90000101', 'CHOL', '4.2');
+  assert.notEqual(lastRow(db).status, 'applied', lastRow(db).detail);
+  assert.deepEqual([blank(db, 101), blank(db, 102)], [{ 'Глюкоза': '5.1', 'Креатинин': '80' }, {}], 'CHOL сегодняшней пробирки — не в заказ следующей недели');
+  db.close();
+});
+
+test('ревью P4, F2: строку номера удалили — ключ дня не берётся из визита следующей недели', () => {
+  const db = clinicCopy();
+  db.exec(`INSERT INTO visits (id, patient_id, visit_date, status) VALUES (23, 7, ${NEXT_WEEK}, 'scheduled');
+           INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES
+             (101, 20, 40, 'queued', ${NOW}), (102, 23, 41, 'queued', ${NOW}), (103, 21, 41, 'queued', ${NOW});`);
+  const { day } = card(db, 101);
+  assert.deepEqual([day.code, day.rowIds], ['90000101', [101, 103]]);
+  db.exec('DELETE FROM visit_services WHERE id = 101');
+  bc(db, day.code);
+  assert.deepEqual([lastRow(db).status, lastRow(db).visit_service_id], ['applied', 103], lastRow(db).detail);
+  assert.deepEqual([blank(db, 102), blank(db, 103)], [{}, { 'Лейкоциты': '7.25', 'Гемоглобин': '140' }], 'ОАК следующей недели не тронут');
+  db.close();
+});
+
 test('ревью P4, F6: «неоднозначно» по одинаковым анализам советует снять лишний заказ или «Привязать», а не «Печать этикетки» (значок строки печатает номер дня)', () => {
   const db = clinicCopy();
   addLines(db, [['cbc', 20], ['cbc', 21]]);   // ОАК выставлен в обоих визитах, оба ждут забора — одна пробирка

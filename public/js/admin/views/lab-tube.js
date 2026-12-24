@@ -324,16 +324,24 @@ function urineSplitDevices(d) {
  * строки (visit_services.sync_origin; пусто — это здание, буква — строка другого
  * здания: пробирки разных зданий не смешиваются). Тот же ключ у приёма (ingest.js
  * patientDayLabSides) и у списка дня (orders-day.js todayLabels).
+ * Ревью P4, F2 — визит ПОЗЖЕ сегодняшнего дня (запись на следующую неделю) в номер
+ * пациента не входит: ключ — 'v<визит>', как до номера на пациента. Строку такого визита
+ * заводят и оплачивают заранее (счёт плательщику, счёт на ноль — сразу в очередь), её
+ * день (tubeDay) — сегодня, и холестерин сегодняшней пробирки ложился в заказ следующей
+ * недели. Тот же отбор у приёма (ingest.js patientDayLabSides, goneDayKey).
  * @param {object} row  строка visit_services (id, visit_id, sync_origin)
  * @param {object|Map|null} patientMap  visit_id → { visit_date, patient: { id, … } } (laboratory.js state.patientMap)
- * @returns {string}  'p<пациент>|<буква здания или пусто>'; у визита без пациента — 'v<визит>';
- *                    у строки без визита — 'r<строка>'
+ * @param {string} [today]  сегодняшний местный день 'YYYY-MM-DD' (ревью P4, F2); по умолчанию — часы компьютера
+ * @returns {string}  'p<пациент>|<буква здания или пусто>'; у визита без пациента и у визита
+ *                    позже today — 'v<визит>'; у строки без визита — 'r<строка>'
  */
-export function patientDayKey(row, patientMap) {
+export function patientDayKey(row, patientMap, today = localDay(new Date())) {
     if (!row || row.visit_id == null || row.visit_id === '') return 'r' + (row ? row.id : '');
     const info = patientMap instanceof Map ? patientMap.get(row.visit_id) : patientMap ? patientMap[row.visit_id] : null;
     const pid = info && info.patient ? info.patient.id : null;
     if (pid == null || pid === '') return 'v' + row.visit_id;
+    const visitDay = localDay(info.visit_date);   // ревью P4, F2
+    if (visitDay && today && visitDay > today) return 'v' + row.visit_id;
     return 'p' + pid + '|' + (row.sync_origin == null ? '' : String(row.sync_origin));
 }
 
