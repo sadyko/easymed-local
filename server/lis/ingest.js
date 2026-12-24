@@ -909,12 +909,12 @@ function siblingSides(db, order, ctx) {
 // LAB_ONE_BARCODE_V1 — day: только строки этого дня визита (orderAge — тот же
 // день, что у карточки), новейшие SIBLINGS_MAX, результат — по возрастанию
 // номера; includeSelf — и сама строка order (номер этикетки дня — лишь ключ дня).
-function visitLabSides(db, order, ctx, { material = null, repick = false, day = null, includeSelf = false } = {}) {
-  if (order.visit_id == null) return [];
-  const out = [];
 // LAB_LATER_DRAW_V1 (ревью R5, находка 3) — и D3 (siblingSides) читает НОВЕЙШИЕ SIBLINGS_MAX
 // строк визита (по возрастанию номера, как прежде): было — 100 СТАРЕЙШИХ, и у долгого
 // стационарного визита сегодняшние соседи пробирки (ретикулоциты к вечернему ОАК) не находились.
+function visitLabSides(db, order, ctx, { material = null, repick = false, day = null, includeSelf = false } = {}) {
+  if (order.visit_id == null) return [];
+  const out = [];
   const rows = db.prepare(`SELECT vs.*, s.is_lab, s.name AS service_name, s.specimen AS service_specimen FROM visit_services vs
                              JOIN services s ON s.id = vs.service_id
                             WHERE vs.visit_id = ? AND vs.id <> ? AND s.is_lab = 1
@@ -1200,6 +1200,9 @@ function goneDayKey(db, lineId) {
   const t = today(db);
   const day = [g.c, g.s, g.v].filter((d) => d && d <= t).sort().pop() || '';
   if (!day) return null;
+  // LAB_LATER_DRAW_V1 (ревью R5, находка 6) — НОВЕЙШИЕ SIBLINGS_MAX строк визита (было — 100 старейших:
+  // у долгого стационарного визита сегодняшние строки в них не попадали, и номер дня с удалённой
+  // строкой-ключом не находил ничего); порядок выбора прежний — лабораторная первой, меньший номер.
   const rows = db.prepare(`SELECT vs.*, s.is_lab, s.name AS service_name, s.specimen AS service_specimen FROM visit_services vs
                              JOIN services s ON s.id = vs.service_id
                             WHERE vs.visit_id = ? ORDER BY vs.id DESC LIMIT ?`).all(g.visit_id, SIBLINGS_MAX)
@@ -1319,9 +1322,6 @@ function writeFills(db, orderId, fills) {
       qualitative: obs.qualitative }) || 'normal';   // LIS_VENDOR_EXACT_V1 (D6) — ответ OBX-9
     // Инвариант 3 и 4: диапазон, имя и единица — из панели. Диапазон прибора
     // берётся только там, где клиника свой не задала.
-  // LAB_LATER_DRAW_V1 (ревью R5, находка 6) — НОВЕЙШИЕ SIBLINGS_MAX строк визита (было — 100 старейших:
-  // у долгого стационарного визита сегодняшние строки в них не попадали, и номер дня с удалённой
-  // строкой-ключом не находил ничего); порядок выбора прежний — лабораторная первой, меньший номер.
     // LIS_VENDOR_EXACT_V1 (D6) — OBX-7 «-» (Mindray: диапазона нет) — пусто,
     // а не «-» в графе «Референс» бланка.
     const range = a.ref_text
