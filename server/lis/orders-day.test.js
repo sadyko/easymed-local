@@ -3,8 +3,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dayList } from './orders-day.js';
 import { freshDb, bindPanel } from '../test-helpers/lisproxy-clinic.js';
+import { today, localDate } from '../services/domain/day.js';
 
 const NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')";
+// LAB_PATIENT_BARCODE_V1 (ревью P4b, G4) — карточка в тесте получает дни строк и «сегодня» из
+// SQLite ('localtime' — пояс системы), как список дня (todayLabels): process.env.TZ на Windows
+// двигает часы Node, но не SQLite, и вечером по UTC дни расходились.
+const screenRows = (db, where = '') => db.prepare(`SELECT vs.id, vs.visit_id, vs.status, vs.service_id, vs.sample_collected_at, vs.sync_origin,
+    ${localDate('vs.created_at')} AS created_at, ${localDate('vs.scheduled_at')} AS scheduled_at, s.name, s.specimen, s.is_lab
+  FROM visit_services vs JOIN services s ON s.id = vs.service_id ${where}`).all()
+  .map((r) => ({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab } }));
 function clinic() {
   const db = freshDb();
   db.exec(`
@@ -99,9 +107,8 @@ test('DAY: строка «услуга возвращена» — не номе�
   db.exec(`INSERT INTO visits (id, patient_id, visit_date, status) VALUES (14, 3, ${NOW}, 'scheduled');
            INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (104, 14, 2, 'queued', ${NOW}), (105, 14, 1, 'queued', ${NOW});
            INSERT INTO pay_refund_releases (kind, line_id, invoice_id) VALUES ('out', 104, 1);`);
-  const rows = db.prepare(`SELECT vs.*, s.name, s.specimen, s.is_lab FROM visit_services vs JOIN services s ON s.id = vs.service_id WHERE vs.visit_id = 14 ORDER BY vs.id`).all()
-    .map((r) => ({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab } }));
-  const card = dayLabels(rows, { skipIds: new Set([104]), deviceByService: { 1: 1 } }).map((d) => d.code);
+  const rows = screenRows(db, 'WHERE vs.visit_id = 14 ORDER BY vs.id');
+  const card = dayLabels(rows, { skipIds: new Set([104]), deviceByService: { 1: 1 }, today: today(db) }).map((d) => d.code);
   assert.deepEqual(card, ['90000105'], 'карточка печатает номер строки 105');
   assert.deepEqual(dayList(db, device).samples.map((s) => s.number), ['90000100', '90000101', '90000105']);
   db.close();
@@ -116,12 +123,12 @@ test('LAB_PATIENT_BARCODE_V1, DAY: два визита пациента — од
   db.exec(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (108, 13, 1, 'collected', ${NOW});
            INSERT INTO visits (id, patient_id, visit_date, status, sync_origin) VALUES (17, 2, ${NOW}, 'scheduled', 'B');
            INSERT INTO visit_services (id, visit_id, service_id, status, created_at, sync_origin) VALUES (109, 17, 1, 'collected', ${NOW}, 'B');`);
-  const patientMap = Object.fromEntries(db.prepare('SELECT id, visit_date, patient_id FROM visits').all().map((v) => [v.id, { visit_date: v.visit_date, patient: { id: v.patient_id } }]));
-  const rows = db.prepare('SELECT vs.*, s.name, s.specimen, s.is_lab FROM visit_services vs JOIN services s ON s.id = vs.service_id').all()
-    .map((r) => ({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab } }));
+  const t = today(db);   // ревью P4b, G4
+  const patientMap = Object.fromEntries(db.prepare(`SELECT id, ${localDate('visit_date')} AS visit_date, patient_id FROM visits`).all().map((v) => [v.id, { visit_date: v.visit_date, patient: { id: v.patient_id } }]));
+  const rows = screenRows(db);
   const cardOf = (id) => {
-    const key = patientDayKey(rows.find((r) => r.id === id), patientMap);
-    return dayLabels(rows.filter((r) => patientDayKey(r, patientMap) === key), { deviceByService: { 1: 1 }, visitDateOf: (r) => patientMap[r.visit_id].visit_date })
+    const key = patientDayKey(rows.find((r) => r.id === id), patientMap, t);
+    return dayLabels(rows.filter((r) => patientDayKey(r, patientMap, t) === key), { deviceByService: { 1: 1 }, visitDateOf: (r) => patientMap[r.visit_id].visit_date, today: t })
       .find((d) => d.rowIds.includes(id)).code;
   };
   assert.deepEqual([cardOf(101), cardOf(103), cardOf(108), cardOf(109)], ['90000101', '90000101', '90000101', '90000109']);

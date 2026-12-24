@@ -40,10 +40,21 @@ const { openDb } = await import('../db/connection.js');
 const { freshDb, bindPanel, lastRow, blank, tray } = await import('../test-helpers/lisproxy-clinic.js');
 const { dayLabels, tubeDeviceMap, patientDayKey, lineLabelCode } = await import('../../public/js/admin/views/lab-tube.js');
 const { dayLabelValue } = await import('../../public/js/shared/lab-day-label.js');
+const { today, localDate } = await import('../services/domain/day.js');
 
+// Ревью P4b, G4 — дни — только по часам SQLite ('localtime' — пояс системы): process.env.TZ
+// на Windows двигает часы Node, но не SQLite. «Вчера» и «через неделю» — местный полдень
+// (в UTC): местный день один при любом поясе системы. Карточка (card) получает дни строк
+// и «сегодня» из SQLite, как список дня (orders-day.js todayLabels). Остаётся окно в доли
+// секунды: полночь между вставкой строки и вопросом.
 const NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')";
-const YESTERDAY = "strftime('%Y-%m-%dT07:00:00Z', 'now', 'localtime', '-1 days')";
-const NEXT_WEEK = "strftime('%Y-%m-%dT07:00:00Z', 'now', 'localtime', '+7 days')";   // ревью P4, F2 — запись на следующую неделю
+const YESTERDAY = "strftime('%Y-%m-%dT%H:%M:%SZ', date('now', 'localtime', '-1 days') || ' 12:00:00', 'utc')";
+const NEXT_WEEK = "strftime('%Y-%m-%dT%H:%M:%SZ', date('now', 'localtime', '+7 days') || ' 12:00:00', 'utc')";   // ревью P4, F2 — запись на следующую неделю
+/** Строки экрана лаборатории со services; дни создания и записи — местные дни SQLite (ревью P4b, G4). */
+const screenRows = (db, where = '', ...args) => db.prepare(`SELECT vs.id, vs.visit_id, vs.status, vs.service_id, vs.sample_collected_at, vs.sync_origin,
+    ${localDate('vs.created_at')} AS created_at, ${localDate('vs.scheduled_at')} AS scheduled_at, s.name, s.specimen, s.is_lab
+  FROM visit_services vs JOIN services s ON s.id = vs.service_id ${where}`).all(...args)
+  .map((r) => ({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab } }));
 const seg = (...s) => s.join('\r');
 const statusOf = (db, id) => db.prepare('SELECT status FROM visit_services WHERE id = ?').get(id).status;
 const resultsOf = (db) => db.prepare('SELECT COUNT(*) c FROM lab_results').get().c;
@@ -137,14 +148,15 @@ function addLines(db, lines) {
  * день каждой строки — день её визита (visitDateOf). Возвращает дни ключа и день строки.
  */
 function card(db, lineId) {
-  const patientMap = Object.fromEntries(db.prepare('SELECT id, visit_date, patient_id FROM visits').all()
+  const t = today(db);   // ревью P4b, G4 — «сегодня» и дни — по SQLite, не по часам Node
+  const patientMap = Object.fromEntries(db.prepare(`SELECT id, ${localDate('visit_date')} AS visit_date, patient_id FROM visits`).all()
     .map((v) => [v.id, { visit_date: v.visit_date, patient: { id: v.patient_id } }]));
-  const rows = db.prepare(`SELECT vs.*, s.name, s.specimen, s.is_lab FROM visit_services vs JOIN services s ON s.id = vs.service_id ORDER BY vs.id DESC`).all()
-    .map((r) => ({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab } }));
-  const key = patientDayKey(rows.find((r) => r.id === lineId), patientMap);
-  const days = dayLabels(rows.filter((r) => patientDayKey(r, patientMap) === key), {
+  const rows = screenRows(db, 'ORDER BY vs.id DESC');
+  const key = patientDayKey(rows.find((r) => r.id === lineId), patientMap, t);
+  const days = dayLabels(rows.filter((r) => patientDayKey(r, patientMap, t) === key), {
     deviceByService: tubeDeviceMap(db.prepare('SELECT id, service_id, device_id, active FROM lab_panels').all()),
     visitDateOf: (r) => (patientMap[r.visit_id] || {}).visit_date || null,
+    today: t,
   });
   return { key, days, day: days.find((d) => d.rowIds.includes(lineId)) };
 }
@@ -153,11 +165,10 @@ function card(db, lineId) {
 test('жалоба владельца: прежний расчёт по визиту — у одного пациента два номера; по пациенту — один; прежняя этикетка строки не находит ОАК другого визита', () => {
   const db = clinicCopy();
   const ids = addLines(db, [['coag', 20], ['cbc', 21], ['bio', 21]]);
-  const visitDate = (v) => db.prepare('SELECT visit_date FROM visits WHERE id = ?').get(v).visit_date;
-  const rowsOf = (v) => db.prepare(`SELECT vs.*, s.name, s.specimen, s.is_lab FROM visit_services vs JOIN services s ON s.id = vs.service_id WHERE vs.visit_id = ?`).all(v)
-    .map((r) => ({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab } }));
+  const visitDate = (v) => db.prepare(`SELECT ${localDate('visit_date')} AS d FROM visits WHERE id = ?`).get(v).d;   // ревью P4b, G4
+  const rowsOf = (v) => screenRows(db, 'WHERE vs.visit_id = ?', v);
   const devices = tubeDeviceMap(db.prepare('SELECT id, service_id, device_id, active FROM lab_panels').all());
-  const perVisit = [20, 21].map((v) => dayLabels(rowsOf(v), { deviceByService: devices, visitDate: visitDate(v) })[0].code);
+  const perVisit = [20, 21].map((v) => dayLabels(rowsOf(v), { deviceByService: devices, visitDate: visitDate(v), today: today(db) })[0].code);
   assert.deepEqual(perVisit, ['90000101', '90000102'], 'было: две карточки — два разных номера у одного пациента');
   const { days, day } = card(db, ids.coag);
   assert.equal(day.code, '90000101', 'стало: один номер на все пробирки пациента за день');
