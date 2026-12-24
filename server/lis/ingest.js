@@ -925,18 +925,63 @@ function visitLabSides(db, order, ctx, { material = null, repick = false, day = 
     // сыворотки. И у своего порта, и у LIS Proxy. Материал не указан у обоих —
     // один (D3 как прежде); у одного — разные (specimenKey).
     if (material != null && specimenKey(o.service_specimen) !== material) continue;
-    let closed = '';
-    if (o.status === 'added') closed = 'unpaid';
-    else if (o.status === 'completed') closed = 'released';
-    else if (!OPEN_PAID_STATUSES.has(o.status)) continue;
-    else if (isReleased(db, o.id)) closed = 'released';
-    // REFUND_ANY_V1 — по заказу визита вернули деньги, результата нет: значения
-    // не получает, человеку сказано почему («по заказу возврат»).
-    if (closed !== 'released' && refundedWithoutResult(db, o.id)) closed = 'refunded';
     if (repick && !orderAge(db, o.id).recent) continue;   // LAB_TUBE_ANCHOR_V1 (ревью 3.17.1, M1)
-    const side = orderSide(db, o, ctx);
-    if (!side.ok || !side.analytes.some(confirmedCode)) continue;
-    out.push({ order: o, ...side, closed });
+    const side = labSideOf(db, o, ctx);   // LAB_PATIENT_BARCODE_V1 — проверки строки вынесены (общие с patientDayLabSides)
+    if (side) out.push(side);
+  }
+  return out;
+}
+
+/**
+ * LAB_PATIENT_BARCODE_V1 — проверки ОДНОЙ лабораторной строки для набора строк
+ * пробирки или дня (вынесено из visitLabSides без изменений — им пользуются и
+ * visitLabSides, и patientDayLabSides, чтобы правила не разошлись): статус →
+ * closed ('' — открыта и оплачена, пишется; 'unpaid' — не оплачена; 'released' —
+ * выдана; 'refunded' — возврат без результата), отменённая и прочие — не строка
+ * набора; прибор строку кормит (orderSide) и у её панели есть подтверждённый код.
+ * @returns {object|null}  { order, ...orderSide, closed } или null — не в наборе
+ */
+function labSideOf(db, o, ctx) {
+  let closed = '';
+  if (o.status === 'added') closed = 'unpaid';
+  else if (o.status === 'completed') closed = 'released';
+  else if (!OPEN_PAID_STATUSES.has(o.status)) return null;
+  else if (isReleased(db, o.id)) closed = 'released';
+  // REFUND_ANY_V1 — по заказу визита вернули деньги, результата нет: значения
+  // не получает, человеку сказано почему («по заказу возврат»).
+  if (closed !== 'released' && refundedWithoutResult(db, o.id)) closed = 'refunded';
+  const side = orderSide(db, o, ctx);
+  if (!side.ok || !side.analytes.some(confirmedCode)) return null;
+  return { order: o, ...side, closed };
+}
+
+/** LAB_PATIENT_BARCODE_V1 — здание строки: '' — это здание (sync_origin NULL), буква — строка другого здания. */
+const originOf = (o) => (o && o.sync_origin != null ? String(o.sync_origin) : '');
+
+/**
+ * LAB_PATIENT_BARCODE_V1 (решение владельца 2026-12-24, D1) — строки ДНЯ ПАЦИЕНТА
+ * для номера этикетки дня (dayAnchor): лабораторные строки ВСЕХ визитов пациента
+ * строки line (visits.patient_id) того же здания (visit_services.sync_origin, '' —
+ * это здание), у которых orderAge — тот же день day, включая саму строку; новейшие
+ * SIBLINGS_MAX лабораторных строк пациента этого здания, результат — по возрастанию
+ * номера. Проверки каждой строки — labSideOf, те же, что у visitLabSides. Тот же
+ * ключ у карточки (lab-tube.js patientDayKey) и у списка дня (orders-day.js).
+ * У визита без пациента (визита нет) — как прежде: строки визита этого дня.
+ */
+function patientDayLabSides(db, line, ctx, day) {
+  const who = line.visit_id != null ? db.prepare('SELECT patient_id FROM visits WHERE id = ?').get(line.visit_id) : null;
+  if (!who || who.patient_id == null) return visitLabSides(db, line, ctx, { day, includeSelf: true });
+  const rows = db.prepare(`SELECT vs.*, s.is_lab, s.name AS service_name, s.specimen AS service_specimen FROM visit_services vs
+                             JOIN services s ON s.id = vs.service_id
+                            WHERE vs.visit_id IN (SELECT id FROM visits WHERE patient_id = ?)
+                              AND COALESCE(vs.sync_origin, '') = ? AND s.is_lab = 1
+                            ORDER BY vs.id DESC LIMIT ?`).all(who.patient_id, originOf(line), SIBLINGS_MAX);
+  rows.reverse();   // новейшие SIBLINGS_MAX, по возрастанию номера
+  const out = [];
+  for (const o of rows) {
+    if (orderAge(db, o.id).day !== day) continue;
+    const side = labSideOf(db, o, ctx);
+    if (side) out.push(side);
   }
   return out;
 }
@@ -984,11 +1029,13 @@ function anchorAmbiguousText(order, why) {
     + ' а ' + why + ': чья это пробирка, не понять;'
     + ' печатайте этикетку каждой пробирки из строки её услуги («Печать этикетки») или привяжите пробу кнопкой «Привязать»';
 }
-const materialsWhy = (groups) => 'заказы визита, которые он кормит, — из разного материала ('
+// LAB_PATIENT_BARCODE_V1 — of: чьи заказы — «визита» (пробирка визита) или «дня
+// пациента» (номер этикетки дня, dayAnchor).
+const materialsWhy = (groups, of = 'визита') => 'заказы ' + of + ', которые он кормит, — из разного материала ('
   + [...groups].map(([k, sides]) => [k, byId(sides)]).sort((a, b) => a[1][0].order.id - b[1][0].order.id)
     .map(([k, sides]) => (SPECIMEN_WORDS[k] || k) + ': ' + sides.map((s) => orderWords(s.order)).join(', ')).join('; ') + ')';
 /** Ревью 3.17.1, M1 (c) — одинаковые анализы в нескольких открытых заказах: какие. */
-const twinsWhy = (sides) => 'одни и те же анализы этого прибора — в нескольких открытых заказах визита ('
+const twinsWhy = (sides, of = 'визита') => 'одни и те же анализы этого прибора — в нескольких открытых заказах ' + of + ' ('
   + byId(sides).map((s) => orderWords(s.order)).join(', ') + ')';
 
 /** Подтверждённые коды бланка заказа (как их сравнивает приём). */
@@ -1078,6 +1125,17 @@ function tubeAnchor(db, order, ctx, observations = null) {
 // отказ целиком, как прежде.
 // Дальше приём идёт как с номером строки: ворота оплаты, возврат, выдано (D7),
 // серия — у каждой строки свои; номер в журнале — как прислал прибор.
+//
+// LAB_PATIENT_BARCODE_V1 (решение владельца 2026-12-24, D1) — ДЕНЬ ПАЦИЕНТА вместо дня
+// визита: «почему штрих-коды … с разными номерами, даже у одного пациента?» — у
+// пациента в один день бывает два визита (приём у врача и отдельный визит в
+// лабораторию), и у каждого был свой номер дня. Теперь номер — самая старая
+// открытая оплаченная строка ПАЦИЕНТА за день в этом здании (lab-tube.js
+// patientDayKey), и проба идёт в строки ВСЕХ его визитов этого дня, которые кормит
+// прибор (patientDayLabSides выше), — какой бы ни была строка номера и в каком бы
+// визите ни стоял анализ прибора. Правила внутри набора (материал, общие коды,
+// выбор строки) — прежние. Этикетки строк (8 цифр не из ряда 9…), LAB- и пробирка
+// визита (tubeAnchor, siblingSides) — по визиту, как прежде.
 
 /** Материал, который назвал прибор (OBR-15): 'urine', 'other' или '' — не назвал. */
 function materialHint(obrs) {
@@ -1092,18 +1150,20 @@ const urineSide = (s) => specimenKey(s.order.service_specimen) === 'urine';
 const otherMaterialSide = (s) => { const k = specimenKey(s.order.service_specimen); return k !== '' && k !== 'urine'; };
 
 /** Номер этикетки дня словами для журнала: как прислан, иначе — как напечатан. */
-const dayWords = (label, day) => 'номер пробы «' + label + '» — этикетка дня визита ' + dmy(day);
+// LAB_PATIENT_BARCODE_V1 — номер называет день ПАЦИЕНТА (все его визиты этого дня), а не визита.
+const dayWords = (label, day) => 'номер пробы «' + label + '» — этикетка дня пациента ' + dmy(day);
+const DAY_OF = 'дня пациента';   // LAB_PATIENT_BARCODE_V1 — чьи заказы в materialsWhy / twinsWhy номера дня
 
 function dayAmbiguousText(label, day, why) {
   return 'неоднозначно: ' + dayWords(label, day) + ', а ' + why + ': чья это пробирка, не понять;'
     + ' печатайте для этой пробирки этикетку строки («Печать этикетки») или привяжите пробу кнопкой «Привязать»';
 }
 const dayAgeText = (label, day) => dayWords(label, day) + ' — старше ' + BARE_ID_MAX_AGE_DAYS
-  + ' дней: возможно, это старая этикетка; если проба этого визита — нажмите «Привязать»';
-const dayNothingText = (label, day) => dayWords(label, day) + ': ни одну лабораторную строку этого дня визита этот прибор не кормит'
+  + ' дней: возможно, это старая этикетка; если проба этого пациента — нажмите «Привязать»';
+const dayNothingText = (label, day) => dayWords(label, day) + ': ни одну лабораторную строку этого дня пациента этот прибор не кормит'
   + ' (панель услуги не привязана к нему или коды не подтверждены) — проверьте «Лаборатория → Панели» или привяжите пробу кнопкой «Привязать»';
-const DAY_NO_DEVICE = 'номер пробы — этикетка дня визита, а прибор этого сообщения неизвестен (его строку удалили или он не заведён):'
-  + ' по такому номеру строку визита выбирает прибор — значения не записаны; пробу привяжите кнопкой «Привязать»';
+const DAY_NO_DEVICE = 'номер пробы — этикетка дня пациента, а прибор этого сообщения неизвестен (его строку удалили или он не заведён):'
+  + ' по такому номеру строку пациента выбирает прибор — значения не записаны; пробу привяжите кнопкой «Привязать»';
 
 /**
  * LAB_ONE_BARCODE_V1 (ревью S3, L-4) — строку номера дня потом удалили (счёт
@@ -1111,12 +1171,16 @@ const DAY_NO_DEVICE = 'номер пробы — этикетка дня виз�
  * строки (мигр. 281, lab_line_gone: визит и даты; пишет триггер) называет визит и
  * день — так же, как orderAge у живой строки; ключом дня становится другая строка
  * того же визита и того же дня (лабораторная первой, по возрастанию номера).
+ * LAB_PATIENT_BARCODE_V1 — у визита строк этого дня не осталось (номер дня пациента
+ * мог стоять у единственной строки одного из его визитов): ключом становится строка
+ * ДРУГОГО визита того же пациента этого дня и того же здания (здание — визита следа:
+ * у следа своей буквы нет) — лабораторная первой, меньший номер.
  * null — следа нет (номер чужой или до мигр. 281) или у дня не осталось строк.
  */
 function goneDayKey(db, lineId) {
   let g = null;
   try {
-    g = db.prepare(`SELECT g.visit_id, ${localDate('g.created_at')} AS c, ${localDate('g.scheduled_at')} AS s, ${localDate('v.visit_date')} AS v
+    g = db.prepare(`SELECT g.visit_id, v.patient_id, v.sync_origin, ${localDate('g.created_at')} AS c, ${localDate('g.scheduled_at')} AS s, ${localDate('v.visit_date')} AS v
                       FROM lab_line_gone g LEFT JOIN visits v ON v.id = g.visit_id WHERE g.line_id = ?`).get(lineId);
   } catch { return null; }   // таблицы нет (база старее мигр. 281)
   if (!g) return null;
@@ -1126,12 +1190,22 @@ function goneDayKey(db, lineId) {
   const rows = db.prepare(`SELECT vs.*, s.is_lab, s.name AS service_name, s.specimen AS service_specimen FROM visit_services vs
                              JOIN services s ON s.id = vs.service_id
                             WHERE vs.visit_id = ? ORDER BY s.is_lab DESC, vs.id ASC LIMIT ?`).all(g.visit_id, SIBLINGS_MAX);
-  return rows.find((r) => orderAge(db, r.id).day === day) || null;
+  const same = rows.find((r) => orderAge(db, r.id).day === day);
+  if (same || g.patient_id == null) return same || null;
+  // LAB_PATIENT_BARCODE_V1 — другой визит того же пациента, тот же день и здание; новейшие SIBLINGS_MAX строк пациента.
+  const other = db.prepare(`SELECT vs.*, s.is_lab, s.name AS service_name, s.specimen AS service_specimen FROM visit_services vs
+                              JOIN services s ON s.id = vs.service_id
+                             WHERE vs.visit_id IN (SELECT id FROM visits WHERE patient_id = ? AND id <> ?)
+                               AND COALESCE(vs.sync_origin, '') = ?
+                             ORDER BY vs.id DESC LIMIT ?`).all(g.patient_id, g.visit_id, originOf(g), SIBLINGS_MAX)
+    .filter((r) => orderAge(db, r.id).day === day)
+    .sort((a, b) => (Number(b.is_lab) || 0) - (Number(a.is_lab) || 0) || a.id - b.id);
+  return other[0] || null;
 }
 
 /**
- * LAB_ONE_BARCODE_V1 — строки дня визита, в которые идёт проба по номеру этикетки
- * дня. line — строка номера (ключ: визит и день, orderAge). observations — строки
+ * LAB_ONE_BARCODE_V1 — строки дня, в которые идёт проба по номеру этикетки
+ * дня. line — строка номера (ключ: LAB_PATIENT_BARCODE_V1 — пациент, здание и день, orderAge). observations — строки
  * прибора; null — сообщения нет (рабочий список). hint — materialHint.
  * @returns {{order:object, side:object, closed:string, rest:object[], shared:Array<{obs:object, orders:number[]}>} | {ambiguous:string} | null}
  *   order — строка, которая идёт первой (как заказ номера: открытая оплаченная, к
@@ -1143,7 +1217,7 @@ function goneDayKey(db, lineId) {
 function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
   const { day } = orderAge(db, line.id);
   if (!day) return null;
-  let pool = visitLabSides(db, line, ctx, { day, includeSelf: true });
+  let pool = patientDayLabSides(db, line, ctx, day);   // LAB_PATIENT_BARCODE_V1 — строки дня пациента (все его визиты, это здание)
   // Ревью S3, L-5 — проба мочи: есть строка мочи — только строки мочи (строка без
   // «Материала» — обычно биохимия, у которой его не заполнили: креатинин мочи лёг бы
   // в сывороточный бланк); строки мочи нет — и строки без материала, как прежде.
@@ -1157,7 +1231,7 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(s);
     }
-    return { ambiguous: dayAmbiguousText(label, day, materialsWhy(groups) + ', и материал пробы прибор не назвал') };
+    return { ambiguous: dayAmbiguousText(label, day, materialsWhy(groups, DAY_OF) + ', и материал пробы прибор не назвал') };
   }
   const open = pool.filter((s) => s.closed === '');
   const lineHits = (obs, s) => planObservations([obs], s.analytes).taken.length > 0;
@@ -1172,7 +1246,7 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
     if (shared.length) {
       if (shared.length === observations.length) {
         const twins = open.filter((s) => shared.some((a) => a.orders.includes(s.order.id)));
-        return { ambiguous: dayAmbiguousText(label, day, twinsWhy(twins)) };
+        return { ambiguous: dayAmbiguousText(label, day, twinsWhy(twins, DAY_OF)) };
       }
       const gone = new Set(shared.map((a) => a.obs));
       rest = observations.filter((o) => !gone.has(o));
@@ -1484,7 +1558,7 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
 
   const vsId = parseSampleId(pick.value);
   // LAB_ONE_BARCODE_V1 — номер этикетки дня визита: по нему читается строка-ключ
-  // (визит и день), а проба идёт в строки дня, которые кормит прибор (dayAnchor).
+  // (LAB_PATIENT_BARCODE_V1 — пациент, здание и день), а проба идёт в строки дня, которые кормит прибор (dayAnchor).
   const dayLine = dayLabelLine(vsId);
 
   // LAB_TUBE_ANCHOR_V1 — let: заказ номера прибор не кормит — дальше идёт заказ визита, который кормит (ниже).
@@ -1493,7 +1567,7 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
                     JOIN services s ON s.id = vs.service_id
                    WHERE vs.id = ?`).get(dayLine != null ? dayLine : vsId)   // service_specimen: LIS_PROXY_V1 (ревью C1) — материал пробирки для D3
     : null;
-  // Ревью S3, L-4 — строку номера дня удалили: ключ дня — другая строка того же визита и дня.
+  // Ревью S3, L-4 — строку номера дня удалили: ключ дня — другая строка того же визита и дня (LAB_PATIENT_BARCODE_V1 — или другого визита пациента).
   if (!order && dayLine != null) order = goneDayKey(db, dayLine);
 
   if (!order) {
@@ -1897,7 +1971,7 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
 // «неоднозначно». Правило голых цифр (bare), ворота и «выдан» — у найденного
 // заказа; не найден — у заказа номера, как прежде.
 export function worklistLines(db, { deviceId, orderId, bare = false, shown = '' } = {}) {
-  const dayLine = dayLabelLine(orderId);   // LAB_ONE_BARCODE_V1 — номер этикетки дня визита
+  const dayLine = dayLabelLine(orderId);   // LAB_ONE_BARCODE_V1 — номер этикетки дня (LAB_PATIENT_BARCODE_V1 — дня пациента)
   let order = orderId ? db.prepare(`SELECT vs.*, s.is_lab, s.name AS service_name, s.specimen AS service_specimen FROM visit_services vs
                                       JOIN services s ON s.id = vs.service_id WHERE vs.id = ?`).get(dayLine != null ? dayLine : orderId) : null;
   if (!order && dayLine != null) order = goneDayKey(db, dayLine);   // ревью S3, L-4 — строку номера дня удалили
