@@ -23,6 +23,9 @@ const { dayLabelValue, dayLabelLine, DAY_LABEL_BASE } = await import('../../publ
 const { normaliseProxyBarcode } = await import('./lisproxy-form.js');
 
 const NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')";
+// LAB_LATER_DRAW_V1 — местное «сегодня, sec секунд после полуночи» в UTC: время строк и значений закреплено
+// (всё — раньше «сейчас»); NOW там, где строку заводят ПОСЛЕ значений, меняло бы случай на смене секунды.
+const AT = (sec) => `strftime('%Y-%m-%dT%H:%M:%SZ', date('now', 'localtime'), '+${sec} seconds', 'utc')`;
 const seg = (...s) => s.join('\r');
 const statusOf = (db, id) => db.prepare('SELECT status FROM visit_services WHERE id = ?').get(id).status;
 const resultsOf = (db) => db.prepare('SELECT COUNT(*) c FROM lab_results').get().c;
@@ -192,23 +195,37 @@ test('не оплачено: ворота лаборатории — значе�
   db2.close();
 });
 
-test('отдельный забор того же дня: те же анализы в двух открытых строках — «неоднозначно», утренний черновик цел; этикетка строки — точно в свою', () => {
+// LAB_LATER_DRAW_V1 (решение владельца 2026-12-24) — было: второй ОАК, назначенный ПОСЛЕ того, как утренний
+// посчитан, шёл под номером дня, и номер дня отвечал «неоднозначно» (две открытые строки одних анализов).
+// Теперь это поздний забор: номер дня его не трогает (утро посчитано — повторный прогон утренней пробирки
+// человек решает сам: «повтор»), своя этикетка (номер его строки) — точно в него.
+test('отдельный забор того же дня (ОАК назначен после утреннего результата) — поздний забор: номер дня его не трогает, утренний черновик цел; своя этикетка — точно в свою', () => {
   const db = clinic([[100, 41, 'resulted']]);
-  db.exec(`INSERT INTO lab_results (visit_service_id, parameter, value, flag, source) VALUES (100, 'Лейкоциты', '6.0', 'normal', 'analyzer');
-           INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (106, 20, 41, 'queued', ${NOW})`);
+  db.exec(`UPDATE visit_services SET created_at = ${AT(1)} WHERE id = 100;
+           INSERT INTO lab_results (visit_service_id, parameter, value, flag, source, created_at) VALUES (100, 'Лейкоциты', '6.0', 'normal', 'analyzer', ${AT(2)});
+           INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (106, 20, 41, 'queued', ${AT(3)})`);
   bc(db, dayLabelValue(100), [['6690-2^WBC^LN', '9.9']]);
-  assert.match(lastRow(db).detail, /^неоднозначно/);
+  assert.match(lastRow(db).detail, /^повтор: значения отличаются от уже записанных \(Лейкоциты 6\.0 → 9\.9\)/);
   assert.deepEqual([blank(db, 100), blank(db, 106)], [{ 'Лейкоциты': '6.0' }, {}]);
   bc(db, '00000106', [['6690-2^WBC^LN', '9.9']]);
-  assert.deepEqual(blank(db, 106), { 'Лейкоциты': '9.9' }, '«Печать этикетки» строки — прежнее правило');
+  assert.equal(lastRow(db).status, 'applied', lastRow(db).detail);
+  assert.deepEqual([blank(db, 100), blank(db, 106)], [{ 'Лейкоциты': '6.0' }, { 'Лейкоциты': '9.9' }], 'своя этикетка (значок строки) — точно в свою');
   db.close();
 });
 
-test('отдельный забор того же дня, другие анализы того же прибора — заполняются по номеру дня', () => {
+// LAB_LATER_DRAW_V1 — было: «Ретикулоциты», назначенные после утреннего ОАК, заполнялись по номеру дня — и
+// утренняя пробирка, прогнанная позже на RET, писала бы в дневной заказ (ревью R5, находка 1). Теперь — своя
+// этикетка; номер дня RET дневной строки не заполняет.
+test('отдельный забор того же дня, другие анализы того же прибора — поздний забор: заполняет своя этикетка, номер дня — нет', () => {
   const db = clinic([[100, 41, 'resulted']]);
-  db.exec(`INSERT INTO lab_results (visit_service_id, parameter, value, flag, source) VALUES (100, 'Лейкоциты', '6.0', 'normal', 'analyzer');
-           INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (107, 20, 44, 'queued', ${NOW})`);
+  db.exec(`UPDATE visit_services SET created_at = ${AT(1)} WHERE id = 100;
+           INSERT INTO lab_results (visit_service_id, parameter, value, flag, source, created_at) VALUES (100, 'Лейкоциты', '6.0', 'normal', 'analyzer', ${AT(2)});
+           INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (107, 20, 44, 'queued', ${AT(3)})`);
   bc(db, dayLabelValue(100), [['RET', '1.4']]);
+  assert.notEqual(lastRow(db).status, 'applied', lastRow(db).detail);
+  assert.deepEqual([blank(db, 100), blank(db, 107)], [{ 'Лейкоциты': '6.0' }, {}], 'номер дня — утренняя пробирка: RET не её');
+  bc(db, '00000107', [['RET', '1.4']]);
+  assert.equal(lastRow(db).status, 'applied', lastRow(db).detail);
   assert.deepEqual([blank(db, 100), blank(db, 107)], [{ 'Лейкоциты': '6.0' }, { 'Ретикулоциты': '1.4' }]);
   db.close();
 });

@@ -10,6 +10,7 @@
 // числе «неоднозначно» — пробирки повторного забора и мочи со своими этикетками).
 import { worklistLines, mergeLineCodes } from './ingest.js';   // mergeLineCodes: LAB_PATIENT_BARCODE_V1
 import { dayLabels, tubeDeviceMap, TUBE_STATUSES, patientDayKey } from '../../public/js/admin/views/lab-tube.js';   // patientDayKey: LAB_PATIENT_BARCODE_V1
+import { drawnAt } from '../../public/js/shared/lab-draw.js';   // LAB_LATER_DRAW_V1 — момент забора строки, как у карточки и приёма
 import { isLabService, deptKindMap, typeNameMap } from '../../public/js/admin/views/lab-service.js';
 import { refundedOpenLineIds } from '../services/domain/pay-releases.js';
 import { labScopeOf, labScopeWhere } from '../services/domain/buildings.js';
@@ -43,6 +44,10 @@ const REFUND_CHUNK = 500;
  *     номером и своими строками; у номера дня — строки остальных его пробирок. Прежде
  *     список отдавал номер дня и на вечернюю пробирку повторного забора, а приём по нему
  *     отвечал «неоднозначно».
+ *   • LAB_LATER_DRAW_V1 (решение владельца 2026-12-24) — и поздний забор (анализ, назначенный после
+ *     того, как пробирку его прибора уже взяли) — отдельной пробой со своим номером; номер дня — без
+ *     его строк. Моменты забора — и у выданных строк сегодняшнего дня (они читаются тоже, в пробы не
+ *     идут: пробирки — только TUBE_STATUSES).
  * @returns {Array<{label:string, lineId:number, rowIds:number[]}>}  по возрастанию номера строки
  */
 function todayLabels(db, t) {
@@ -64,13 +69,16 @@ function todayLabels(db, t) {
                            SELECT vs.id, vs.visit_id, vs.status, vs.service_id, vs.sample_collected_at, vs.sync_origin, v.patient_id,
                                   ${localDate('vs.created_at')} AS created_at, ${localDate('vs.scheduled_at')} AS scheduled_at,
                                   ${localDate('v.visit_date')} AS visit_day,
-                                  s.name, s.specimen, s.is_lab, s.type, s.department_id, s.type_id
+                                  vs.created_at AS created_ts,
+                                  (SELECT MIN(lr.created_at) FROM lab_results lr WHERE lr.visit_service_id = vs.id) AS first_result_at,
+                                  s.name, s.specimen, s.is_lab, s.type, s.department_id, s.type_id, s.tube_color
                              FROM visit_services vs
                              JOIN services s ON s.id = vs.service_id
                              LEFT JOIN visits v ON v.id = vs.visit_id
-                            WHERE vs.status IN (${holes})${scope}
+                            WHERE (vs.status IN (${holes})
+                                   OR (vs.status = 'completed' AND (${localDate('vs.created_at')} = ? OR ${localDate('vs.scheduled_at')} = ? OR ${localDate('v.visit_date')} = ?)))${scope}
                               AND vs.visit_id IN (SELECT id FROM day_visits)
-                            ORDER BY vs.id`).all(...TUBE_STATUSES, t, t, t, ...TUBE_STATUSES);
+                            ORDER BY vs.id`).all(...TUBE_STATUSES, t, t, t, ...TUBE_STATUSES, t, t, t);
   if (!rows.length) return [];
   const panels = db.prepare('SELECT id, service_id, device_id, active FROM lab_panels WHERE active = 1').all();
   const withPanel = new Set(panels.map((p) => p.service_id));
@@ -92,11 +100,14 @@ function todayLabels(db, t) {
   for (const r of lab) {
     const k = patientDayKey(r, patientMap, t);   // ревью P4, F2 — визит позже сегодня — свой ключ (визита)
     if (!byPatient.has(k)) byPatient.set(k, []);
-    byPatient.get(k).push({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab } });
+    byPatient.get(k).push({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab, tube_color: r.tube_color } });
   }
+  // LAB_LATER_DRAW_V1 — поздний забор, как у карточки и приёма: создана — полный момент (created_at
+  // здесь — местный день), взята — «Проба взята» или первый результат (MIN lab_results.created_at).
+  const draw = { createdAtOf: (r) => r.created_ts, drawnAtOf: (r) => drawnAt(r, r.first_result_at) };
   const out = [];
   for (const list of byPatient.values()) {
-    const d = dayLabels(list, { deviceByService, skipIds, visitDateOf: (r) => r.visit_day, today: t }).find((x) => x.day === t);
+    const d = dayLabels(list, { deviceByService, skipIds, visitDateOf: (r) => r.visit_day, today: t, ...draw }).find((x) => x.day === t);
     if (!d || !d.code) continue;
     // Ревью P4, F3 — пробирки со своей этикеткой — свои пробы списка; номеру дня — остальные строки.
     const own = d.own || [];

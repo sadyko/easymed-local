@@ -40,6 +40,7 @@ const { openDb } = await import('../db/connection.js');
 const { freshDb, bindPanel, lastRow, blank, tray } = await import('../test-helpers/lisproxy-clinic.js');
 const { dayLabels, tubeDeviceMap, patientDayKey, lineLabelCode } = await import('../../public/js/admin/views/lab-tube.js');
 const { dayLabelValue } = await import('../../public/js/shared/lab-day-label.js');
+const { drawnAt } = await import('../../public/js/shared/lab-draw.js');   // LAB_LATER_DRAW_V1
 const { today, localDate } = await import('../services/domain/day.js');
 
 // Ревью P4b, G4 — дни — только по часам SQLite ('localtime' — пояс системы): process.env.TZ
@@ -51,8 +52,10 @@ const NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')";
 const YESTERDAY = "strftime('%Y-%m-%dT%H:%M:%SZ', date('now', 'localtime', '-1 days') || ' 12:00:00', 'utc')";
 const NEXT_WEEK = "strftime('%Y-%m-%dT%H:%M:%SZ', date('now', 'localtime', '+7 days') || ' 12:00:00', 'utc')";   // ревью P4, F2 — запись на следующую неделю
 /** Строки экрана лаборатории со services; дни создания и записи — местные дни SQLite (ревью P4b, G4). */
+// LAB_LATER_DRAW_V1 — и полный момент создания (created_ts), и первый результат строки (first_result_at): поздний забор.
 const screenRows = (db, where = '', ...args) => db.prepare(`SELECT vs.id, vs.visit_id, vs.status, vs.service_id, vs.sample_collected_at, vs.sync_origin,
-    ${localDate('vs.created_at')} AS created_at, ${localDate('vs.scheduled_at')} AS scheduled_at, s.name, s.specimen, s.is_lab
+    ${localDate('vs.created_at')} AS created_at, ${localDate('vs.scheduled_at')} AS scheduled_at, s.name, s.specimen, s.is_lab,
+    vs.created_at AS created_ts, (SELECT MIN(lr.created_at) FROM lab_results lr WHERE lr.visit_service_id = vs.id) AS first_result_at
   FROM visit_services vs JOIN services s ON s.id = vs.service_id ${where}`).all(...args)
   .map((r) => ({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab } }));
 const seg = (...s) => s.join('\r');
@@ -157,6 +160,8 @@ function card(db, lineId) {
     deviceByService: tubeDeviceMap(db.prepare('SELECT id, service_id, device_id, active FROM lab_panels').all()),
     visitDateOf: (r) => (patientMap[r.visit_id] || {}).visit_date || null,
     today: t,
+    // LAB_LATER_DRAW_V1 — как laboratory.js: строка, назначенная после забора пробирки её прибора, — своя этикетка.
+    createdAtOf: (r) => r.created_ts, drawnAtOf: (r) => drawnAt(r, r.first_result_at),
   });
   return { key, days, day: days.find((d) => d.rowIds.includes(lineId)) };
 }
@@ -396,25 +401,37 @@ const LIPIDS = 45;
 const wl = (db, number, deviceId = 1) => worklistLines(db, { deviceId, orderId: Number(number), bare: true, shown: number });
 const listOf = (db, deviceId, o) => dayList(db, device(db, deviceId), o).samples.map((s) => [s.number, s.codes]);
 
-test('ревью P4, F1: утром «Биохимия» (визит 20) посчитана, днём «Липидограмма» (визит 21) на том же BS-200 — вопрос по номеру дня отдаёт только CHOL; утренний черновик цел', () => {
+// LAB_LATER_DRAW_V1 (решение владельца 2026-12-24) — было: «Липидограмма» шла под номером дня (копий 2), и
+// рабочий список номера дня отдавал только CHOL. Теперь она назначена ПОСЛЕ того, как утреннюю пробирку
+// BS-200 взяли (по первому результату), — поздний забор: своя этикетка (номер её строки); номер дня её не
+// заполняет, вопрос по своей этикетке — только CHOL, GLU дневной пробирки утро не трогает. Время закреплено:
+// секундами после местной полуночи (было NOW: при смене секунды между результатом и строкой случай менялся):
+// всё закреплённое — раньше «сейчас», и значения, что приём пишет «сейчас», — позже (как в жизни). Окно —
+// первые секунды дня, как у остальных проверок дня (G4).
+const AT = (sec) => `strftime('%Y-%m-%dT%H:%M:%SZ', date('now', 'localtime'), '+${sec} seconds', 'utc')`;
+test('ревью P4, F1: утром «Биохимия» (визит 20) посчитана, днём «Липидограмма» (визит 21) на том же BS-200 — поздний забор: своя этикетка, вопрос по ней — только CHOL; утренний черновик цел', () => {
   const db = clinicCopy();
-  db.exec(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (101, 20, 42, 'collected', ${NOW})`);
+  db.exec(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (101, 20, 42, 'collected', ${AT(1)})`);
   bs(db, '90000101', 'GLU', '5.1');
   bs(db, '90000101', 'CREA', '80');
+  db.exec(`UPDATE lab_results SET created_at = ${AT(2)} WHERE visit_service_id = 101`);
   const morning = { 'Глюкоза': '5.1', 'Креатинин': '80' };
   assert.deepEqual(blank(db, 101), morning, 'утро: значения записаны');
-  db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (102, 21, ?, 'queued', ${NOW})`).run(LIPIDS);
+  db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (102, 21, ?, 'queued', ${AT(3)})`).run(LIPIDS);
   const { days, day } = card(db, 102);
-  assert.deepEqual([day.code, day.copies, day.own, lineLabelCode(102, days)], ['90000101', 1, [], '90000101'], 'днём — тот же номер пациента; цвета пробирок не заданы — одна копия (LAB_LABEL_COPIES_V1; было 2)');
+  assert.deepEqual([day.code, day.copies, day.own.map((o) => [o.code, o.why, o.rowIds]), lineLabelCode(102, days)],
+    ['90000101', 1, [['00000102', 'later', [102]]], '00000102'], 'днём — своя этикетка позднего забора; номер дня — утренней пробирке');
   const w = wl(db, day.code);
-  assert.deepEqual([w.codes, w.lineIds, w.lineCodes.map((l) => l.lineId), w.specimen], [['CHOL'], [102], [102], 'Сыворотка'],
-    'рабочий список номера дня — только строки без значения');
-  assert.deepEqual(ask(db, 'bs', day.code).samples.map((s) => s.codes), [['CHOL']], 'вопрос прибора (ONE) — только CHOL: GLU дневной пробирки утренний не перепишет');
-  bs(db, day.code, 'CHOL', '4.2');
+  assert.deepEqual([w.codes, w.lineIds], [['GLU', 'CREA'], [101]], 'номер дня — без позднего забора (утро посчитано — повторный прогон по решению человека)');
+  const own = wl(db, '00000102');
+  assert.deepEqual([own.codes, own.lineIds, own.specimen], [['CHOL'], [102], 'Сыворотка'], 'своя этикетка — только тесты дневной пробирки');
+  assert.deepEqual(ask(db, 'bs', '00000102').samples.map((s) => s.codes), [['CHOL']], 'вопрос прибора (ONE) по своей этикетке — только CHOL');
+  bs(db, '00000102', 'CHOL', '4.2');
   assert.equal(lastRow(db).status, 'applied', lastRow(db).detail);
+  bs(db, '00000102', 'GLU', '9.9');   // дневную пробирку прогнали и на глюкозу — в утро не идёт
   assert.deepEqual([blank(db, 101), blank(db, 102)], [morning, { 'Холестерин': '4.2' }]);
-  const again = wl(db, day.code);
-  assert.deepEqual([again.codes, again.lineIds], [['GLU', 'CREA', 'CHOL'], [101, 102]], 'значения у всех строк — все тесты: повторный прогон по решению человека');
+  bs(db, day.code, 'CHOL', '6.6');   // номер дня холестерин дневной строки не заполняет
+  assert.deepEqual(blank(db, 102), { 'Холестерин': '4.2' });
   db.close();
 });
 
@@ -581,7 +598,10 @@ test('ревью P4b, G2: этикетка повторного забора —
   const { days, day } = card(db, 103);
   assert.deepEqual([day.code, day.own.map((o) => [o.code, o.why]), lineLabelCode(103, days)], ['90000101', [['00000103', 'repeat']], '00000103']);
   const w = wl(db, '00000103');
-  assert.deepEqual([w.codes, w.lineIds], [['GLU', 'CREA', 'CHOL'], [103, 102]], 'холестерин утренней пробирки ещё без значения — сосед его отдаёт; посчитанная «Биохимия» — нет');
+  // LAB_LATER_DRAW_V1 (ревью R5, находка 2) — было [['GLU', 'CREA', 'CHOL'], [103, 102]]: соседи по визиту
+  // отдавали холестерин УТРЕННЕЙ пробирки, и вечерняя кровь писала в утренний заказ. Своя этикетка ведёт
+  // строки своей пробирки (повторный забор — 103): холестерин утра — номером дня.
+  assert.deepEqual([w.codes, w.lineIds], [['GLU', 'CREA'], [103]], 'своя этикетка — только тесты вечерней пробирки');
   db.exec(`INSERT INTO lab_results (visit_service_id, parameter, value) VALUES (102, 'Холестерин', '4.0')`);
   const w2 = wl(db, '00000103');
   assert.deepEqual([w2.codes, w2.lineIds], [['GLU', 'CREA'], [103]], 'утро посчитано — только тесты вечерней строки: её CHOL утренний не перепишет');
@@ -591,8 +611,9 @@ test('ревью P4b, G2: этикетка повторного забора —
   // решению человека — все тесты строки и соседей, как у номера дня; список дня такую пробирку не отдаёт.
   db.exec(`INSERT INTO lab_results (visit_service_id, parameter, value) VALUES (103, 'Глюкоза', '5.3'), (103, 'Креатинин', '82')`);
   const w3 = wl(db, '00000103');
-  assert.deepEqual([w3.codes, [...w3.lineIds].sort()], [['GLU', 'CREA', 'CHOL'], [101, 102, 103]], 'всё посчитано — все тесты набора');
-  assert.deepEqual(ask(db, 'bs', '00000103').samples.map((s) => s.codes), [['GLU', 'CREA', 'CHOL']]);
+  // LAB_LATER_DRAW_V1 — набор своей этикетки — её пробирка (103): было [101, 102, 103] — строки визита.
+  assert.deepEqual([w3.codes, [...w3.lineIds].sort()], [['GLU', 'CREA'], [103]], 'всё посчитано — все тесты набора своей пробирки');
+  assert.deepEqual(ask(db, 'bs', '00000103').samples.map((s) => s.codes), [['GLU', 'CREA']]);
   assert.deepEqual(listOf(db, 1), [['90000012', ['GLU', 'CREA']]], 'список дня: ждущего нет — пробирки нет');
   db.close();
 });

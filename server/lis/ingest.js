@@ -48,6 +48,9 @@ import { BARE_ID_MAX_AGE_DAYS } from '../../public/js/shared/lab-label-age.js'; 
 import { dayLabelLine, dayLabelValue } from '../../public/js/shared/lab-day-label.js';   // LAB_ONE_BARCODE_V1 — один номер на день визита
 import { roundHalfUp2, labRoundOn, labReadingOf } from '../../public/js/shared/lab-round.js';   // LAB_ROUND_V1 — до 2 знаков, полное — в raw_value; labReadingOf — ревью S3, L-2
 import { noReadSample } from '../../public/js/shared/lab-scan.js';   // LAB_SCAN_BIND_V1 — «Inv.…»: штрихкод не прочитан (общее с лотком)
+import { dayDraws, dayLabels, tubeDeviceMap } from '../../public/js/admin/views/lab-tube.js';   // LAB_LATER_DRAW_V1 — пробирки и поздние заборы дня — те же, что у карточки
+import { drawnAt } from '../../public/js/shared/lab-draw.js';   // LAB_LATER_DRAW_V1 — момент забора строки
+import { refundedOpenLineIds } from '../services/domain/pay-releases.js';   // LAB_LATER_DRAW_V1 — skipIds карточки (rpc refunded_lines)
 
 /**
  * LIS_REAL_ANALYZERS_V1_SAMPLE — номер пробы БЕЗ «LAB-» (голые цифры)
@@ -974,24 +977,139 @@ const originOf = (o) => (o && o.sync_origin != null ? String(o.sync_origin) : ''
  * строку завели и оплатили заранее — её orderAge-день сегодня) в день пациента не
  * входит: строки ДРУГИХ таких визитов не в наборе, а у строки такого визита набор — её
  * визит, как прежде. Тот же ключ у карточки (lab-tube.js patientDayKey, today).
+ * LAB_LATER_DRAW_V1 — lines: строки дня, уже прочитанные (patientDayLines; dayAnchor — без
+ * строк позднего забора); по умолчанию — читаются здесь.
  */
-function patientDayLabSides(db, line, ctx, day) {
-  const t = today(db);
-  const who = line.visit_id != null ? db.prepare(`SELECT patient_id, ${localDate('visit_date')} AS d FROM visits WHERE id = ?`).get(line.visit_id) : null;
-  if (!who || who.patient_id == null || (who.d && who.d > t)) return visitLabSides(db, line, ctx, { day, includeSelf: true });
-  const rows = db.prepare(`SELECT vs.*, s.is_lab, s.name AS service_name, s.specimen AS service_specimen FROM visit_services vs
-                             JOIN services s ON s.id = vs.service_id
-                            WHERE vs.visit_id IN (SELECT id FROM visits WHERE patient_id = ? AND COALESCE(${localDate('visit_date')}, '') <= ?)
-                              AND COALESCE(vs.sync_origin, '') = ? AND s.is_lab = 1
-                            ORDER BY vs.id DESC LIMIT ?`).all(who.patient_id, t, originOf(line), SIBLINGS_MAX);
-  rows.reverse();   // новейшие SIBLINGS_MAX, по возрастанию номера
+function patientDayLabSides(db, line, ctx, day, lines = null) {
   const out = [];
-  for (const o of rows) {
-    if (orderAge(db, o.id).day !== day) continue;
+  for (const o of lines || patientDayLines(db, line, day)) {
     const side = labSideOf(db, o, ctx);
     if (side) out.push(side);
   }
   return out;
+}
+
+/**
+ * LAB_LATER_DRAW_V1 — строки дня пациента БЕЗ проверок строки (вынесено из patientDayLabSides
+ * без изменений отбора): лабораторные строки всех визитов пациента строки line этого здания
+ * (визит не позже сегодня), orderAge-день — day, новейшие SIBLINGS_MAX, по возрастанию номера;
+ * у визита без пациента и у визита позже сегодня — строки его визита этого дня. Любой статус:
+ * что строка пишется — решает labSideOf, что она пробирка или забор — lab-tube.js.
+ */
+function patientDayLines(db, line, day) {
+  const t = today(db);
+  const who = line.visit_id != null ? db.prepare(`SELECT patient_id, ${localDate('visit_date')} AS d FROM visits WHERE id = ?`).get(line.visit_id) : null;
+  let rows;
+  if (!who || who.patient_id == null || (who.d && who.d > t)) {
+    if (line.visit_id == null) return [];
+    rows = db.prepare(`SELECT vs.*, s.is_lab, s.name AS service_name, s.specimen AS service_specimen FROM visit_services vs
+                         JOIN services s ON s.id = vs.service_id
+                        WHERE vs.visit_id = ? AND s.is_lab = 1
+                        ORDER BY vs.id DESC LIMIT ?`).all(line.visit_id, SIBLINGS_MAX);
+  } else {
+    rows = db.prepare(`SELECT vs.*, s.is_lab, s.name AS service_name, s.specimen AS service_specimen FROM visit_services vs
+                         JOIN services s ON s.id = vs.service_id
+                        WHERE vs.visit_id IN (SELECT id FROM visits WHERE patient_id = ? AND COALESCE(${localDate('visit_date')}, '') <= ?)
+                          AND COALESCE(vs.sync_origin, '') = ? AND s.is_lab = 1
+                        ORDER BY vs.id DESC LIMIT ?`).all(who.patient_id, t, originOf(line), SIBLINGS_MAX);
+  }
+  rows.reverse();   // новейшие SIBLINGS_MAX, по возрастанию номера
+  return rows.filter((o) => orderAge(db, o.id).day === day);
+}
+
+/**
+ * LAB_LATER_DRAW_V1 (решение владельца 2026-12-24, ревью R5) — день пациента глазами КАРТОЧКИ:
+ * строки patientDayLines в виде строк очереди, и тем же модулем, что карточка (lab-tube.js),
+ * — поздние заборы (dayDraws) и этикетки дня (dayLabels: номер дня, own — свои этикетки
+ * пробирок). Прибор строки — панель услуги (tubeDeviceMap: первая активная по номеру), без
+ * проверки «кормит ли прибор сообщения» — моментам забора нужен прибор панели. Момент
+ * забора — «Проба взята» или первый результат (MIN lab_results.created_at: время записи строки
+ * бланка; entered_at writeFills переписывает на каждом прогоне — момент «ехал» бы). Создана —
+ * полный момент created_at. Пропуск — строки «услуга возвращена» (refundedOpenLineIds — skipIds
+ * карточки, rpc refunded_lines). null — строк нет.
+ * @returns {{lines:object[], draws:Map<number,object>, days:object[]}|null}
+ */
+function patientDayDraws(db, line, day) {
+  const lines = patientDayLines(db, line, day);
+  if (!lines.length) return null;
+  const ids = lines.map((r) => r.id);
+  const holes = ids.map(() => '?').join(',');
+  const more = new Map(db.prepare(`SELECT vs.id, ${localDate('vs.created_at')} AS c, ${localDate('vs.scheduled_at')} AS s, ${localDate('v.visit_date')} AS v,
+                                          sv.tube_color AS tube_color,
+                                          (SELECT MIN(lr.created_at) FROM lab_results lr WHERE lr.visit_service_id = vs.id) AS first_result_at
+                                     FROM visit_services vs JOIN services sv ON sv.id = vs.service_id LEFT JOIN visits v ON v.id = vs.visit_id
+                                    WHERE vs.id IN (${holes})`).all(...ids).map((r) => [r.id, r]));
+  const services = [...new Set(lines.map((r) => r.service_id).filter((x) => x != null))];
+  const panels = services.length
+    ? db.prepare(`SELECT id, service_id, device_id, active FROM lab_panels WHERE active = 1 AND service_id IN (${services.map(() => '?').join(',')})`).all(...services)
+    : [];
+  // Строки очереди: день — местными датами (как orders-day.js), полный момент создания — отдельно.
+  const rows = lines.map((r) => {
+    const m = more.get(r.id) || {};
+    return { id: r.id, visit_id: r.visit_id, service_id: r.service_id, status: r.status, sync_origin: r.sync_origin,
+      created_at: m.c || null, scheduled_at: m.s || null, visit_day: m.v || null, created_ts: r.created_at,
+      sample_collected_at: r.sample_collected_at, first_result_at: m.first_result_at || null,
+      services: { name: r.service_name, specimen: r.service_specimen, is_lab: r.is_lab, tube_color: m.tube_color } };
+  });
+  const opts = {
+    deviceByService: tubeDeviceMap(panels), skipIds: new Set(refundedOpenLineIds(db, ids)),
+    visitDateOf: (r) => r.visit_day, today: today(db),
+    createdAtOf: (r) => r.created_ts, drawnAtOf: (r) => drawnAt(r, r.first_result_at),
+  };
+  return { lines, draws: dayDraws(rows, opts), days: dayLabels(rows, opts) };
+}
+
+/**
+ * LAB_LATER_DRAW_V1 (ревью R5, находки 1, 2, 5) — пробирка СВОЕЙ ЭТИКЕТКИ по номеру строки
+ * (голый номер, LAB-…). Строка order — в дне пациента, и у карточки она своя этикетка:
+ *   • поздний забор (dayDraws idx ≥ 1) — пробирка — строки дня пациента той же группы
+ *     (прибор + номер забора + моча/не моча), из всех его визитов, и выданные (D7 скажет);
+ *   • повторный забор (M-2) или моча + другой материал (M-3) у дня с номером — строки этой
+ *     пробирки (own.rowIds: ключ tubeGroups — день, стадия, прибор, материал; все визиты).
+ * Было: номер строки вёл siblingSides — визит строки и материал её услуги: соседи пробирки из
+ * другого визита или с пустым «Материалом» не заполнялись, и в лоток ничего не уходило.
+ * Прочие номера строк — прежним путём (siblingSides, tubeAnchor): старые этикетки 3.21 одного
+ * визита строки другого визита не берут. Только строка не старше 7 дней (orderAge), как у
+ * пробирки визита (ревью 3.17.1, M2). null — не своя этикетка.
+ * @returns {{sides:object[], why:string, day:string}|null}  sides — строки пробирки, которые
+ *          кормит прибор (labSideOf), по возрастанию номера; пусто — прибор не кормит ни одну
+ *          (вызывающий идёт прежним путём)
+ */
+function ownLabelTube(db, order, ctx) {
+  if (order.visit_id == null) return null;
+  const { day, recent } = orderAge(db, order.id);
+  if (!day || !recent) return null;
+  const card = patientDayDraws(db, order, day);
+  if (!card) return null;
+  const id = Number(order.id);
+  let ids = null;
+  let why = '';
+  const e = card.draws.get(id);
+  if (e && e.idx > 0) {
+    ids = new Set([...card.draws].filter(([, x]) => x.group === e.group).map(([k]) => k));
+    why = 'later';
+  } else {
+    for (const d of card.days) {
+      if (!d.code) continue;
+      const own = (d.own || []).find((o) => o.why !== 'later' && o.rowIds.includes(id));
+      if (own) { ids = new Set(own.rowIds); why = own.why; break; }
+    }
+  }
+  if (!ids) return null;
+  const sides = [];
+  for (const o of card.lines) {
+    if (!ids.has(Number(o.id))) continue;
+    const side = labSideOf(db, o, ctx);
+    if (side) sides.push(side);
+  }
+  return { sides, why, day };
+}
+
+/** LAB_LATER_DRAW_V1 — «неоднозначно» у своей этикетки пробирки (общий код двух открытых строк пробирки). */
+const OWN_OF = 'пробирки пациента';
+function ownAmbiguousText(label, why, advice = BIND_ADVICE) {
+  return 'неоднозначно: номер пробы «' + label + '» — своя этикетка пробирки пациента (отдельный забор), а ' + why
+    + ': чья это пробирка, не понять; ' + advice;
 }
 
 // ═══ LAB_TUBE_ANCHOR_V1 (решение владельца 2026-10-20) — ПРОБИРКА ВИЗИТА ═══════
@@ -1236,7 +1354,14 @@ function goneDayKey(db, lineId) {
 function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
   const { day } = orderAge(db, line.id);
   if (!day) return null;
-  let pool = patientDayLabSides(db, line, ctx, day);   // LAB_PATIENT_BARCODE_V1 — строки дня пациента (все его визиты, это здание)
+  // LAB_LATER_DRAW_V1 (решение владельца 2026-12-24, ревью R5, находка 1) — номер дня — только строки
+  // ПЕРВОГО забора (idx 0): анализ, назначенный после того, как пробирку его прибора уже взяли, —
+  // отдельная пробирка со своей этикеткой (карточка: lab-tube.js dayLabels own 'later'). Номер дня в
+  // неё не пишет и её значения не берёт: дневная пробирка с номером дня (Ретикулоциты) иначе писала
+  // в утренний ОАК, и наоборот — какую прогнали первой.
+  const card = patientDayDraws(db, line, day);
+  const first = card ? card.lines.filter((o) => !((card.draws.get(Number(o.id)) || {}).idx > 0)) : [];
+  let pool = patientDayLabSides(db, line, ctx, day, first);   // LAB_PATIENT_BARCODE_V1 — строки дня пациента (все его визиты, это здание)
   // Ревью S3, L-5 — проба мочи: есть строка мочи — только строки мочи (строка без
   // «Материала» — обычно биохимия, у которой его не заполнили: креатинин мочи лёг бы
   // в сывороточный бланк); строки мочи нет — и строки без материала, как прежде.
@@ -1267,6 +1392,18 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
     }
     return { ambiguous: dayAmbiguousText(label, day, materialsWhy(groups, DAY_OF) + ', и материал пробы прибор не назвал') };
   }
+  return tubeFill(pool, observations, (twins) => dayAmbiguousText(label, day, twinsWhy(twins, DAY_OF), TWINS_ADVICE));   // ревью P4, F6
+}
+
+/**
+ * LAB_LATER_DRAW_V1 — раскладка пробы по строкам одной пробирки (вынесено из dayAnchor без
+ * изменений — им пользуются и номер дня, и своя этикетка пробирки, ownLabelTube): общие коды
+ * (ревью S3, M-2 — строка прибора подходит к двум и больше открытым строкам: не пишется никуда;
+ * общие ВСЕ — «неоднозначно», twinsText), строка, которая идёт первой (открытая, к которой
+ * подходит сообщение; prefer — и она такая — она; иначе по рангу), остальные — rest.
+ * @returns {{order:object, side:object, closed:string, rest:object[], shared:object[]}|{ambiguous:string}}
+ */
+function tubeFill(pool, observations, twinsText, prefer = null) {
   const open = pool.filter((s) => s.closed === '');
   const lineHits = (obs, s) => planObservations([obs], s.analytes).taken.length > 0;
   // Ревью S3, M-2 — общие коды: строка прибора подходит к двум и больше открытым строкам дня.
@@ -1280,7 +1417,7 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
     if (shared.length) {
       if (shared.length === observations.length) {
         const twins = open.filter((s) => shared.some((a) => a.orders.includes(s.order.id)));
-        return { ambiguous: dayAmbiguousText(label, day, twinsWhy(twins, DAY_OF), TWINS_ADVICE) };   // ревью P4, F6
+        return { ambiguous: twinsText(twins) };
       }
       const gone = new Set(shared.map((a) => a.obs));
       rest = observations.filter((o) => !gone.has(o));
@@ -1288,7 +1425,8 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
   }
   const hitBy = (s) => !!rest && planObservations(rest, s.analytes).taken.length > 0;
   const rank = (s) => (s.closed === '' ? 0 : s.closed === 'unpaid' ? 1 : 2);
-  const pick = open.find(hitBy) || [...pool].sort((a, b) => rank(a) - rank(b))[0];
+  const mine = prefer != null ? open.find((s) => Number(s.order.id) === Number(prefer) && hitBy(s)) : null;
+  const pick = mine || open.find(hitBy) || [...pool].sort((a, b) => rank(a) - rank(b))[0];
   const { order, closed, ...side } = pick;
   return { order, side, closed, rest: pool.filter((s) => s !== pick), shared };
 }
@@ -1644,6 +1782,26 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
     x = a.side;
     dayRest = a.rest;
     dayShared = a.shared || [];
+  }
+  // LAB_LATER_DRAW_V1 (ревью R5, находки 1, 2, 5) — номер строки — СВОЯ ЭТИКЕТКА пробирки у карточки
+  // (поздний забор, повторный забор, моча + другой материал): проба идёт в строки этой пробирки дня
+  // пациента, из всех его визитов (ownLabelTube), и раскладывается, как по номеру дня (tubeFill: общие
+  // коды — «неоднозначно»). Строка номера идёт первой, если сообщение к ней подходит. Прибор не кормит
+  // ни одну строку пробирки (или неизвестен, не добавлен) — прежним путём (siblingSides, tubeAnchor).
+  if (dayLine == null && deviceId && !(device && Number(device.added) === 0) && order.is_lab) {
+    const own = ownLabelTube(db, order, ctx);
+    if (own && own.sides.length) {
+      const label = pick.value || String(vsId);
+      const a = tubeFill(own.sides, observations, (twins) => ownAmbiguousText(label, twinsWhy(twins, OWN_OF), TWINS_ADVICE), order.id);
+      if (a.ambiguous) {
+        record({ ...base, status: 'unmatched', detail: a.ambiguous });
+        return 'AA';
+      }
+      order = a.order;
+      x = a.side;
+      dayRest = a.rest;
+      dayShared = a.shared || [];
+    }
   }
   // LAB_TUBE_ANCHOR_V1 (решение владельца 2026-10-20) — заказ номера этот прибор
   // не кормит, а одна этикетка визита несёт номер ПЕРВОЙ услуги: проба идёт в
@@ -2021,8 +2179,18 @@ export function worklistLines(db, { deviceId, orderId, bare = false, shown = '' 
   const ctx = sender ? { deviceId, sender, profile: getProfile(sender.profile), messageModel: null } : null;
   if (dayLine != null) return dayWorklist(db, order, ctx, { bare, label: shown || dayLabelValue(dayLine) });
   let own = ctx ? orderSide(db, order, ctx) : null;
+  // LAB_LATER_DRAW_V1 — своя этикетка пробирки (поздний забор, M-2, M-3): тесты строк этой пробирки
+  // дня пациента (ownLabelTube, как у приёма); строка номера — первой, если открыта и прибор её кормит.
+  const tube = ctx && order.is_lab ? ownLabelTube(db, order, ctx) : null;
+  const mates = tube && tube.sides.length ? tube.sides : null;
+  if (mates) {
+    const first = mates.find((s) => Number(s.order.id) === Number(order.id) && s.closed === '') || mates.find((s) => s.closed === '') || mates[0];
+    const { order: o, closed, ...side } = first;
+    order = o;
+    own = side;
+  }
   // Ревью выпуска 3.17.1, M2 — только у заказа номера не старше 7 дней, как у приёма.
-  const anchor = own && !own.ok && order.is_lab && order.visit_id != null && orderAge(db, order.id).recent ? tubeAnchor(db, order, ctx) : null;
+  const anchor = !mates && own && !own.ok && order.is_lab && order.visit_id != null && orderAge(db, order.id).recent ? tubeAnchor(db, order, ctx) : null;
   const moved = anchor && anchor.order ? anchor : null;
   // LAB_TUBE_ANCHOR_V1 — правило голых цифр судит заказ, тесты которого уйдут:
   // при пробирке визита — найденный, иначе — заказ номера, как прежде.
@@ -2050,8 +2218,10 @@ export function worklistLines(db, { deviceId, orderId, bare = false, shown = '' 
   // Ревью P4b, P1e — значения у ВСЕХ тестов набора (строка номера и соседи) — все тесты всех
   // строк: повторный прогон по решению человека, как у номера дня (dayWorklist).
   const valued = analyteValued(db);
+  // LAB_LATER_DRAW_V1 — соседи своей этикетки — строки её пробирки (mates), а не визита.
+  const neighbours = mates ? mates.filter((s) => Number(s.order.id) !== Number(order.id)) : siblingSides(db, order, ctx);
   const lines = [{ s: own, lineId: order.id, specimen: order.service_specimen || '' },
-    ...siblingSides(db, order, ctx).filter((x) => !x.closed).map((s) => ({ s, lineId: s.order.id, specimen: s.order.service_specimen || '' }))]
+    ...neighbours.filter((x) => !x.closed).map((s) => ({ s, lineId: s.order.id, specimen: s.order.service_specimen || '' }))]
     .map((l) => ({ ...l, all: lineCodesOf(l.s), waiting: waitingCodesOf(l.s, l.lineId, valued) }));
   const rerun = !lines.some((l) => l.waiting.length);
   const lineCodes = [];

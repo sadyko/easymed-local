@@ -6,6 +6,9 @@ import { freshDb, bindPanel } from '../test-helpers/lisproxy-clinic.js';
 import { today, localDate } from '../services/domain/day.js';
 
 const NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')";
+// LAB_LATER_DRAW_V1 — местное «сегодня, sec секунд после полуночи» в UTC: время строк и значений закреплено
+// (всё — раньше «сейчас»); NOW там, где строку заводят ПОСЛЕ значений, меняло бы случай на смене секунды.
+const AT = (sec) => `strftime('%Y-%m-%dT%H:%M:%SZ', date('now', 'localtime'), '+${sec} seconds', 'utc')`;
 // LAB_PATIENT_BARCODE_V1 (ревью P4b, G4) — карточка в тесте получает дни строк и «сегодня» из
 // SQLite ('localtime' — пояс системы), как список дня (todayLabels): process.env.TZ на Windows
 // двигает часы Node, но не SQLite, и вечером по UTC дни расходились.
@@ -163,6 +166,11 @@ test('нет ждущих проб — reason empty', () => {
 // тест не уходил прибору никогда. Теперь список отдаёт номер, пока у него есть
 // строка этого прибора без значения, — с тестами только таких строк; NEW — ещё раз,
 // если среди них есть строка, которую прибору сегодня ещё не отдавали.
+// LAB_LATER_DRAW_V1 (решение владельца 2026-12-24) — «Электролиты» назначены ПОСЛЕ того, как
+// утреннюю пробирку BS-200 посчитали: это отдельный забор (поздний) — своя этикетка, номер её
+// строки (00000111), и в списке дня — своя запись; номер дня — только утренняя пробирка. Было:
+// «тот же номер, только новые тесты» — и утренняя сыворотка, прогнанная снова, писала бы в
+// дневной заказ. Время строк и значений закреплено (AT): утро — 1 и 2 с, днём — 3 с и позже.
 function afternoon() {
   const { db, device } = clinic();
   db.exec(`
@@ -170,50 +178,51 @@ function afternoon() {
       VALUES (2, 'BS-200', 'mindray-bs-200', 'mllp', '10.0.0.6', 2575, 1, 1, 1, 'BS-200', 1);
     INSERT INTO services (id, name, is_lab, specimen) VALUES (3, 'Биохимия', 1, 'Сыворотка'), (4, 'Электролиты', 1, 'Сыворотка'), (5, 'Мочевина', 1, 'Сыворотка');
     INSERT INTO visits (id, patient_id, visit_date, status) VALUES (18, 1, ${NOW}, 'scheduled');
-    INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (110, 10, 3, 'collected', ${NOW});`);
+    INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (110, 10, 3, 'collected', ${AT(1)});`);
   bindPanel(db, { id: 3, serviceId: 3, deviceId: 2, name: 'Биохимия', lines: [['GLU', 'Глюкоза', 'GLU'], ['CREA', 'Креатинин', 'CREA']] });
   bindPanel(db, { id: 4, serviceId: 4, deviceId: 2, name: 'Электролиты', lines: [['K', 'Калий', 'K'], ['NA', 'Натрий', 'NA']] });
   bindPanel(db, { id: 5, serviceId: 5, deviceId: 2, name: 'Мочевина', lines: [['UREA', 'Мочевина', 'UREA']] });
   const bs = db.prepare('SELECT * FROM lab_devices WHERE id = 2').get();
   // Ревью P4b, G3 — значение у каждого теста панели строки (как пишет writeFills).
-  const valued = (id) => db.prepare(`INSERT INTO lab_results (visit_service_id, parameter, value)
-    SELECT vs.id, a.name, '5.1' FROM visit_services vs JOIN lab_panels p ON p.service_id = vs.service_id
+  // LAB_LATER_DRAW_V1 — значения записаны в секунду sec (первый результат — момент забора строки).
+  const valued = (id, sec) => db.prepare(`INSERT INTO lab_results (visit_service_id, parameter, value, created_at)
+    SELECT vs.id, a.name, '5.1', ${AT(sec)} FROM visit_services vs JOIN lab_panels p ON p.service_id = vs.service_id
     JOIN lab_panel_analytes a ON a.panel_id = p.id WHERE vs.id = ?`).run(id);
-  const addLine = (id, serviceId) => db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (?, 18, ?, 'collected', ${NOW})`).run(id, serviceId);
+  const addLine = (id, serviceId, sec) => db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (?, 18, ?, 'collected', ${AT(sec)})`).run(id, serviceId);
   const ledger = () => db.prepare('SELECT barcode, line_ids FROM lab_device_orders_sent WHERE device_id = 2 ORDER BY id').all()
     .map((r) => [r.barcode, r.line_ids == null ? null : JSON.parse(r.line_ids)]);
   const list = (o) => dayList(db, bs, o).samples.map((s) => [s.number, s.codes, s.specimen]);
   return { db, device, bs, valued, addLine, ledger, list };
 }
 
-test('LAB_PATIENT_BARCODE_V1, DAY: утром «Биохимия» посчитана, днём во втором визите «Электролиты» — тот же номер, только новые тесты', () => {
+test('LAB_PATIENT_BARCODE_V1, DAY: утром «Биохимия» посчитана, днём во втором визите «Электролиты» — поздний забор: своя запись своим номером, только её тесты', () => {
   const { db, valued, addLine, ledger, list } = afternoon();
   assert.deepEqual(list(), [['90000100', ['GLU', 'CREA'], 'Сыворотка']], 'утро, значений нет — как прежде');
-  valued(110);
+  valued(110, 2);
   assert.deepEqual(list(), [], 'все строки номера этого прибора со значениями — номер не отдаётся');
-  addLine(111, 4);
-  assert.deepEqual(list(), [['90000100', ['K', 'NA'], 'Сыворотка']], 'днём — тот же номер, только тесты строки без значения');
-  assert.deepEqual(list(), [['90000100', ['K', 'NA'], 'Сыворотка']], 'DAY отдаёт ждущее каждый раз');
-  valued(111);
+  addLine(111, 4, 3);
+  assert.deepEqual(list(), [['00000111', ['K', 'NA'], 'Сыворотка']], 'днём — своя этикетка позднего забора (было: тот же номер дня)');
+  assert.deepEqual(list(), [['00000111', ['K', 'NA'], 'Сыворотка']], 'DAY отдаёт ждущее каждый раз');
+  valued(111, 4);
   assert.deepEqual(list(), []);
-  assert.deepEqual(ledger(), [['90000100', [110, 111]]], 'учёт — одна строка на номер за день, строки заказа дописаны');
+  assert.deepEqual(ledger(), [['90000100', [110]], ['00000111', [111]]], 'учёт — строка на номер за день (было: одна, [110, 111])');
   db.close();
 });
 
-test('LAB_PATIENT_BARCODE_V1, NEW: тест, добавленный днём, — номер ещё раз, один раз, только новые коды; учёт без повторов', () => {
+test('LAB_PATIENT_BARCODE_V1, NEW: тест, добавленный днём, — поздний забор своим номером, один раз; второй тест того же забора — тем же номером, только новые коды; учёт без повторов', () => {
   const { db, valued, addLine, ledger, list } = afternoon();
   const NEW = { onlyNew: true };
   assert.deepEqual(list(NEW), [['90000100', ['GLU', 'CREA'], 'Сыворотка']]);
   assert.deepEqual(list(NEW), [], 'отдан — второй раз нет, как прежде');
-  valued(110);
-  addLine(111, 4);
-  assert.deepEqual(list(NEW), [['90000100', ['K', 'NA'], 'Сыворотка']], 'новая строка того же номера — ещё раз, только её тесты');
+  valued(110, 2);
+  addLine(111, 4, 3);
+  assert.deepEqual(list(NEW), [['00000111', ['K', 'NA'], 'Сыворотка']], 'днём — своя этикетка позднего забора, только её тесты');
   assert.deepEqual(list(NEW), [], 'и больше не повторяется');
-  addLine(112, 5);
-  assert.deepEqual(list(NEW), [['90000100', ['UREA'], 'Сыворотка']], '«Электролиты» уже отданы (ещё без значений) — не повторяются, только «Мочевина»');
+  addLine(112, 5, 4);
+  assert.deepEqual(list(NEW), [['00000111', ['UREA'], 'Сыворотка']], 'та же дневная пробирка (тот же забор): «Электролиты» уже отданы — только «Мочевина»');
   assert.deepEqual(list(NEW), []);
-  assert.deepEqual(list(), [['90000100', ['K', 'NA', 'UREA'], 'Сыворотка']], 'DAY — все строки без значения');
-  assert.deepEqual(ledger(), [['90000100', [110, 111, 112]]], 'одна строка учёта на номер за день');
+  assert.deepEqual(list(), [['00000111', ['K', 'NA', 'UREA'], 'Сыворотка']], 'DAY — все строки без значения');
+  assert.deepEqual(ledger(), [['90000100', [110]], ['00000111', [111, 112]]], 'строка учёта на номер за день');
   db.close();
 });
 
@@ -227,7 +236,7 @@ test('LAB_PATIENT_BARCODE_V1, NEW: строка учёта до мигр. 306 (�
 
   const b = afternoon();
   b.db.prepare("INSERT INTO lab_device_orders_sent (device_id, barcode) VALUES (2, '90000100')").run();
-  b.valued(110);
+  b.valued(110, 2);
   assert.deepEqual(b.list({ onlyNew: true }), [], 'строк без значения нет — не повторяется');
   assert.deepEqual(b.ledger(), [['90000100', null]]);
   b.db.close();
@@ -235,16 +244,19 @@ test('LAB_PATIENT_BARCODE_V1, NEW: строка учёта до мигр. 306 (�
 
 // Ревью P4, F1 — прежде ONE отдавал все открытые тесты прибора, со значениями тоже: дневную
 // пробирку прибор прогонял и на GLU, и утренний черновик глюкозы переписывался.
-test('LAB_PATIENT_BARCODE_V1, ревью P4: вопрос об одной пробе (сканер) по номеру дня — тесты строк без значения; значения у всех — все (повторный прогон)', async () => {
+// LAB_LATER_DRAW_V1 — дневная строка назначена после утреннего результата: поздний забор. Номер дня — только
+// утренняя пробирка (посчитана — повторный прогон её тестов по решению человека); своя этикетка — дневная.
+test('LAB_PATIENT_BARCODE_V1, ревью P4: вопрос об одной пробе (сканер) по номеру дня — тесты строк без значения; значения у всех — все (повторный прогон); поздний забор — своим номером', async () => {
   const { answerOrderQuery } = await import('./orders.js');
   const { db, valued, addLine } = afternoon();
-  const one = () => answerOrderQuery(db, 'MSH|^~\\&|BS-200|LabPC|EasyMed||20261224101500||ZQO^Z01|Q9|P|2.3.1\rZQO|1|ONE|90000100\r', { peer: '10.0.0.6' })
+  const one = (n = '90000100') => answerOrderQuery(db, `MSH|^~\\&|BS-200|LabPC|EasyMed||20261224101500||ZQO^Z01|Q9|P|2.3.1\rZQO|1|ONE|${n}\r`, { peer: '10.0.0.6' })
     .reply.split('\r').filter((s) => s.startsWith('ZTS|')).map((s) => s.split('|')[3]);
   assert.deepEqual(one(), ['GLU', 'CREA'], 'значений нет — как прежде');
-  valued(110);
-  addLine(111, 4);
-  assert.deepEqual(one(), ['K', 'NA'], 'утро посчитано — только тесты дневной строки');
-  valued(111);
-  assert.deepEqual(one(), ['GLU', 'CREA', 'K', 'NA'], 'значения у всех — все: повторный прогон по решению человека');
+  valued(110, 2);
+  addLine(111, 4, 3);
+  assert.deepEqual([one(), one('00000111')], [['GLU', 'CREA'], ['K', 'NA']],
+    'утро посчитано — номер дня: его тесты (повторный прогон; было: тесты дневной строки); своя этикетка — тесты дневной');
+  valued(111, 4);
+  assert.deepEqual([one(), one('00000111')], [['GLU', 'CREA'], ['K', 'NA']], 'значения у всех — у каждой пробирки свои тесты (было: все четыре по номеру дня)');
   db.close();
 });
