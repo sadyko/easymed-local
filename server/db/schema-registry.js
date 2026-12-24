@@ -356,6 +356,7 @@ export const REGISTRY = {
   visit_services: {
     read:  { roles: ALL_STAFF, columns: ['id','visit_id','service_id','clinic_item_id','doctor_id','quantity','unit_price','total','status','invoice_item_id','created_by','created_at','consultation_type_id','scheduled_at','queue_key','queue_no','notes',
              'sample_collected_at','verified_by','verified_at','sync_origin',
+             'lab_drawn_at','lab_ready_at',   // LAB_LATER_DRAW_V1 (ревью R6, мигр. 308) — «Проба взята» и «отпущена в лабораторию» по часам СЕРВЕРА (ставят триггеры; в списках записи их нет — браузер их не пишет); карточка лаборатории читает их «*» очереди
              'price_tier','package_id',
              'referred_by_source_id','referral_note',   // REFERRAL_LINE_V1 · DOCTOR_REFERRAL_DESK_V1 (мигр. 270) — направивший строки (ставит сервер, stamps ниже) и рекомендация врача для регистратуры
              'package_full','package_price'] },   // SERVICES_PACKAGES_V1 (мигр. 244) — цена услуги без скидки и цена в пакете, записанные при записи (ставит routes/db.js)   // package_id: PACKAGES_V1 (mig 154) — the package the line came from; price_tier: VISIT_TIER_PRICING_V1 (mig 127) — primary/secondary/repeat, set by the screen from service_price_quote   // queue_* set ONLY by issue_queue_numbers; notes = WS consult document JSON (mig 039); sample/verify: LAB_HANDLING_V1 (mig 041); sync_origin: BRANCH_ORIGIN_V1 (mig 083)
