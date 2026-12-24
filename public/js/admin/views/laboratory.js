@@ -89,6 +89,7 @@ import { labFlagCell, labPosCell, fmtDMY, labSexRu, labRefText, matchResultsToAn
 import { analyteIndex, resolveAnalyte, resolveAnalyteWhy, nk } from './lab-analyte-index.js?v=labshared1';   // LAB_BLANK_DESIGNED_V1
 import { branchSyncButton } from './branch-sync-button.js';   // BRANCH_SYNC_HOURLY_V1
 import { externalLabTag } from '../external-lab.js';   // EXTERNAL_LAB_V1 — только подпись, поведение очереди то же
+import { tubeInfo } from '../tube-colors.js';   // TUBE_COLORS_V1 — цвет и имя пробирки строки, один перечень с окном услуги
 
 function currentUser() {
     try { return (window.easymed && window.easymed.state && window.easymed.state.user) || {}; }
@@ -128,23 +129,22 @@ const FILTERS = LAB_TABS;
 // и дальше. Строки в смете ('added') сюда не попадают ни одной вкладкой.
 export const LAB_OPEN_STATUSES = Object.freeze(['queued', 'collected', 'in_progress', 'resulted']);
 
-// Tube-colour pill (services.tube_color). Names follow common vacutainer caps.
-const TUBES = {
-    lavender: { hex: '#8b5cf6', label: 'ЭДТА' },
-    purple:   { hex: '#8b5cf6', label: 'ЭДТА' },
-    red:      { hex: '#dc2626', label: 'Сухая' },
-    blue:     { hex: '#3b82f6', label: 'Цитрат' },
-    green:    { hex: '#22c55e', label: 'Гепарин' },
-    gray:     { hex: '#6b7280', label: 'Фторид' },
-    grey:     { hex: '#6b7280', label: 'Фторид' },
-    yellow:   { hex: '#eab308', label: 'Гель' },
-};
-function tubePill(color) {
-    if (!color) return null;
-    const t = TUBES[String(color).toLowerCase()] || { hex: '#9ca3af', label: color };
-    return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12.5px', color: 'var(--ink-600)' } },
-        h('span', { style: { width: '9px', height: '9px', borderRadius: '999px', background: t.hex, border: '1px solid rgba(0,0,0,0.15)', flex: 'none' } }),
-        t.label);
+// TUBE_COLORS_V1 (решение владельца 2026-12-24) — пробирка строки (services.tube_color):
+// кружок цвета крышки и короткое имя из общего перечня (admin/tube-colors.js), тот же,
+// что в окне услуги. Прежде здесь был свой, старый набор ключей (purple, blue…): ключ
+// окна услуги «light_blue» рисовался серой точкой с самим словом. Старые ключи
+// читаются (shared/tube-color-key.js); «Без пробирки» и своё слово клиники (из
+// импорта) — пустой кружок пунктиром и имя / само слово.
+export function tubePill(color) {
+    const t = tubeInfo(color);
+    if (!t) return null;
+    const none = t.hex === 'none' || !t.hex;
+    return h('span', { class: 'lab-tube-pill', 'data-tube': t.key, title: t.use || null,
+        style: { display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12.5px', color: 'var(--ink-600)' } },
+        h('span', { 'aria-hidden': 'true', style: { width: '10px', height: '10px', borderRadius: '999px', flex: 'none', boxSizing: 'border-box',
+            background: none ? 'transparent' : t.hex,
+            border: none ? '1px dashed var(--ink-400, #9ca3af)' : '1px solid rgba(0,0,0,0.18)' } }),
+        t.name);
 }
 
 const FLAG_KIND = { normal: 'ok', low: 'info', high: 'warn', abnormal: 'purple', critical: 'crit' };

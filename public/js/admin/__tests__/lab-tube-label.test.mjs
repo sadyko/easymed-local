@@ -675,3 +675,18 @@ test('LAB_PATIENT_BARCODE_V1: скан номера дня находит кар
     assert.deepStrictEqual(await scan('90000047'), ['47'], 'вчерашний день — своя карточка');
   });
 });
+
+test('TUBE_COLORS_V1: пробирка строки очереди — цвет крышки и русское имя, а не серая точка и «light_blue»', async () => {
+    const { tubePill } = await import('../views/laboratory.js');
+    const txt = (n) => (n._t || (n.children || []).map(txt).join(''));
+    const dot = (pill) => pill.children.find((c) => c.style && c.style.borderRadius);
+    const lb = tubePill('light_blue');
+    assert.equal(txt(lb).trim(), 'Голубая');
+    assert.equal(dot(lb).style.background, '#5fb4e5');
+    assert.ok(!/light_blue/.test(txt(lb)), 'на экране снова ключ, а не имя');
+    assert.equal(txt(tubePill('purple')).trim(), 'Сиреневая (ЭДТА)', 'старый ключ потерял свой цвет');
+    const none = tubePill('none');
+    assert.equal(txt(none).trim(), 'Без пробирки');
+    assert.equal(dot(none).style.background, 'transparent');
+    assert.equal(tubePill(''), null);
+});

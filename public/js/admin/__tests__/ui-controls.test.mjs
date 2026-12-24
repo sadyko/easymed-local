@@ -47,7 +47,7 @@ class El {
     }
     removeChild(c) { const i = this.children.indexOf(c); if (i > -1) this.children.splice(i, 1); c.parentNode = null; return c; }
     remove() { if (this.parentNode) this.parentNode.removeChild(this); }
-    replaceChildren(...cs) { this.children.length = 0; for (const c of cs) if (c != null) this.appendChild(c); }
+    replaceChildren(...cs) { this._t = ''; this.children.length = 0; for (const c of cs) if (c != null) this.appendChild(c); }
     setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'type') this.type = String(v); }
     getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
     hasAttribute(k) { return k in this.attrs; }
@@ -658,4 +658,38 @@ test('правило даты рождения не вернётся в обще
         'дату снова сравнивают с сегодняшним днём внутри поля: ' + cmp.join(' | '));
     assert.ok(/withinRange\(/.test(src) && /limits\(\)/.test(src),
         'поле перестало спрашивать границы у самого себя');
+});
+
+test('TUBE_COLORS_V1: вариант с data-swatch рисует кружок цвета — в строке списка и в закрытом поле', () => {
+    const sel = mk('select');
+    for (const [value, label, sw] of [['', '—', ''], ['light_blue', 'Голубая · Коагулограмма', '#5fb4e5'], ['none', 'Без пробирки · Моча', 'none'], ['x', 'Без цвета', '']]) {
+        const o = mk('option');
+        o.setAttribute('value', value); o.value = value; o.textContent = label;
+        if (sw) o.setAttribute('data-swatch', sw);
+        sel.appendChild(o);
+    }
+    mk('div').appendChild(sel);
+    const wrap = enhanceSelect(sel);
+    wrap.querySelector('.uisel-field').click();
+    const rows = rowsOf(lastPop('uisel-pop'));
+    const dotOf = (row) => row.descendants().find((n) => n.classList && n.classList.contains('uisel-sw')) || null;
+    assert.equal(dotOf(rows[0]).style.background, '#5fb4e5', 'у голубой пробирки нет цветного кружка');
+    assert.equal(dotOf(rows[1]).style.background, 'transparent', '«Без пробирки» — пустой кружок, а не цвет');
+    assert.match(dotOf(rows[1]).style.border, /dashed/);
+    assert.equal(dotOf(rows[2]), null, 'вариант без data-swatch рисуется как раньше');
+    assert.equal(text(rows[0]).trim(), 'Голубая · Коагулограмма', 'кружок не должен менять подпись и поиск');
+
+    rows[0].dispatchEvent({ type: 'mousedown' });
+    assert.equal(sel.value, 'light_blue');
+    const val = wrap.querySelector('.uisel-val');
+    assert.equal(text(val).trim(), 'Голубая · Коагулограмма');
+    assert.equal(dotOf(val) && dotOf(val).style.background, '#5fb4e5', 'в закрытом поле нет цвета выбранной пробирки');
+
+    sel.value = 'x';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    assert.equal(dotOf(wrap.querySelector('.uisel-val')), null, 'кружок прежнего выбора остался у варианта без цвета');
+    sel.value = '';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    assert.equal(dotOf(wrap.querySelector('.uisel-val')), null);
+    document.body.replaceChildren();
 });

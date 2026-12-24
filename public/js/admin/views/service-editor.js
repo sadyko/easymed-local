@@ -25,24 +25,13 @@ import {
     TIER_STEP_COLUMNS, tierStepsProblem, tierStepRangeProblem, tierPctDropWarnings, storedTierProblem,
 } from '../service-editor-logic.js';
 
-// Тот же перечень пробирок, что вела старая generic-форма (sections.js,
-// CLSI order of draw). Значения — то, что хранит services.tube_color и читает
-// tubePill в laboratory.js; подписи — латиница медицинского обихода,
-// намеренно без перевода (как и было).
-const TUBE_OPTIONS = [
-    ['',           '—'],
-    ['light_blue', 'Light blue · Coagulation (PT/INR/PTT)'],
-    ['red',        'Red · Serum chemistry, drug levels'],
-    ['gold',       'Gold (SST) · Chemistry, serology, immuno'],
-    ['green',      'Green · Plasma chemistry, ammonia'],
-    ['lavender',   'Lavender · CBC, hematology, HbA1c'],
-    ['pink',       'Pink · Blood bank, crossmatch'],
-    ['grey',       'Grey · Glucose, lactate'],
-    ['royal_blue', 'Royal blue · Heavy metals, trace'],
-    ['yellow_acd', 'Yellow ACD · HLA, paternity, flow cyto'],
-    ['black',      'Black · ESR'],
-    ['none',       'No tube · Urine, stool, swab, saliva'],
-];
+// TUBE_COLORS_V1 (решение владельца 2026-12-24) — перечень пробирок один на всю
+// программу (admin/tube-colors.js, порядок забора CLSI): значения — то, что хранит
+// services.tube_color и читает очередь лаборатории; подписи — по-русски (uz/en —
+// на их языке), кружок цвета крышки — data-swatch (ui-select.js). Прежде подписи
+// были латиницей и без цвета.
+import { tubeOptions } from '../tube-colors.js';
+import { tubeColorKey, isKnownTube } from '../../shared/tube-color-key.js';
 
 // Комбобокс «выбери или впиши новую»: <input list=…> + <datalist>. Родной
 // контрол браузера даёт и выпадающий список, и свободный ввод — ровно то, что
@@ -177,8 +166,15 @@ export async function openServiceEditor({ row = null, readOnly = false, onSaved 
     // без панели ввод результата всё ещё падает на них (laboratory.js), поэтому
     // при сохранении отправляем то, что уже лежит в строке, — без изменений.
     const specimenInp = h('input', { type: 'text', value: (row && row.specimen) || '' });
+    // TUBE_COLORS_V1 — сохранённое значение читается через tubeColorKey: старый ключ
+    // (purple, blue, gray, yellow) выбирает свой цвет, а не пустую строку, которую
+    // сохранение записало бы поверх. Своё слово клиники (из импорта) — отдельным
+    // вариантом как есть: сохранение любого другого поля его не стирает.
+    const storedTube = row && row.tube_color != null ? String(row.tube_color).trim() : '';
+    const storedKey = tubeColorKey(storedTube);
     const tubeSel = h('select', null,
-        ...TUBE_OPTIONS.map(([v, l]) => h('option', { value: v, selected: !!(row && (row.tube_color || '') === v) }, l)));
+        ...tubeOptions().map(([v, l, sw]) => h('option', { value: v, 'data-swatch': sw || null, selected: storedKey === v }, l)),
+        storedTube && !isKnownTube(storedTube) ? h('option', { value: storedTube, selected: true }, storedTube) : null);
     // EXTERNAL_LAB_V1 — «Внешняя лаборатория» (владелец: «Just a tick, no lab
     // named»). Только подпись для персонала: анализ делает другая клиника,
     // результат вносят у нас. Ничего другого отметка не переключает.

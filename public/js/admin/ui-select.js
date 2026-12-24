@@ -90,12 +90,35 @@ function readOptions(sel) {
         // В списке он показывается отдельной строкой сброса, а не наравне
         // с настоящими значениями.
         blank: o.value === '',
+        // TUBE_COLORS_V1 — кружок цвета у варианта: <option data-swatch="#hex">.
+        swatch: (o.getAttribute && o.getAttribute('data-swatch')) || '',
     }));
+}
+
+/**
+ * TUBE_COLORS_V1 (2026-12-24) — кружок цвета перед подписью варианта: в строке
+ * списка и в закрытом поле. 'none' — пустой кружок пунктиром (без пробирки).
+ * Общая возможность списка: вариант без data-swatch рисуется как раньше.
+ */
+export function swatchDot(swatch) {
+    if (!swatch) return null;
+    const none = swatch === 'none';
+    return h('span', { class: 'uisel-sw', 'aria-hidden': 'true', 'data-swatch': swatch, style: {
+        display: 'inline-block', width: '10px', height: '10px', borderRadius: '999px', flex: 'none',
+        marginRight: '8px', verticalAlign: '-1px', boxSizing: 'border-box',
+        background: none ? 'transparent' : swatch,
+        border: none ? '1px dashed var(--ink-400, #9ca3af)' : '1px solid rgba(0,0,0,0.18)',
+    } });
 }
 
 function labelFor(sel, opts) {
     const cur = opts.find((o) => o.value === sel.value);
     return cur && !cur.blank ? cur.label : '';
+}
+
+function swatchFor(sel, opts) {
+    const cur = opts.find((o) => o.value === sel.value);
+    return cur && !cur.blank ? cur.swatch : '';
 }
 
 /**
@@ -138,7 +161,9 @@ export function enhanceSelect(sel) {
     function paintField() {
         const opts = readOptions(sel);
         const label = labelFor(sel, opts);
-        valueEl.textContent = label || placeholder();
+        const dot = label ? swatchDot(swatchFor(sel, opts)) : null;   // TUBE_COLORS_V1
+        if (dot) valueEl.replaceChildren(dot, document.createTextNode(label));
+        else valueEl.textContent = label || placeholder();
         valueEl.classList.toggle('is-empty', !label);
         field.disabled = !!sel.disabled;
         wrap.classList.toggle('is-disabled', !!sel.disabled);
@@ -210,7 +235,7 @@ export function enhanceSelect(sel) {
                 onmouseenter: () => { active = i; markActive(); },
                 // mousedown, а не click: поле теряет фокус раньше клика.
                 onmousedown: (e) => { e.preventDefault(); pick(o); },
-            }, h('span', { class: 'uisel-row-t' }, o.label),
+            }, h('span', { class: 'uisel-row-t' }, swatchDot(o.swatch), o.label),   // TUBE_COLORS_V1
                on ? h('span', { class: 'uisel-row-c' }, Icon('Check', { size: 13 })) : null));
         });
     }
