@@ -8,7 +8,7 @@
 // DAY пробирку ставят по нему. Каждая проба проверяется ТЕМ ЖЕ worklistLines,
 // что и вопрос об одной пробирке: что приём не примет, в список не идёт (в том
 // числе «неоднозначно» — пробирки повторного забора и мочи со своими этикетками).
-import { worklistLines } from './ingest.js';
+import { worklistLines, mergeLineCodes } from './ingest.js';   // mergeLineCodes: LAB_PATIENT_BARCODE_V1
 import { dayLabels, tubeDeviceMap, TUBE_STATUSES, patientDayKey } from '../../public/js/admin/views/lab-tube.js';   // patientDayKey: LAB_PATIENT_BARCODE_V1
 import { isLabService, deptKindMap, typeNameMap } from '../../public/js/admin/views/lab-service.js';
 import { refundedOpenLineIds } from '../services/domain/pay-releases.js';
@@ -99,23 +99,73 @@ function todayLabels(db, t) {
 export function dayList(db, device, { onlyNew = false, max = DAY_LIST_MAX } = {}) {
   const t = today(db);
   const keys = todayLabels(db, t);
-  // Отданные этому прибору сегодня: NEW их пропускает; учёт дописывает только новые (ревью: DAY множил строки).
-  const sentToday = new Set(db.prepare(`SELECT barcode FROM lab_device_orders_sent WHERE device_id = ? AND ${localDate('sent_at')} = ?`).all(device.id, t).map((r) => r.barcode));
+  // Отданные этому прибору сегодня (номер → строки заказа): учёт дописывает, а не множит (ревью: DAY множил строки).
+  const sentToday = sentTodayOf(db, device.id, t);
   const hasValue = db.prepare("SELECT 1 FROM lab_results WHERE visit_service_id = ? AND TRIM(COALESCE(value, '')) <> '' LIMIT 1");
   const samples = [];
+  const given = [];   // LAB_PATIENT_BARCODE_V1 — строки заказа каждой пробы списка (для учёта)
   let more = false;
   for (const { label } of keys) {
-    if (onlyNew && sentToday.has(label)) continue;
     const w = worklistLines(db, { deviceId: device.id, orderId: Number(label), bare: true, shown: label });
-    if (!w.ok || w.lineIds.some((lineId) => hasValue.get(lineId))) continue;
+    if (!w.ok) continue;
+    // LAB_PATIENT_BARCODE_V1 — номер на пациента в день: днём во втором визите добавляют
+    // анализ того же прибора под тем же номером. Отдаются строки прибора БЕЗ значения
+    // (тесты только их); все со значениями — номера в списке нет. Значений нет ни у
+    // одной — как прежде: все тесты номера.
+    const waiting = w.lineCodes.filter((l) => !hasValue.get(l.lineId));
+    // NEW: номер сегодня не отдавали — все ждущие строки; отдавали — только ждущие
+    // строки, которых в учёте ещё нет. Учёт до мигр. 306 строк не помнит (null): что
+    // ушло, неизвестно — номер ещё раз со всеми ждущими строками (один раз: учёт
+    // тут же запомнит строки).
+    const sent = sentToday.get(label);
+    const give = onlyNew && sent && sent.lines ? waiting.filter((l) => !sent.lines.has(l.lineId)) : waiting;
+    if (!give.length) continue;
     if (samples.length >= max) { more = true; break; }
-    samples.push({ number: label, patient: w.patient, specimen: w.specimen, codes: w.codes });
+    samples.push({ number: label, patient: w.patient, specimen: give[0].specimen, codes: mergeLineCodes(give) });
+    given.push(give.map((l) => l.lineId));
   }
   if (!samples.length) return { samples, more: false, reason: 'empty' };
-  const mark = db.prepare('INSERT INTO lab_device_orders_sent (device_id, barcode) VALUES (?, ?)');
+  const add = db.prepare('INSERT INTO lab_device_orders_sent (device_id, barcode, line_ids) VALUES (?, ?, ?)');
+  const set = db.prepare('UPDATE lab_device_orders_sent SET line_ids = ? WHERE id = ?');
+  const drop = db.prepare('DELETE FROM lab_device_orders_sent WHERE id = ?');
   db.transaction(() => {
-    for (const s of samples) if (!sentToday.has(s.number)) mark.run(device.id, s.number);
+    samples.forEach((s, i) => {
+      const sent = sentToday.get(s.number);
+      if (!sent) { add.run(device.id, s.number, JSON.stringify(given[i])); return; }
+      // LAB_PATIENT_BARCODE_V1 — одна строка учёта на прибор, номер и день: строки дописываются.
+      if (sent.lines && !sent.extra.length && given[i].every((id) => sent.lines.has(id))) return;
+      set.run(JSON.stringify([...new Set([...(sent.lines || []), ...given[i]])].sort((a, b) => a - b)), sent.id);
+      for (const id of sent.extra) drop.run(id);
+    });
     db.prepare("DELETE FROM lab_device_orders_sent WHERE device_id = ? AND sent_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)").run(device.id, '-' + KEEP_DAYS + ' days');
   })();
   return { samples, more };
+}
+
+/**
+ * LAB_PATIENT_BARCODE_V1 — учёт отданного этому прибору сегодня: номер →
+ * { id — строка учёта, extra — лишние строки того же номера за день (их уберёт
+ * запись), lines — Set строк заказа или null: строка учёта до мигр. 306, что ушло —
+ * неизвестно }.
+ */
+function sentTodayOf(db, deviceId, t) {
+  const out = new Map();
+  for (const r of db.prepare(`SELECT id, barcode, line_ids FROM lab_device_orders_sent WHERE device_id = ? AND ${localDate('sent_at')} = ? ORDER BY id`).all(deviceId, t)) {
+    const lines = lineIdsOf(r.line_ids);
+    const prev = out.get(r.barcode);
+    if (!prev) { out.set(r.barcode, { id: r.id, extra: [], lines }); continue; }
+    prev.extra.push(r.id);
+    if (prev.lines && lines) for (const id of lines) prev.lines.add(id);
+    else prev.lines = null;
+  }
+  return out;
+}
+
+/** line_ids учёта (JSON-список номеров строк) → Set; пусто или не разобрать — null (неизвестно). */
+function lineIdsOf(text) {
+  if (text == null || text === '') return null;
+  try {
+    const a = JSON.parse(text);
+    return Array.isArray(a) ? new Set(a.map(Number).filter(Number.isFinite)) : null;
+  } catch { return null; }
 }

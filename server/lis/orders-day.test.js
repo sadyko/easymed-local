@@ -137,3 +137,88 @@ test('нет ждущих проб — reason empty', () => {
   assert.deepEqual(dayList(db, device), { samples: [], more: false, reason: 'empty' });
   db.close();
 });
+
+// ═══ LAB_PATIENT_BARCODE_V1 — тест, добавленный позже, под тем же номером ═══════════
+// Номер — на пациента в день. Утром у Тестовой (визит 10) «Биохимия» на BS-200
+// посчитана; днём во втором визите (18) ей назначили «Электролиты» на тот же BS-200 —
+// номер прежний (90000100). Раньше список дня пропускал номер целиком, если у
+// ЛЮБОЙ его строки уже было значение, а NEW — номер, уже отданный сегодня: новый
+// тест не уходил прибору никогда. Теперь список отдаёт номер, пока у него есть
+// строка этого прибора без значения, — с тестами только таких строк; NEW — ещё раз,
+// если среди них есть строка, которую прибору сегодня ещё не отдавали.
+function afternoon() {
+  const { db, device } = clinic();
+  db.exec(`
+    INSERT INTO lab_devices (id, name, profile, transport, host, port, enabled, added, model_confirmed, sending_app, orders_out)
+      VALUES (2, 'BS-200', 'mindray-bs-200', 'mllp', '10.0.0.6', 2575, 1, 1, 1, 'BS-200', 1);
+    INSERT INTO services (id, name, is_lab, specimen) VALUES (3, 'Биохимия', 1, 'Сыворотка'), (4, 'Электролиты', 1, 'Сыворотка'), (5, 'Мочевина', 1, 'Сыворотка');
+    INSERT INTO visits (id, patient_id, visit_date, status) VALUES (18, 1, ${NOW}, 'scheduled');
+    INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (110, 10, 3, 'collected', ${NOW});`);
+  bindPanel(db, { id: 3, serviceId: 3, deviceId: 2, name: 'Биохимия', lines: [['GLU', 'Глюкоза', 'GLU'], ['CREA', 'Креатинин', 'CREA']] });
+  bindPanel(db, { id: 4, serviceId: 4, deviceId: 2, name: 'Электролиты', lines: [['K', 'Калий', 'K'], ['NA', 'Натрий', 'NA']] });
+  bindPanel(db, { id: 5, serviceId: 5, deviceId: 2, name: 'Мочевина', lines: [['UREA', 'Мочевина', 'UREA']] });
+  const bs = db.prepare('SELECT * FROM lab_devices WHERE id = 2').get();
+  const valued = (id) => db.prepare("INSERT INTO lab_results (visit_service_id, parameter, value) VALUES (?, 'проба', '5.1')").run(id);
+  const addLine = (id, serviceId) => db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (?, 18, ?, 'collected', ${NOW})`).run(id, serviceId);
+  const ledger = () => db.prepare('SELECT barcode, line_ids FROM lab_device_orders_sent WHERE device_id = 2 ORDER BY id').all()
+    .map((r) => [r.barcode, r.line_ids == null ? null : JSON.parse(r.line_ids)]);
+  const list = (o) => dayList(db, bs, o).samples.map((s) => [s.number, s.codes, s.specimen]);
+  return { db, device, bs, valued, addLine, ledger, list };
+}
+
+test('LAB_PATIENT_BARCODE_V1, DAY: утром «Биохимия» посчитана, днём во втором визите «Электролиты» — тот же номер, только новые тесты', () => {
+  const { db, valued, addLine, ledger, list } = afternoon();
+  assert.deepEqual(list(), [['90000100', ['GLU', 'CREA'], 'Сыворотка']], 'утро, значений нет — как прежде');
+  valued(110);
+  assert.deepEqual(list(), [], 'все строки номера этого прибора со значениями — номер не отдаётся');
+  addLine(111, 4);
+  assert.deepEqual(list(), [['90000100', ['K', 'NA'], 'Сыворотка']], 'днём — тот же номер, только тесты строки без значения');
+  assert.deepEqual(list(), [['90000100', ['K', 'NA'], 'Сыворотка']], 'DAY отдаёт ждущее каждый раз');
+  valued(111);
+  assert.deepEqual(list(), []);
+  assert.deepEqual(ledger(), [['90000100', [110, 111]]], 'учёт — одна строка на номер за день, строки заказа дописаны');
+  db.close();
+});
+
+test('LAB_PATIENT_BARCODE_V1, NEW: тест, добавленный днём, — номер ещё раз, один раз, только новые коды; учёт без повторов', () => {
+  const { db, valued, addLine, ledger, list } = afternoon();
+  const NEW = { onlyNew: true };
+  assert.deepEqual(list(NEW), [['90000100', ['GLU', 'CREA'], 'Сыворотка']]);
+  assert.deepEqual(list(NEW), [], 'отдан — второй раз нет, как прежде');
+  valued(110);
+  addLine(111, 4);
+  assert.deepEqual(list(NEW), [['90000100', ['K', 'NA'], 'Сыворотка']], 'новая строка того же номера — ещё раз, только её тесты');
+  assert.deepEqual(list(NEW), [], 'и больше не повторяется');
+  addLine(112, 5);
+  assert.deepEqual(list(NEW), [['90000100', ['UREA'], 'Сыворотка']], '«Электролиты» уже отданы (ещё без значений) — не повторяются, только «Мочевина»');
+  assert.deepEqual(list(NEW), []);
+  assert.deepEqual(list(), [['90000100', ['K', 'NA', 'UREA'], 'Сыворотка']], 'DAY — все строки без значения');
+  assert.deepEqual(ledger(), [['90000100', [110, 111, 112]]], 'одна строка учёта на номер за день');
+  db.close();
+});
+
+test('LAB_PATIENT_BARCODE_V1, NEW: строка учёта до мигр. 306 (строки неизвестны) — номер ещё раз, только если у него есть строка без значения', () => {
+  const { db, valued, ledger, list } = afternoon();
+  db.prepare("INSERT INTO lab_device_orders_sent (device_id, barcode) VALUES (2, '90000100'), (2, '90000100')").run();   // две — как до ревью «DAY множил строки»
+  assert.deepEqual(list({ onlyNew: true }), [['90000100', ['GLU', 'CREA'], 'Сыворотка']], 'что ушло — неизвестно: ждущие тесты — ещё раз');
+  assert.deepEqual(ledger(), [['90000100', [110]]], 'одна строка учёта — теперь со строками заказа, лишняя убрана');
+  assert.deepEqual(list({ onlyNew: true }), []);
+  db.close();
+
+  const b = afternoon();
+  b.db.prepare("INSERT INTO lab_device_orders_sent (device_id, barcode) VALUES (2, '90000100')").run();
+  b.valued(110);
+  assert.deepEqual(b.list({ onlyNew: true }), [], 'строк без значения нет — не повторяется');
+  assert.deepEqual(b.ledger(), [['90000100', null]]);
+  b.db.close();
+});
+
+test('LAB_PATIENT_BARCODE_V1: вопрос об одной пробе (сканер) — по-прежнему все открытые тесты прибора, со значениями тоже', async () => {
+  const { answerOrderQuery } = await import('./orders.js');
+  const { db, valued, addLine } = afternoon();
+  valued(110);
+  addLine(111, 4);
+  const r = answerOrderQuery(db, 'MSH|^~\\&|BS-200|LabPC|EasyMed||20261224101500||ZQO^Z01|Q9|P|2.3.1\rZQO|1|ONE|90000100\r', { peer: '10.0.0.6' });
+  assert.deepEqual(r.reply.split('\r').filter((s) => s.startsWith('ZTS|')).map((s) => s.split('|')[3]), ['GLU', 'CREA', 'K', 'NA']);
+  db.close();
+});
