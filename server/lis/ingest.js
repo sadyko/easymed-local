@@ -2018,7 +2018,38 @@ export function worklistLines(db, { deviceId, orderId, bare = false, shown = '' 
   const patient = db.prepare(PATIENT_OF_VISIT).get(order.visit_id) || { ...NO_PATIENT };
   // LIS_TWO_WAY_V1 — строки заказа, тесты которых ушли (список дня проверяет по ним сохранённые результаты).
   const lineIds = [order.id, ...sides.slice(1).map((s) => s.order.id)];
-  return { ok: true, codes, patient, specimen: order.service_specimen || '', lineIds };
+  const lineCodes = sides.map((s, i) => ({ lineId: lineIds[i], codes: lineCodesOf(s), specimen: (i === 0 ? order : s.order).service_specimen || '' }));   // LAB_PATIENT_BARCODE_V1
+  return { ok: true, codes, patient, specimen: order.service_specimen || '', lineIds, lineCodes };
+}
+
+/**
+ * LAB_PATIENT_BARCODE_V1 — подтверждённые коды прибора ОДНОЙ строки, без повторов
+ * (те же правила, что у codes рабочего списка: confirmedCode, codeKey, порядок
+ * бланка). lineCodes ответа — по строкам: список дня (orders-day.js) отдаёт прибору
+ * только тесты строк, у которых ещё нет значения.
+ */
+function lineCodesOf(s) {
+  return mergeLineCodes([{ codes: s.analytes.filter(confirmedCode).map((a) => String(a.device_code).trim()) }]);
+}
+
+/**
+ * LAB_PATIENT_BARCODE_V1 — коды нескольких строк (lineCodes) одним списком, как
+ * codes рабочего списка: по порядку строк и бланка, без повторов (codeKey).
+ * Список дня (orders-day.js) собирает так тесты строк без значения.
+ * @param {Array<{codes:string[]}>} lines
+ * @returns {string[]}
+ */
+export function mergeLineCodes(lines) {
+  const seen = new Set();
+  const out = [];
+  for (const l of lines || []) {
+    for (const code of l.codes || []) {
+      if (seen.has(codeKey(code))) continue;
+      seen.add(codeKey(code));
+      out.push(code);
+    }
+  }
+  return out;
 }
 
 /**
@@ -2051,5 +2082,6 @@ function dayWorklist(db, line, ctx, { bare, label }) {
   }
   if (!codes.length) return { ok: false, why: 'у панели нет подтверждённых кодов этого прибора', reason: 'no_codes' };
   const patient = db.prepare(PATIENT_OF_VISIT).get(a.order.visit_id) || { ...NO_PATIENT };
-  return { ok: true, codes, patient, specimen: open[0].order.service_specimen || '', lineIds: open.map((s) => s.order.id) };
+  const lineCodes = open.map((s) => ({ lineId: s.order.id, codes: lineCodesOf(s), specimen: s.order.service_specimen || '' }));   // LAB_PATIENT_BARCODE_V1
+  return { ok: true, codes, patient, specimen: open[0].order.service_specimen || '', lineIds: open.map((s) => s.order.id), lineCodes };
 }

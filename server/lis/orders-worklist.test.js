@@ -76,3 +76,23 @@ test('ok-ответ по-прежнему без reason; why у отказа —
   assert.equal(worklistLines(db, { deviceId: 1, orderId: 999999 }).why, 'заказ по номеру пробы не найден');
   db.close();
 });
+
+// LAB_PATIENT_BARCODE_V1 — коды по строкам заказа (lineCodes): список дня отдаёт
+// только тесты строк, у которых ещё нет значения (orders-day.js). Правила — те же,
+// что у codes: подтверждённые коды прибора, без повторов внутри строки; codes —
+// прежний ответ, по всем строкам.
+test('LAB_PATIENT_BARCODE_V1: lineCodes — коды и материал каждой строки, те же правила, что у codes; codes прежние', () => {
+  const db = clinic();
+  const line = worklistLines(db, { deviceId: 1, orderId: 100, bare: true, shown: '00000100' });
+  assert.deepEqual(line.lineCodes, [{ lineId: 100, codes: ['WBC', 'RBC'], specimen: 'Кровь' }]);
+  // Второй визит той же пациентки сегодня — ОАК под тем же номером дня.
+  db.exec(`INSERT INTO visits (id, patient_id, visit_date, status) VALUES (13, 1, ${NOW}, 'scheduled');
+           INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (106, 13, 1, 'collected', ${NOW})`);
+  const label = dayLabelValue(100);
+  const day = worklistLines(db, { deviceId: 1, orderId: Number(label), bare: true, shown: label });
+  assert.equal(day.ok, true, day.why);
+  assert.deepEqual(day.codes, ['WBC', 'RBC'], 'codes — один раз на все строки, как прежде');
+  assert.deepEqual(day.lineIds, [100, 106]);
+  assert.deepEqual(day.lineCodes, [{ lineId: 100, codes: ['WBC', 'RBC'], specimen: 'Кровь' }, { lineId: 106, codes: ['WBC', 'RBC'], specimen: 'Кровь' }]);
+  db.close();
+});
