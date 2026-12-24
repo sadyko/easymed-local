@@ -506,9 +506,9 @@ test('M1: разные услуги одной пробирки одним со�
     ingestMessage(cl, CL3(sample), '10.0.0.43', 1);
     assert.equal(lastRow(cl).status, 'applied', 'CL-900i ' + sample + ': ' + lastRow(cl).detail);
     assert.deepEqual([blank(cl, 60), blank(cl, 61), blank(cl, 62)], [{ 'ТТГ': '1.2' }, { 'Т4 св.': '15.1' }, { 'Т3 св.': '4.4' }], 'CL-900i ' + sample);
-    // LAB_PATIENT_BARCODE_V1 (ревью P4b, G2) — после записи соседи найденной строки (№ 62) — со
-    // значениями: повторный прогон — только её тесты (все три — до записи, в начале теста).
-    assert.deepEqual(worklistLines(cl, { deviceId: 1, orderId: 52 }).codes, ['FT3'], 'рабочий список после записи — тесты найденной строки');
+    // LAB_PATIENT_BARCODE_V1 (ревью P4b, P1e) — после записи значения у всех тестов набора:
+    // повторный прогон по решению человека — снова все три, как у номера дня.
+    assert.deepEqual([...worklistLines(cl, { deviceId: 1, orderId: 52 }).codes].sort(), ['FT3', 'FT4', 'TSH'], 'рабочий список после записи — все три (повторный прогон)');
     cl.close();
 
     const hem = oneTubeClinic('mindray-bc-5300', [['Общий анализ крови', 'WBC', 'Кровь'], ['Лейкоформула', 'NEU%', 'Кровь']]);

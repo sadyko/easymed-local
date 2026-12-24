@@ -586,6 +586,13 @@ test('ревью P4b, G2: этикетка повторного забора —
   assert.deepEqual([w2.codes, w2.lineIds], [['GLU', 'CREA'], [103]], 'утро посчитано — только тесты вечерней строки: её CHOL утренний не перепишет');
   assert.deepEqual(ask(db, 'bs', '00000103').samples.map((s) => s.codes), [['GLU', 'CREA']], 'вопрос прибора (ONE)');
   assert.deepEqual(listOf(db, 1), [['90000012', ['GLU', 'CREA']], ['00000103', ['GLU', 'CREA']]], 'список дня: номер дня (всё посчитано) — нет; вечерняя пробирка — её этикеткой');
+  // Ревью P4b, P1e — значения у всех тестов набора (вечер посчитан тоже): повторный прогон по
+  // решению человека — все тесты строки и соседей, как у номера дня; список дня такую пробирку не отдаёт.
+  db.exec(`INSERT INTO lab_results (visit_service_id, parameter, value) VALUES (103, 'Глюкоза', '5.3'), (103, 'Креатинин', '82')`);
+  const w3 = wl(db, '00000103');
+  assert.deepEqual([w3.codes, [...w3.lineIds].sort()], [['GLU', 'CREA', 'CHOL'], [101, 102, 103]], 'всё посчитано — все тесты набора');
+  assert.deepEqual(ask(db, 'bs', '00000103').samples.map((s) => s.codes), [['GLU', 'CREA', 'CHOL']]);
+  assert.deepEqual(listOf(db, 1), [['90000012', ['GLU', 'CREA']]], 'список дня: ждущего нет — пробирки нет');
   db.close();
 });
 

@@ -1991,7 +1991,8 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
 // LAB_PATIENT_BARCODE_V1: lineCodes — по строкам: {lineId, codes — что строка дала ответу,
 // waiting — её тесты без значения, specimen}. Ревью P4, F1 и P4b, G3 — у номера дня codes —
 // тесты БЕЗ значения (значения у всех — все: dayWorklist); P4b, G2 — у этикетки строки соседи
-// дают только тесты без значения. lineIds — строки, давшие хоть один тест.
+// дают только тесты без значения (P1e: значения у всех тестов набора — все). lineIds — строки,
+// давшие хоть один тест.
 // LAB_BARCODE_DIGITS_V1 (решение владельца 2026-10-20) — bare: номер пришёл
 // штрихкодом из одних цифр (не этикеткой LAB-) — тесты отдаются только по
 // правилу голых цифр приёма (bareIdRefusal: открытый заказ последних 7 дней):
@@ -2039,12 +2040,18 @@ export function worklistLines(db, { deviceId, orderId, bare = false, shown = '' 
   // (analyteValued, G3). Утренние «Биохимия» и «Липидограмма» посчитаны, вечерняя
   // «Биохимия» повторного забора — со своей этикеткой: по ней прибор получал и CHOL, и
   // вечерний холестерин переписывал утренний. Путь РЕЗУЛЬТАТОВ этикетки строки — прежний.
+  // Ревью P4b, P1e — значения у ВСЕХ тестов набора (строка номера и соседи) — все тесты всех
+  // строк: повторный прогон по решению человека, как у номера дня (dayWorklist).
   const valued = analyteValued(db);
-  const lineCodes = [{ lineId: order.id, codes: lineCodesOf(own), waiting: waitingCodesOf(own, order.id, valued), specimen: order.service_specimen || '' }];
-  for (const s of siblingSides(db, order, ctx).filter((x) => !x.closed)) {
-    const waiting = waitingCodesOf(s, s.order.id, valued);
-    if (waiting.length) lineCodes.push({ lineId: s.order.id, codes: waiting, waiting, specimen: s.order.service_specimen || '' });
-  }
+  const lines = [{ s: own, lineId: order.id, specimen: order.service_specimen || '' },
+    ...siblingSides(db, order, ctx).filter((x) => !x.closed).map((s) => ({ s, lineId: s.order.id, specimen: s.order.service_specimen || '' }))]
+    .map((l) => ({ ...l, all: lineCodesOf(l.s), waiting: waitingCodesOf(l.s, l.lineId, valued) }));
+  const rerun = !lines.some((l) => l.waiting.length);
+  const lineCodes = [];
+  lines.forEach((l, i) => {
+    const give = rerun || i === 0 ? l.all : l.waiting;
+    if (i === 0 || give.length) lineCodes.push({ lineId: l.lineId, codes: give, waiting: l.waiting, specimen: l.specimen });
+  });
   const codes = mergeLineCodes(lineCodes);   // по порядку строк и бланка, без повторов — как прежде
   if (!codes.length) return { ok: false, why: 'у панели нет подтверждённых кодов этого прибора', reason: 'no_codes' };
   const patient = db.prepare(PATIENT_OF_VISIT).get(order.visit_id) || { ...NO_PATIENT };
