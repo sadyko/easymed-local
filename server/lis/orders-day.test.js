@@ -10,7 +10,8 @@ function clinic() {
   db.exec(`
     INSERT INTO patients (id, full_name, last_name, first_name, middle_name, date_of_birth, gender) VALUES
       (1, 'Тестова Анна Сергеевна', 'Тестова', 'Анна', 'Сергеевна', '1990-01-15', 'female'),
-      (2, 'Пробный Борис', '', '', '', NULL, 'male');
+      (2, 'Пробный Борис', '', '', '', NULL, 'male'),
+      (3, 'Пробная Вера', '', '', '', NULL, 'female');   -- LAB_PATIENT_BARCODE_V1: третий пациент для «новой пробы» (визитов у него нет)
     INSERT INTO visits (id, patient_id, visit_date, status) VALUES
       (10, 1, ${NOW}, 'scheduled'), (11, 2, ${NOW}, 'scheduled'), (12, 1, '2026-01-05', 'arrived'), (13, 2, ${NOW}, 'scheduled');
     INSERT INTO services (id, name, is_lab, specimen) VALUES (1, 'ОАК', 1, 'Кровь'), (2, 'Глюкоза', 1, 'Сыворотка');
@@ -60,10 +61,13 @@ test('учёт отданных: DAY дважды и NEW после — по о�
   assert.equal(dayList(db, device).samples.length, 2);
   assert.deepEqual(marks(), [['90000100', 1], ['90000101', 1]]);
   assert.deepEqual(dayList(db, device, { onlyNew: true }).reason, 'empty');
-  db.exec(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (107, 13, 1, 'collected', ${NOW})`);
-  assert.deepEqual(dayList(db, device, { onlyNew: true }).samples.map((s) => s.number), ['90000103']);
+  // LAB_PATIENT_BARCODE_V1 — новая проба — у ДРУГОГО пациента (3): второй визит того же
+  // пациента номер дня не заводит (номер — на пациента в день).
+  db.exec(`INSERT INTO visits (id, patient_id, visit_date, status) VALUES (16, 3, ${NOW}, 'scheduled');
+           INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (107, 16, 1, 'collected', ${NOW})`);
+  assert.deepEqual(dayList(db, device, { onlyNew: true }).samples.map((s) => s.number), ['90000107']);
   dayList(db, device);
-  assert.deepEqual(marks(), [['90000100', 1], ['90000101', 1], ['90000103', 1]]);
+  assert.deepEqual(marks(), [['90000100', 1], ['90000101', 1], ['90000107', 1]]);
   db.close();
 });
 
@@ -81,7 +85,8 @@ test('предел: max проб и MORE', () => {
 test('DAY: строка «услуга возвращена» — не номер дня; номер как у карточки (lab-tube.js dayLabels)', async () => {
   const { dayLabels } = await import('../../public/js/admin/views/lab-tube.js');
   const { db, device } = clinic();
-  db.exec(`INSERT INTO visits (id, patient_id, visit_date, status) VALUES (14, 1, ${NOW}, 'scheduled');
+  // LAB_PATIENT_BARCODE_V1 — визит 14 — пациента 3 (у пациента 1 сегодня уже есть номер 90000100).
+  db.exec(`INSERT INTO visits (id, patient_id, visit_date, status) VALUES (14, 3, ${NOW}, 'scheduled');
            INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (104, 14, 2, 'queued', ${NOW}), (105, 14, 1, 'queued', ${NOW});
            INSERT INTO pay_refund_releases (kind, line_id, invoice_id) VALUES ('out', 104, 1);`);
   const rows = db.prepare(`SELECT vs.*, s.name, s.specimen, s.is_lab FROM visit_services vs JOIN services s ON s.id = vs.service_id WHERE vs.visit_id = 14 ORDER BY vs.id`).all()
@@ -92,10 +97,35 @@ test('DAY: строка «услуга возвращена» — не номе�
   db.close();
 });
 
+// LAB_PATIENT_BARCODE_V1 (решение владельца 2026-12-24) — номер на пациента в день:
+// у пациента 2 сегодня два визита (11 и 13); ОАК второго визита — под тем же номером,
+// что у карточки по всем строкам пациента; строка другого здания — свой номер.
+test('LAB_PATIENT_BARCODE_V1, DAY: два визита пациента — один номер, как у карточки; другое здание — свой номер', async () => {
+  const { dayLabels, patientDayKey } = await import('../../public/js/admin/views/lab-tube.js');
+  const { db, device } = clinic();
+  db.exec(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (108, 13, 1, 'collected', ${NOW});
+           INSERT INTO visits (id, patient_id, visit_date, status, sync_origin) VALUES (17, 2, ${NOW}, 'scheduled', 'B');
+           INSERT INTO visit_services (id, visit_id, service_id, status, created_at, sync_origin) VALUES (109, 17, 1, 'collected', ${NOW}, 'B');`);
+  const patientMap = Object.fromEntries(db.prepare('SELECT id, visit_date, patient_id FROM visits').all().map((v) => [v.id, { visit_date: v.visit_date, patient: { id: v.patient_id } }]));
+  const rows = db.prepare('SELECT vs.*, s.name, s.specimen, s.is_lab FROM visit_services vs JOIN services s ON s.id = vs.service_id').all()
+    .map((r) => ({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab } }));
+  const cardOf = (id) => {
+    const key = patientDayKey(rows.find((r) => r.id === id), patientMap);
+    return dayLabels(rows.filter((r) => patientDayKey(r, patientMap) === key), { deviceByService: { 1: 1 }, visitDateOf: (r) => patientMap[r.visit_id].visit_date })
+      .find((d) => d.rowIds.includes(id)).code;
+  };
+  assert.deepEqual([cardOf(101), cardOf(103), cardOf(108), cardOf(109)], ['90000101', '90000101', '90000101', '90000109']);
+  const r = dayList(db, device).samples;
+  assert.deepEqual(r.map((s) => s.number), ['90000100', '90000101', '90000109']);
+  assert.deepEqual(r[1].codes, ['WBC', 'RBC'], 'ОАК обоих визитов — коды один раз');
+  db.close();
+});
+
 test('DAY: строка создана вчера, записана на сегодня — в списке дня, как на карточке', () => {
   const { db, device } = clinic();
   const YESTERDAY = "strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day')";
-  db.exec(`INSERT INTO visits (id, patient_id, visit_date, status) VALUES (15, 2, ${YESTERDAY}, 'scheduled');
+  // LAB_PATIENT_BARCODE_V1 — визит 15 — пациента 3 (у пациента 2 сегодня уже есть номер 90000101).
+  db.exec(`INSERT INTO visits (id, patient_id, visit_date, status) VALUES (15, 3, ${YESTERDAY}, 'scheduled');
            INSERT INTO visit_services (id, visit_id, service_id, status, created_at, scheduled_at) VALUES (106, 15, 1, 'collected', ${YESTERDAY}, ${NOW});`);
   assert.deepEqual(dayList(db, device).samples.map((s) => s.number), ['90000100', '90000101', '90000106']);
   db.close();
