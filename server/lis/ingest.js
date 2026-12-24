@@ -1983,6 +1983,8 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
 // @returns {{ok:true, codes:string[], patient:{date_of_birth:string|null, gender:string|null, full_name:string, last_name:string, first_name:string, middle_name:string}, specimen:string, lineIds:number[]}
 //          | {ok:false, why:string, reason:string}}
 // LIS_TWO_WAY_V1: reason — код причины отказа, lineIds — строки заказа ответа, patient — и ФИО.
+// LAB_PATIENT_BARCODE_V1: lineCodes — коды по строкам. Ревью P4, F1 — у номера дня codes,
+// lineIds и lineCodes — строки дня БЕЗ значения (значения у всех — все: dayWorklist).
 // LAB_BARCODE_DIGITS_V1 (решение владельца 2026-10-20) — bare: номер пришёл
 // штрихкодом из одних цифр (не этикеткой LAB-) — тесты отдаются только по
 // правилу голых цифр приёма (bareIdRefusal: открытый заказ последних 7 дней):
@@ -2075,10 +2077,27 @@ export function mergeLineCodes(lines) {
 }
 
 /**
+ * LAB_PATIENT_BARCODE_V1 (ревью P4, F1) — у строки уже есть значение (хоть одно непустое
+ * в бланке). Одно правило для вопроса прибора по номеру дня (dayWorklist) и для списка
+ * дня (orders-day.js dayList).
+ * @returns {(lineId:number) => boolean}
+ */
+export function lineValued(db) {
+  const st = db.prepare("SELECT 1 FROM lab_results WHERE visit_service_id = ? AND TRIM(COALESCE(value, '')) <> '' LIMIT 1");
+  return (id) => !!st.get(id);
+}
+
+/**
  * LAB_ONE_BARCODE_V1 — рабочий список по номеру этикетки дня визита: тесты всех
  * открытых оплаченных невыданных строк этого дня, которые кормит прибор (dayAnchor
  * без сообщения: моча и другой материал на одном приборе — «неоднозначно»; одни и
  * те же тесты в двух строках — код один раз). Срок голого номера — у дня.
+ * LAB_PATIENT_BARCODE_V1 (ревью P4, F1) — номер один на пациента в день: утром
+ * «Биохимия» на BS-200 посчитана (значения в черновике), днём под тем же номером —
+ * «Липидограмма» того же прибора. Ответ прибору был «GLU, CREA, CHOL»: прибор гнал
+ * глюкозу на дневной пробирке, и она переписывала утреннюю. Теперь — тесты только
+ * строк БЕЗ значения (lineValued); значения у всех — все (повторный прогон — решение
+ * человека, как прежде). codes, lineIds и lineCodes — ровно этих строк.
  */
 function dayWorklist(db, line, ctx, { bare, label }) {
   if (!ctx) return { ok: false, why: 'прибор не найден', reason: 'device_unknown' };
@@ -2092,18 +2111,13 @@ function dayWorklist(db, line, ctx, { bare, label }) {
     const gate = gateRefusal(db, a.order);
     return { ok: false, why: gate || 'результат заказа уже выдан', reason: gate ? gateReason(gate) : 'released' };
   }
-  const seen = new Set();
-  const codes = [];
-  for (const s of open) {
-    for (const an of s.analytes.filter(confirmedCode)) {
-      const code = String(an.device_code).trim();
-      if (seen.has(codeKey(code))) continue;
-      seen.add(codeKey(code));
-      codes.push(code);
-    }
-  }
+  // Ревью P4, F1 — строки без значения; значения у всех — все.
+  const valued = lineValued(db);
+  const waiting = open.filter((s) => !valued(s.order.id));
+  const give = waiting.length ? waiting : open;
+  const lineCodes = give.map((s) => ({ lineId: s.order.id, codes: lineCodesOf(s), specimen: s.order.service_specimen || '' }));   // LAB_PATIENT_BARCODE_V1
+  const codes = mergeLineCodes(lineCodes);   // по порядку строк и бланка, без повторов — как прежде
   if (!codes.length) return { ok: false, why: 'у панели нет подтверждённых кодов этого прибора', reason: 'no_codes' };
   const patient = db.prepare(PATIENT_OF_VISIT).get(a.order.visit_id) || { ...NO_PATIENT };
-  const lineCodes = open.map((s) => ({ lineId: s.order.id, codes: lineCodesOf(s), specimen: s.order.service_specimen || '' }));   // LAB_PATIENT_BARCODE_V1
-  return { ok: true, codes, patient, specimen: open[0].order.service_specimen || '', lineIds: open.map((s) => s.order.id), lineCodes };
+  return { ok: true, codes, patient, specimen: give[0].order.service_specimen || '', lineIds: give.map((s) => s.order.id), lineCodes };
 }

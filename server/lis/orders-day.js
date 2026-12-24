@@ -8,7 +8,7 @@
 // DAY пробирку ставят по нему. Каждая проба проверяется ТЕМ ЖЕ worklistLines,
 // что и вопрос об одной пробирке: что приём не примет, в список не идёт (в том
 // числе «неоднозначно» — пробирки повторного забора и мочи со своими этикетками).
-import { worklistLines, mergeLineCodes } from './ingest.js';   // mergeLineCodes: LAB_PATIENT_BARCODE_V1
+import { worklistLines, mergeLineCodes, lineValued } from './ingest.js';   // mergeLineCodes, lineValued: LAB_PATIENT_BARCODE_V1
 import { dayLabels, tubeDeviceMap, TUBE_STATUSES, patientDayKey } from '../../public/js/admin/views/lab-tube.js';   // patientDayKey: LAB_PATIENT_BARCODE_V1
 import { isLabService, deptKindMap, typeNameMap } from '../../public/js/admin/views/lab-service.js';
 import { refundedOpenLineIds } from '../services/domain/pay-releases.js';
@@ -101,7 +101,7 @@ export function dayList(db, device, { onlyNew = false, max = DAY_LIST_MAX } = {}
   const keys = todayLabels(db, t);
   // Отданные этому прибору сегодня (номер → строки заказа): учёт дописывает, а не множит (ревью: DAY множил строки).
   const sentToday = sentTodayOf(db, device.id, t);
-  const hasValue = db.prepare("SELECT 1 FROM lab_results WHERE visit_service_id = ? AND TRIM(COALESCE(value, '')) <> '' LIMIT 1");
+  const valued = lineValued(db);   // ревью P4, F1 — то же правило, что у вопроса об одной пробе (dayWorklist)
   const samples = [];
   const given = [];   // LAB_PATIENT_BARCODE_V1 — строки заказа каждой пробы списка (для учёта)
   let more = false;
@@ -112,7 +112,9 @@ export function dayList(db, device, { onlyNew = false, max = DAY_LIST_MAX } = {}
     // анализ того же прибора под тем же номером. Отдаются строки прибора БЕЗ значения
     // (тесты только их); все со значениями — номера в списке нет. Значений нет ни у
     // одной — как прежде: все тесты номера.
-    const waiting = w.lineCodes.filter((l) => !hasValue.get(l.lineId));
+    // Ревью P4, F1 — у номера дня w.lineCodes уже только строки без значения; значения у
+    // всех — все (повторный прогон по скану): списку дня такой номер не нужен.
+    const waiting = w.lineCodes.filter((l) => !valued(l.lineId));
     // NEW: номер сегодня не отдавали — все ждущие строки; отдавали — только ждущие
     // строки, которых в учёте ещё нет. Учёт до мигр. 306 строк не помнит (null): что
     // ушло, неизвестно — номер ещё раз со всеми ждущими строками (один раз: учёт

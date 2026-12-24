@@ -213,12 +213,18 @@ test('LAB_PATIENT_BARCODE_V1, NEW: строка учёта до мигр. 306 (�
   b.db.close();
 });
 
-test('LAB_PATIENT_BARCODE_V1: вопрос об одной пробе (сканер) — по-прежнему все открытые тесты прибора, со значениями тоже', async () => {
+// Ревью P4, F1 — прежде ONE отдавал все открытые тесты прибора, со значениями тоже: дневную
+// пробирку прибор прогонял и на GLU, и утренний черновик глюкозы переписывался.
+test('LAB_PATIENT_BARCODE_V1, ревью P4: вопрос об одной пробе (сканер) по номеру дня — тесты строк без значения; значения у всех — все (повторный прогон)', async () => {
   const { answerOrderQuery } = await import('./orders.js');
   const { db, valued, addLine } = afternoon();
+  const one = () => answerOrderQuery(db, 'MSH|^~\\&|BS-200|LabPC|EasyMed||20261224101500||ZQO^Z01|Q9|P|2.3.1\rZQO|1|ONE|90000100\r', { peer: '10.0.0.6' })
+    .reply.split('\r').filter((s) => s.startsWith('ZTS|')).map((s) => s.split('|')[3]);
+  assert.deepEqual(one(), ['GLU', 'CREA'], 'значений нет — как прежде');
   valued(110);
   addLine(111, 4);
-  const r = answerOrderQuery(db, 'MSH|^~\\&|BS-200|LabPC|EasyMed||20261224101500||ZQO^Z01|Q9|P|2.3.1\rZQO|1|ONE|90000100\r', { peer: '10.0.0.6' });
-  assert.deepEqual(r.reply.split('\r').filter((s) => s.startsWith('ZTS|')).map((s) => s.split('|')[3]), ['GLU', 'CREA', 'K', 'NA']);
+  assert.deepEqual(one(), ['K', 'NA'], 'утро посчитано — только тесты дневной строки');
+  valued(111);
+  assert.deepEqual(one(), ['GLU', 'CREA', 'K', 'NA'], 'значения у всех — все: повторный прогон по решению человека');
   db.close();
 });

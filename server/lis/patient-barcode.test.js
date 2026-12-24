@@ -384,6 +384,28 @@ const LIPIDS = 45;
 const wl = (db, number, deviceId = 1) => worklistLines(db, { deviceId, orderId: Number(number), bare: true, shown: number });
 const listOf = (db, deviceId, o) => dayList(db, device(db, deviceId), o).samples.map((s) => [s.number, s.codes]);
 
+test('ревью P4, F1: утром «Биохимия» (визит 20) посчитана, днём «Липидограмма» (визит 21) на том же BS-200 — вопрос по номеру дня отдаёт только CHOL; утренний черновик цел', () => {
+  const db = clinicCopy();
+  db.exec(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (101, 20, 42, 'collected', ${NOW})`);
+  bs(db, '90000101', 'GLU', '5.1');
+  bs(db, '90000101', 'CREA', '80');
+  const morning = { 'Глюкоза': '5.1', 'Креатинин': '80' };
+  assert.deepEqual(blank(db, 101), morning, 'утро: значения записаны');
+  db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (102, 21, ?, 'queued', ${NOW})`).run(LIPIDS);
+  const { days, day } = card(db, 102);
+  assert.deepEqual([day.code, day.copies, day.own, lineLabelCode(102, days)], ['90000101', 2, [], '90000101'], 'днём — тот же номер пациента, вторая пробирка');
+  const w = wl(db, day.code);
+  assert.deepEqual([w.codes, w.lineIds, w.lineCodes.map((l) => l.lineId), w.specimen], [['CHOL'], [102], [102], 'Сыворотка'],
+    'рабочий список номера дня — только строки без значения');
+  assert.deepEqual(ask(db, 'bs', day.code).samples.map((s) => s.codes), [['CHOL']], 'вопрос прибора (ONE) — только CHOL: GLU дневной пробирки утренний не перепишет');
+  bs(db, day.code, 'CHOL', '4.2');
+  assert.equal(lastRow(db).status, 'applied', lastRow(db).detail);
+  assert.deepEqual([blank(db, 101), blank(db, 102)], [morning, { 'Холестерин': '4.2' }]);
+  const again = wl(db, day.code);
+  assert.deepEqual([again.codes, again.lineIds], [['GLU', 'CREA', 'CHOL'], [101, 102]], 'значения у всех строк — все тесты: повторный прогон по решению человека');
+  db.close();
+});
+
 test('ревью P4, F2: строка, заведённая сегодня на визит следующей недели (счёт плательщику — сразу в очередь), — не в сегодняшнем номере пациента; у неё свой номер по визиту', () => {
   const db = clinicCopy();
   db.exec(`INSERT INTO visits (id, patient_id, visit_date, status) VALUES (23, 7, ${NEXT_WEEK}, 'scheduled')`);
