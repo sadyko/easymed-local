@@ -36,8 +36,11 @@ test('289: таблица версий документа — колонки, в
     db.prepare("INSERT INTO visits (id, patient_id, doctor_id, visit_date, status) VALUES (1, 3, 7, '2026-11-01T04:00:00.000Z', 'arrived')").run();
     db.prepare("INSERT INTO visit_services (id, visit_id, doctor_id, status, notes) VALUES (5, 1, 7, 'completed', ?), (6, 1, 7, 'added', NULL)").run(DOC);
     db.prepare("INSERT INTO visit_documents (visit_service_id, visit_id, patient_id, doc_type, title, body, created_by) VALUES (5, 1, 3, 'protocol', 'Протокол', '{}', 7)").run();
+    // Колонки строки визита ДО миграции: следующие миграции добавляют свои пустые колонки (308 — lab_drawn_at,
+    // lab_ready_at), и «SELECT *» после migrate() их тоже вернул бы — это не «строки изменились».
+    const vsCols = db.prepare('PRAGMA table_info(visit_services)').all().map((c) => '"' + c.name + '"').join(', ');
     const snap = () => ({
-      vs: db.prepare('SELECT * FROM visit_services ORDER BY id').all(),
+      vs: db.prepare(`SELECT ${vsCols} FROM visit_services ORDER BY id`).all(),
       docs: db.prepare('SELECT * FROM visit_documents ORDER BY id').all(),
       journal: db.prepare('SELECT COUNT(*) n FROM sync_journal').get().n,
     });

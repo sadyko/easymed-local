@@ -31,7 +31,10 @@ test('288: индекс «врач строки + время строки» — 
     db.prepare("INSERT INTO patients (id, full_name) VALUES (3, 'Пациент')").run();
     db.prepare("INSERT INTO visits (id, patient_id, doctor_id, visit_date, status) VALUES (1, 3, 7, '2030-01-07T04:00:00.000Z', 'scheduled')").run();
     db.prepare("INSERT INTO visit_services (visit_id, doctor_id, status, scheduled_at) VALUES (1, 7, 'added', '2030-01-07T10:00:00.000Z'), (1, NULL, 'added', NULL)").run();
-    const rows = () => db.prepare('SELECT * FROM visit_services ORDER BY id').all();
+    // Колонки строки визита ДО миграции: следующие миграции добавляют свои пустые колонки (308 — lab_drawn_at,
+    // lab_ready_at), и «SELECT *» после migrate() их тоже вернул бы — это не «строки изменились».
+    const cols = db.prepare('PRAGMA table_info(visit_services)').all().map((c) => '"' + c.name + '"').join(', ');
+    const rows = () => db.prepare(`SELECT ${cols} FROM visit_services ORDER BY id`).all();
     const journal = () => db.prepare('SELECT COUNT(*) n FROM sync_journal').get().n;
     const before = rows();
     const jBefore = journal();
