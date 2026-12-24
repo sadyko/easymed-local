@@ -417,6 +417,53 @@ test('ревью P4, F2: строку номера удалили — ключ �
   db.close();
 });
 
+test('ревью P4, F5: «Белок мочи» другого визита выдан или по нему возврат — номер дня ведёт сыворотку: рабочий список GLU, CREA, результат без материала записан', () => {
+  for (const closed of ['completed', 'refunded']) {
+    const db = clinicCopy();
+    db.exec(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES
+               (101, 20, 44, '${closed === 'completed' ? 'completed' : 'queued'}', ${NOW}), (102, 21, 42, 'queued', ${NOW})`);
+    if (closed === 'refunded') db.exec(`INSERT INTO pay_refund_releases (kind, line_id, invoice_id) VALUES ('out', 101, 1)`);
+    else assert.deepEqual([card(db, 102).day.code, card(db, 102).day.own], ['90000102', []], 'карточка: номер дня, исключения нет');
+    const w = wl(db, '90000102');
+    assert.deepEqual([w.ok, w.codes, w.lineIds], [true, ['GLU', 'CREA'], [102]], closed + ': ' + w.why);
+    bs(db, '90000102', 'GLU', '5.1', '');
+    bs(db, '90000102', 'CREA', '80', '');
+    assert.equal(lastRow(db).status, 'applied', closed + ': ' + lastRow(db).detail);
+    assert.deepEqual([blank(db, 101), blank(db, 102)], [{}, { 'Глюкоза': '5.1', 'Креатинин': '80' }], closed);
+    db.close();
+  }
+});
+
+test('ревью P4, F5: проба мочи (прибор назвал материал) при выданной моче другого визита — к выданной строке (подтверждает человек), не в бланк строки без материала', () => {
+  const db = clinicCopy();
+  db.exec(`INSERT INTO services (id, name, is_lab, specimen) VALUES (46, 'Креатинин', 1, NULL), (47, 'Креатинин мочи', 1, 'Моча')`);
+  bindPanel(db, { id: 46, serviceId: 46, deviceId: 1, name: 'Креатинин', lines: [['CREA', 'Креатинин', 'CREA']] });
+  bindPanel(db, { id: 47, serviceId: 47, deviceId: 1, name: 'Креатинин мочи', lines: [['CREA', 'Креатинин мочи', 'CREA']] });
+  db.exec(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (101, 20, 47, 'completed', ${NOW}), (102, 21, 46, 'queued', ${NOW})`);
+  bs(db, '90000102', 'CREA', '9.1', 'urine');
+  assert.notEqual(lastRow(db).status, 'applied', lastRow(db).detail);
+  assert.deepEqual([blank(db, 101), blank(db, 102)], [{}, {}], 'креатинин мочи — не в бланк строки без материала (ревью S3, L-5)');
+  bs(db, '90000102', 'CREA', '80', '');
+  assert.deepEqual(blank(db, 102), { 'Креатинин': '80' }, 'проба без материала — в строку в работе: выданная моча «неоднозначно» больше не делает');
+  db.close();
+});
+
+test('ревью P4, F5: «Белок мочи» другого визита ещё не оплачен — по-прежнему «неоднозначно» (стаканчик мочи бывает на приборе до оплаты); совет — «Привязать», не «Печать этикетки»', () => {
+  const db = clinicCopy();
+  db.exec(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (101, 20, 44, 'added', ${NOW}), (102, 21, 42, 'queued', ${NOW})`);
+  const w = wl(db, '90000102');
+  assert.deepEqual([w.ok, w.reason], [false, 'ambiguous'], w.why);
+  bs(db, '90000102', 'GLU', '5.1', '');
+  const m = lastRow(db);
+  assert.equal(m.status, 'unmatched');
+  assert.match(m.detail, /^неоднозначно: номер пробы «90000102» — этикетка дня пациента/);
+  assert.match(m.detail, /моча: «Белок мочи» \(№ 101\); сыворотка: «Биохимия» \(№ 102\)/);
+  assert.match(m.detail, /кнопкой «Привязать»/);
+  assert.doesNotMatch(m.detail, /Печать этикетки/);
+  assert.deepEqual(blank(db, 102), {});
+  db.close();
+});
+
 test('ревью P4, F6: «неоднозначно» по одинаковым анализам советует снять лишний заказ или «Привязать», а не «Печать этикетки» (значок строки печатает номер дня)', () => {
   const db = clinicCopy();
   addLines(db, [['cbc', 20], ['cbc', 21]]);   // ОАК выставлен в обоих визитах, оба ждут забора — одна пробирка

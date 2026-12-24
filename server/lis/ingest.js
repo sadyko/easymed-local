@@ -1233,12 +1233,22 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
   // Ревью S3, L-5 — проба мочи: есть строка мочи — только строки мочи (строка без
   // «Материала» — обычно биохимия, у которой его не заполнили: креатинин мочи лёг бы
   // в сывороточный бланк); строки мочи нет — и строки без материала, как прежде.
+  // Ревью P4, F5 — проба мочи: выданная или возвращённая строка мочи здесь В СЧЁТ — повторный
+  // прогон выданной мочи идёт к ней (D7: «требует подтверждения человеком»), а не в бланк
+  // строки без материала (L-5 выше).
   if (hint === 'urine') pool = pool.some(urineSide) ? pool.filter(urineSide) : pool.filter((s) => !otherMaterialSide(s));
   else if (hint === 'other') pool = pool.filter((s) => !urineSide(s));
   if (!pool.length) return null;
-  if (pool.some(urineSide) && pool.some(otherMaterialSide)) {
+  // Ревью P4, F5 — «моча и другой материал» решают только строки в работе: открытые
+  // оплаченные и НЕ оплаченные (стаканчик мочи бывает на приборе до оплаты — как прежде
+  // внутри визита). Выданная и возвращённая строка пробирки не ждёт: «Белок мочи»,
+  // выданный утром в другом визите, делал номер дня сыворотки «неоднозначным», и
+  // результат без материала (LIS Proxy) уходил в лоток, хотя карточка (только открытые
+  // оплаченные пробирки) печатала номер дня без исключения.
+  const split = pool.filter((s) => s.closed === '' || s.closed === 'unpaid');
+  if (split.some(urineSide) && split.some(otherMaterialSide)) {
     const groups = new Map();
-    for (const s of pool) {
+    for (const s of split) {
       const k = specimenKey(s.order.service_specimen);
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(s);
