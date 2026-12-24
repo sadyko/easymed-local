@@ -439,6 +439,32 @@ test('ревью P4, F2: строку номера удалили — ключ �
   db.close();
 });
 
+test('ревью P4, F3: повторный забор — список дня BC-780 отдаёт вечернюю пробирку её своей этикеткой; номер дня (утро посчитано) — нет; NEW — один раз', () => {
+  const db = clinicCopy();
+  addLines(db, [['cbc', 20, 'resulted'], ['cbc', 21]]);
+  db.exec(`INSERT INTO lab_results (visit_service_id, parameter, value, flag, source) VALUES (101, 'Лейкоциты', '6.0', 'normal', 'analyzer')`);
+  const { days, day } = card(db, 101);
+  assert.deepEqual([day.code, day.own.map((o) => o.code), lineLabelCode(102, days)], ['90000101', ['00000102'], '00000102']);
+  const others = [['90000011', ['WBC', 'HGB']], ['90000012', ['WBC', 'HGB']]];   // здание «B» и другой пациент
+  assert.deepEqual(listOf(db, 3, { onlyNew: true }), [...others, ['00000102', ['WBC', 'HGB']]], 'NEW: вечерняя пробирка — её номером, как на этикетке');
+  assert.deepEqual(listOf(db, 3, { onlyNew: true }), [], 'и больше не повторяется');
+  assert.deepEqual(listOf(db, 3), [...others, ['00000102', ['WBC', 'HGB']]], 'DAY: то же; номера дня 90000101 нет — у его пробирки значения есть');
+  bc(db, '00000102');
+  assert.equal(lastRow(db).status, 'applied', lastRow(db).detail);
+  assert.deepEqual([blank(db, 101), blank(db, 102)], [{ 'Лейкоциты': '6.0' }, { 'Лейкоциты': '7.25', 'Гемоглобин': '140' }], 'вечер — в вечернюю строку, утро цело');
+  assert.deepEqual(listOf(db, 3), others);
+  db.close();
+});
+
+test('ревью P4, F3: моча и сыворотка на одном BS-200 через визиты — список дня BS-200 отдаёт обе пробирки их своими этикетками; BC-780 — номер дня', () => {
+  const db = clinicCopy();
+  db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (101, 20, 42, 'queued', ${NOW}), (102, 21, 41, 'queued', ${NOW}), (103, 21, 44, 'queued', ${NOW})`).run();
+  assert.deepEqual(listOf(db, 1), [['90000012', ['GLU', 'CREA']], ['00000101', ['GLU', 'CREA']], ['00000103', ['UPRO']]],
+    'номер дня на этом приборе «неоднозначно» — его в списке нет, пробирки — своими этикетками');
+  assert.deepEqual(listOf(db, 3), [['90000011', ['WBC', 'HGB']], ['90000012', ['WBC', 'HGB']], ['90000101', ['WBC', 'HGB']]]);
+  db.close();
+});
+
 test('ревью P4, F5: «Белок мочи» другого визита выдан или по нему возврат — номер дня ведёт сыворотку: рабочий список GLU, CREA, результат без материала записан', () => {
   for (const closed of ['completed', 'refunded']) {
     const db = clinicCopy();

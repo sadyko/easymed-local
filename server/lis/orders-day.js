@@ -38,16 +38,29 @@ const REFUND_CHUNK = 500;
  *     строки — все открытые строки пациентов (и визитов), у которых сегодня есть
  *     строка; день каждой строки — день ЕЁ визита (visitDateOf). Приём разрешает
  *     номер в тот же набор (ingest.js patientDayLabSides).
- * @returns {Array<{label:string, lineId:number}>}  по возрастанию номера строки
+ *   • ревью P4, F3 — пробирки со своей этикеткой (lab-tube.js dayLabels own: повторный
+ *     забор, моча + другой материал на одном приборе) — отдельными пробами списка, своим
+ *     номером и своими строками; у номера дня — строки остальных его пробирок. Прежде
+ *     список отдавал номер дня и на вечернюю пробирку повторного забора, а приём по нему
+ *     отвечал «неоднозначно».
+ * @returns {Array<{label:string, lineId:number, rowIds:number[]}>}  по возрастанию номера строки
  */
 function todayLabels(db, t) {
   const holes = TUBE_STATUSES.map(() => '?').join(',');
   const scope = labScopeWhere(db, labScopeOf(db), 'visit_services', 'vs');
   // LAB_PATIENT_BARCODE_V1 — сегодняшний набор: визиты и ПАЦИЕНТЫ, у которых сегодня есть открытая строка.
-  const rows = db.prepare(`WITH today_lines AS (
+  // Ревью P4, F4 — визиты набора — один раз (MATERIALIZED): визиты сегодняшних строк и все
+  // визиты их пациентов (индекс visits.patient_id); строки — по индексу visit_services.visit_id.
+  // Прежнее «visit_id IN … OR patient_id IN …» читало visit_services целиком и разворачивало
+  // today_lines дважды (на 500 тыс. строк — 249 мс против 90 мс до номера на пациента; теперь 94).
+  const rows = db.prepare(`WITH today_lines AS MATERIALIZED (
                              SELECT d.visit_id, dv.patient_id FROM visit_services d LEFT JOIN visits dv ON dv.id = d.visit_id
                               WHERE d.status IN (${holes})
-                                AND (${localDate('d.created_at')} = ? OR ${localDate('d.scheduled_at')} = ? OR ${localDate('dv.visit_date')} = ?))
+                                AND (${localDate('d.created_at')} = ? OR ${localDate('d.scheduled_at')} = ? OR ${localDate('dv.visit_date')} = ?)),
+                           day_visits AS MATERIALIZED (
+                             SELECT visit_id AS id FROM today_lines WHERE visit_id IS NOT NULL
+                             UNION
+                             SELECT pv.id FROM visits pv WHERE pv.patient_id IN (SELECT patient_id FROM today_lines WHERE patient_id IS NOT NULL))
                            SELECT vs.id, vs.visit_id, vs.status, vs.service_id, vs.sample_collected_at, vs.sync_origin, v.patient_id,
                                   ${localDate('vs.created_at')} AS created_at, ${localDate('vs.scheduled_at')} AS scheduled_at,
                                   ${localDate('v.visit_date')} AS visit_day,
@@ -56,8 +69,7 @@ function todayLabels(db, t) {
                              JOIN services s ON s.id = vs.service_id
                              LEFT JOIN visits v ON v.id = vs.visit_id
                             WHERE vs.status IN (${holes})${scope}
-                              AND (vs.visit_id IN (SELECT visit_id FROM today_lines)
-                                   OR v.patient_id IN (SELECT patient_id FROM today_lines WHERE patient_id IS NOT NULL))
+                              AND vs.visit_id IN (SELECT id FROM day_visits)
                             ORDER BY vs.id`).all(...TUBE_STATUSES, t, t, t, ...TUBE_STATUSES);
   if (!rows.length) return [];
   const panels = db.prepare('SELECT id, service_id, device_id, active FROM lab_panels WHERE active = 1').all();
@@ -85,9 +97,15 @@ function todayLabels(db, t) {
   const out = [];
   for (const list of byPatient.values()) {
     const d = dayLabels(list, { deviceByService, skipIds, visitDateOf: (r) => r.visit_day, today: t }).find((x) => x.day === t);
-    if (d && d.code) out.push({ label: d.code, lineId: d.lineId });
+    if (!d || !d.code) continue;
+    // Ревью P4, F3 — пробирки со своей этикеткой — свои пробы списка; номеру дня — остальные строки.
+    const own = d.own || [];
+    const ownIds = new Set(own.flatMap((o) => o.rowIds));
+    const dayRows = d.rowIds.filter((id) => !ownIds.has(id));
+    if (dayRows.length) out.push({ label: d.code, lineId: d.lineId, rowIds: dayRows });
+    for (const o of own) out.push({ label: o.code, lineId: Number(o.code), rowIds: o.rowIds.slice() });
   }
-  return out.sort((a, b) => a.lineId - b.lineId);
+  return out.sort((a, b) => a.lineId - b.lineId || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
 }
 
 /**
@@ -105,7 +123,9 @@ export function dayList(db, device, { onlyNew = false, max = DAY_LIST_MAX } = {}
   const samples = [];
   const given = [];   // LAB_PATIENT_BARCODE_V1 — строки заказа каждой пробы списка (для учёта)
   let more = false;
-  for (const { label } of keys) {
+  for (const { label, rowIds } of keys) {
+    // Ревью P4, F3 — своя этикетка пробирки (8 цифр не из ряда 9…) идёт путём этикетки
+    // строки, как на приборе; номер дня — путём номера дня.
     const w = worklistLines(db, { deviceId: device.id, orderId: Number(label), bare: true, shown: label });
     if (!w.ok) continue;
     // LAB_PATIENT_BARCODE_V1 — номер на пациента в день: днём во втором визите добавляют
@@ -114,7 +134,10 @@ export function dayList(db, device, { onlyNew = false, max = DAY_LIST_MAX } = {}
     // одной — как прежде: все тесты номера.
     // Ревью P4, F1 — у номера дня w.lineCodes уже только строки без значения; значения у
     // всех — все (повторный прогон по скану): списку дня такой номер не нужен.
-    const waiting = w.lineCodes.filter((l) => !valued(l.lineId));
+    // Ревью P4, F3 — и только строки этой пробы списка (rowIds): у номера дня — без
+    // пробирок со своей этикеткой, у своей этикетки — строки её пробирки.
+    const mine = new Set(rowIds);
+    const waiting = w.lineCodes.filter((l) => mine.has(l.lineId) && !valued(l.lineId));
     // NEW: номер сегодня не отдавали — все ждущие строки; отдавали — только ждущие
     // строки, которых в учёте ещё нет. Учёт до мигр. 306 строк не помнит (null): что
     // ушло, неизвестно — номер ещё раз со всеми ждущими строками (один раз: учёт
