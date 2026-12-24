@@ -912,11 +912,14 @@ function siblingSides(db, order, ctx) {
 function visitLabSides(db, order, ctx, { material = null, repick = false, day = null, includeSelf = false } = {}) {
   if (order.visit_id == null) return [];
   const out = [];
+// LAB_LATER_DRAW_V1 (ревью R5, находка 3) — и D3 (siblingSides) читает НОВЕЙШИЕ SIBLINGS_MAX
+// строк визита (по возрастанию номера, как прежде): было — 100 СТАРЕЙШИХ, и у долгого
+// стационарного визита сегодняшние соседи пробирки (ретикулоциты к вечернему ОАК) не находились.
   const rows = db.prepare(`SELECT vs.*, s.is_lab, s.name AS service_name, s.specimen AS service_specimen FROM visit_services vs
                              JOIN services s ON s.id = vs.service_id
                             WHERE vs.visit_id = ? AND vs.id <> ? AND s.is_lab = 1
-                            ORDER BY vs.id ${repick || day != null ? 'DESC' : 'ASC'} LIMIT ?`).all(order.visit_id, includeSelf ? -1 : order.id, SIBLINGS_MAX);   // service_specimen: LIS_PROXY_V1 (ревью C1)
-  if (day != null) rows.reverse();   // LAB_ONE_BARCODE_V1 — новейшие SIBLINGS_MAX, по возрастанию номера
+                            ORDER BY vs.id DESC LIMIT ?`).all(order.visit_id, includeSelf ? -1 : order.id, SIBLINGS_MAX);   // service_specimen: LIS_PROXY_V1 (ревью C1)
+  if (!repick) rows.reverse();   // новейшие SIBLINGS_MAX, по возрастанию номера (repick — новейшие первыми)
   for (const o of rows) {
     if (day != null && orderAge(db, o.id).day !== day) continue;   // LAB_ONE_BARCODE_V1 — только этот день визита
     // LIS_PROXY_V1 (ревью C1) — одна пробирка — заказы ОДНОГО материала: проба
@@ -1199,7 +1202,8 @@ function goneDayKey(db, lineId) {
   if (!day) return null;
   const rows = db.prepare(`SELECT vs.*, s.is_lab, s.name AS service_name, s.specimen AS service_specimen FROM visit_services vs
                              JOIN services s ON s.id = vs.service_id
-                            WHERE vs.visit_id = ? ORDER BY s.is_lab DESC, vs.id ASC LIMIT ?`).all(g.visit_id, SIBLINGS_MAX);
+                            WHERE vs.visit_id = ? ORDER BY vs.id DESC LIMIT ?`).all(g.visit_id, SIBLINGS_MAX)
+    .sort((a, b) => (Number(b.is_lab) || 0) - (Number(a.is_lab) || 0) || a.id - b.id);
   const same = rows.find((r) => orderAge(db, r.id).day === day);
   // Ревью P4, F2 — визит следа позже сегодня — в день пациента он не входил: только его строки.
   if (same || g.patient_id == null || (g.v && g.v > t)) return same || null;
@@ -1315,6 +1319,9 @@ function writeFills(db, orderId, fills) {
       qualitative: obs.qualitative }) || 'normal';   // LIS_VENDOR_EXACT_V1 (D6) — ответ OBX-9
     // Инвариант 3 и 4: диапазон, имя и единица — из панели. Диапазон прибора
     // берётся только там, где клиника свой не задала.
+  // LAB_LATER_DRAW_V1 (ревью R5, находка 6) — НОВЕЙШИЕ SIBLINGS_MAX строк визита (было — 100 старейших:
+  // у долгого стационарного визита сегодняшние строки в них не попадали, и номер дня с удалённой
+  // строкой-ключом не находил ничего); порядок выбора прежний — лабораторная первой, меньший номер.
     // LIS_VENDOR_EXACT_V1 (D6) — OBX-7 «-» (Mindray: диапазона нет) — пусто,
     // а не «-» в графе «Референс» бланка.
     const range = a.ref_text
