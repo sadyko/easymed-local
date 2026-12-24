@@ -269,3 +269,18 @@ test('R6 (D-R6-3): «услуга возвращена» в поздней гр�
     assert.deepEqual([m.get(102).group, m.get(102).anchorId, m.get(103).anchorId], ['d3|1|o', 103, 103]);
     assert.equal(dayDraws([{ ...rows[1], status: 'cancelled' }, rows[0], rows[2]], o).has(102), false, 'отменённая без phantomIds — не читается');
 });
+
+test('R6 (находка 6, D-R6-5): копий своей этикетки позднего забора — по цветам пробирок группы, хоть одна', () => {
+    const GLU = { name: 'Глюкоза', is_lab: 1, specimen: 'Сыворотка', tube_color: 'grey' };
+    const rows = [
+        { ...row(103, GLU, 'queued', T('09:10')), service_id: 48 },
+        row(102, LIPID, 'queued', T('09:00')),
+        row(101, BIO, 'collected', T('03:00'), { sample_collected_at: T('04:00'), lab_drawn_at: T('04:00') }),
+    ];
+    const [d] = dayLabels(rows, opts({ deviceByService: { ...DEV, 48: 1 } }));
+    assert.deepEqual(d.own.map((o) => [o.code, o.rowIds, o.copies]), [['00000102', [102, 103], 2]], 'золотая и серая — две копии');
+    const [one] = dayLabels([row(102, RET, 'queued', T('09:00')), row(101, CBC, 'collected', T('03:00'), { sample_collected_at: T('04:00') })], opts());
+    assert.deepEqual(one.own.map((o) => o.copies), [1]);
+    const [blank] = dayLabels([row(102, { ...RET, tube_color: '' }, 'queued', T('09:00')), row(101, CBC, 'collected', T('03:00'), { sample_collected_at: T('04:00') })], opts());
+    assert.deepEqual(blank.own.map((o) => o.copies), [1], 'без цвета — одна');
+});

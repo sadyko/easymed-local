@@ -603,3 +603,16 @@ test('R6 (находка 5, D-R6-4): код позднего забора при
   assert.equal(tray(db).length, 1);
   db.close();
 });
+
+test('R6 (находка 6, D-R6-5): своя этикетка позднего забора — копий по цветам пробирок группы (липидограмма — золотая, глюкоза — серая: две), без цвета — одна', () => {
+  const db = clinic({ colours: { bio: 'gold', lip: 'gold', glu: 'grey' } });
+  line(db, 101, 20, 'bio', { status: 'collected', at: 1, drawn: 2 });
+  line(db, 102, 21, 'lip', { at: 3 });
+  line(db, 103, 21, 'glu', { at: 4 });
+  const own = card(db, 102).day.own.map((o) => [o.code, o.why, o.rowIds, o.copies]);
+  assert.deepEqual(own, [['00000102', 'later', [102, 103], 2]]);
+  db.close();
+  const plain = lateTube();
+  assert.deepEqual(card(plain, 103).day.own.map((o) => o.copies), [1], 'без цвета — одна копия');
+  plain.close();
+});

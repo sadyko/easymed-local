@@ -536,6 +536,25 @@ test('LAB_LATER_DRAW_V1: забор — по первому результату
   }
 });
 
+// LAB_LABEL_COPIES_V1 (ревью R6, D-R6-5) — своя этикетка позднего забора — копия на каждый цвет пробирок
+// её группы, как у номера дня: днём на BC-780 кровь (без цвета) и коагулограмма (голубая) — две пробирки,
+// две копии 00000031 (было: одна, и вторая пробирка — без этикетки).
+test('LAB_LABEL_COPIES_V1 (D-R6-5): своя этикетка позднего забора — по копии на цвет пробирок группы', async () => {
+  const COAG = { ...BLOOD, name: 'Коагулограмма', tube_color: 'light_blue' };
+  const panels = [...PANELS, { id: 8, name: 'Коагулограмма', code: '', service_id: 41, has_narrative: 0, device_id: 3 }];
+  const c = await mount([line(32, COAG, 'queued'), line(31, BLOOD, 'queued'),
+    line(28, BLOOD, 'collected', { created_at: MORNING, sample_collected_at: '2026-11-02T14:06:00Z' })], { panels });
+  barcodeBtn(c).click();
+  await tick();
+  assert.deepStrictEqual(labelsOf(printed[0]).map((l) => [l.code, l.tests]),
+    [['90000028', 'Анализ крови'], ['00000031', 'Анализ крови, Коагулограмма'], ['00000031', 'Анализ крови, Коагулограмма']]);
+  const one = await mount([line(31, BLOOD, 'queued'),
+    line(28, BLOOD, 'collected', { created_at: MORNING, sample_collected_at: '2026-11-02T14:06:00Z' })]);
+  barcodeBtn(one).click();
+  await tick();
+  assert.deepStrictEqual(labelsOf(printed[0]).map((l) => l.code), ['90000028', '00000031'], 'один цвет — одна копия');
+});
+
 // Ревью S3, M-3 — один анализатор кормит и кровь, и мочу (панели обеих услуг — на
 // приборе 3): через LIS Proxy материал пробы не приходит, и номер дня не разделил бы
 // пробирки. У обеих — свои этикетки пробирок (номер — самая старая строка пробирки).

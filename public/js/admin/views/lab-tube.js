@@ -246,7 +246,7 @@ export function tubeGroups(rows, opts = {}) {
  * путь «номер дня не помещается») — прежние: приём их не замечает.
  * @returns {Array<{day:string, lineId:number, code:string, copies:number, tests:string[],
  *                  rowIds:number[], collectedAt:string|null, recent:boolean, tubes:object[],
- *                  own:Array<{code:string, why:'repeat'|'material'|'later', tests:string[], rowIds:number[], collectedAt:string|null}>}>}
+ *                  own:Array<{code:string, why:'repeat'|'material'|'later', tests:string[], rowIds:number[], collectedAt:string|null, copies?:number}>}>}
  *          по возрастанию дня; code '' — номер строки не помещается в номер дня
  *          (тогда печатаются прежние этикетки пробирок этого дня: tubes, и поздние заборы — own);
  *          own — пробирки со своей этикеткой (ревью S3, M-2, M-3; LAB_LATER_DRAW_V1), copies — без них;
@@ -325,7 +325,9 @@ export function dayLabels(rows, opts = {}) {
         }
         d.rowIds.push(...ids);
         d.rowIds.sort((a, b) => a - b);
-        d.own.push({ code: labBarcodeValue(g.anchorId), why: 'later', tests, rowIds: ids, collectedAt });
+        // Ревью R6 (D-R6-5) — копий своей этикетки позднего забора — как у номера дня: по разным цветам
+        // пробирок строк группы, хоть одна (было: всегда одна, и вторая пробирка группы — без этикетки).
+        d.own.push({ code: labBarcodeValue(g.anchorId), why: 'later', tests, rowIds: ids, collectedAt, copies: Math.max(1, copiesOf(ids, rowById)) });
     }
     for (const d of out) d.code = dayLabelValue(d.lineId);
     return out.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.lineId - b.lineId));

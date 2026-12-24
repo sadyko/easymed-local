@@ -1558,11 +1558,12 @@ function printDayLabels(days, patient, ownIds = null) {
     for (const d of fresh) {
         if (d.code) {
             if (d.copies > 0) list.push({ ...who, code: d.code, copies: d.copies, dateStr: tubeLabelStamp(d.labelCollectedAt || d.collectedAt), tests: (d.labelTests || d.tests).join(', ') });
-            for (const o of d.own || []) list.push({ ...who, code: o.code, dateStr: tubeLabelStamp(o.collectedAt), tests: o.tests.join(', ') });   // ревью S3, M-2
+            // copies — ревью R6 (D-R6-5): у своей этикетки позднего забора — по цветам пробирок группы; у прочих — одна.
+            for (const o of d.own || []) list.push({ ...who, code: o.code, copies: o.copies || 1, dateStr: tubeLabelStamp(o.collectedAt), tests: o.tests.join(', ') });   // ревью S3, M-2
         } else {
             for (const t of d.tubes) list.push({ ...who, code: t.code, dateStr: tubeLabelStamp(t.collectedAt), tests: t.tests.join(', ') });
             // LAB_LATER_DRAW_V1 — пробирки позднего забора в tubes не входят: их этикетки — own.
-            for (const o of (d.own || []).filter((x) => x.why === 'later')) list.push({ ...who, code: o.code, dateStr: tubeLabelStamp(o.collectedAt), tests: o.tests.join(', ') });
+            for (const o of (d.own || []).filter((x) => x.why === 'later')) list.push({ ...who, code: o.code, copies: o.copies || 1, dateStr: tubeLabelStamp(o.collectedAt), tests: o.tests.join(', ') });
         }
     }
     if (list.length) printBarcodeLabels(list);
