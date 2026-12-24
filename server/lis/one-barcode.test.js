@@ -377,7 +377,7 @@ test('ревью M-3: карточка — у пробирок BS-200 (сыво�
   const { dayLabels, tubeDeviceMap } = await import('../../public/js/admin/views/lab-tube.js');
   const { buildOru } = await import('./lisproxy-form.js');
   const db = clinic([[101, 42], [102, 41], [103, 43]]);
-  const rows = db.prepare(`SELECT vs.id, vs.status, vs.service_id, vs.created_at, vs.scheduled_at, vs.sample_collected_at, s.name, s.specimen, s.is_lab
+  const rows = db.prepare(`SELECT vs.id, vs.status, vs.service_id, vs.created_at, vs.scheduled_at, vs.sample_collected_at, vs.lab_drawn_at, vs.lab_ready_at, s.name, s.specimen, s.is_lab
                              FROM visit_services vs JOIN services s ON s.id = vs.service_id WHERE vs.visit_id = 20 ORDER BY vs.id`).all()
     .map((r) => ({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab } }));
   const [d] = dayLabels(rows, { deviceByService: tubeDeviceMap(db.prepare('SELECT id, service_id, device_id, active FROM lab_panels').all()),
@@ -476,7 +476,7 @@ test('ревью S3, конец в конец: номера карточки →
            INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (104, 20, 46, 'queued', ${NOW}), (105, 20, 47, 'queued', ${NOW});`);
   bindPanel(db, { id: 46, serviceId: 46, deviceId: 5, name: 'B12', lines: [['B12', 'Витамин B12', '206']] });
   bindPanel(db, { id: 47, serviceId: 47, deviceId: 5, name: 'ТТГ', lines: [['TSH', 'ТТГ', '201']] });
-  const rows = db.prepare(`SELECT vs.id, vs.status, vs.service_id, vs.created_at, vs.scheduled_at, vs.sample_collected_at, s.name, s.specimen, s.is_lab
+  const rows = db.prepare(`SELECT vs.id, vs.status, vs.service_id, vs.created_at, vs.scheduled_at, vs.sample_collected_at, vs.lab_drawn_at, vs.lab_ready_at, s.name, s.specimen, s.is_lab
                              FROM visit_services vs JOIN services s ON s.id = vs.service_id WHERE vs.visit_id = 20 ORDER BY vs.id`).all()
     .map((r) => ({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab } }));
   const days = dayLabels(rows, { deviceByService: tubeDeviceMap(db.prepare('SELECT id, service_id, device_id, active FROM lab_panels').all()),

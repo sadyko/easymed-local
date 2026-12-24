@@ -15,6 +15,10 @@
 // результатов закреплено секундами после местной полуночи: всё закреплённое — раньше
 // «сейчас», значения, что приём пишет «сейчас», — позже (как в жизни); NOW здесь не годится —
 // смена секунды между результатом и новой строкой меняла бы случай (поздний забор или нет).
+// Ревью R6 (решения 2026-12-24, D-R6-1…5) — моменты по часам сервера: «Проба взята» — lab_drawn_at,
+// «отпущена в лабораторию» — lab_ready_at (триггеры мигр. 308). Строка, взятая в секунду drawn,
+// получает и закреплённый штамп сервера той же секунды (как будто триггер сработал тогда); где
+// случай — сам триггер (часы браузера отстают, оплатили днём), штамп ставит он, «сейчас».
 // Пациент «Пробный Пётр» (выдуманный), номера проб выдуманные.
 process.env.TZ = 'Asia/Tashkent';
 const { default: test } = await import('node:test');
@@ -26,6 +30,7 @@ const { freshDb, bindPanel, lastRow, blank, tray, addProxyDevice } = await impor
 const { dayLabels, tubeDeviceMap, patientDayKey, lineLabelCode } = await import('../../public/js/admin/views/lab-tube.js');
 const { drawnAt } = await import('../../public/js/shared/lab-draw.js');
 const { today, localDate } = await import('../services/domain/day.js');
+const { refundedOpenLineIds } = await import('../services/domain/pay-releases.js');
 
 const NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')";
 /** Местное «сегодня, sec секунд после полуночи» в UTC — дни по часам SQLite (ревью P4b, G4). */
@@ -79,16 +84,34 @@ function seed(db, { retSpecimen = 'Кровь', colours = {} } = {}) {
   bindPanel(db, { id: 49, serviceId: 49, deviceId: 3, name: 'Гемоглобин', lines: [['HGB', 'Гемоглобин', 'HGB']] });
 }
 function clinic(o) { const db = freshDb(); seed(db, o); return db; }
-/** Строка очереди: создана в секунду at (или SQL created), «Проба взята» — в секунду drawn. */
+/**
+ * Строка очереди: создана в секунду at (или SQL created), «Проба взята» — в секунду drawn (и штамп
+ * сервера lab_drawn_at — той же секундой: строка, вставленная с ним, его сохраняет, мигр. 308).
+ */
 function line(db, id, visit, key, { status = 'queued', at = 1, drawn = null, created = null } = {}) {
-  db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at, sample_collected_at)
-              VALUES (?, ?, ?, ?, ${created || AT(at)}, ${drawn == null ? 'NULL' : AT(drawn)})`).run(id, visit, SVC[key], status);
+  const d = drawn == null ? 'NULL' : AT(drawn);
+  db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at, sample_collected_at, lab_drawn_at)
+              VALUES (?, ?, ?, ?, ${created || AT(at)}, ${d}, ${d})`).run(id, visit, SVC[key], status);
+}
+/**
+ * «Проба взята» строк ids: на экране и на этикетке — время браузера (секунда browser), момент
+ * забора — штамп сервера: закреплённый (секунда server) или, без него, сам триггер мигр. 308 («сейчас»).
+ */
+function collect(db, ids, { server = null, browser = null } = {}) {
+  const shown = browser == null ? NOW : AT(browser);
+  db.exec(`UPDATE visit_services SET status = 'collected', sample_collected_at = ${shown}${server == null ? '' : ', lab_drawn_at = ' + AT(server)}
+            WHERE id IN (${ids.map(Number).join(',')})`);
+}
+/** Оплатили (статус вошёл в статусы забора): «отпущена в лабораторию» — закреплённая секунда или сам триггер. */
+function pay(db, id, { at = null } = {}) {
+  db.exec(`UPDATE visit_services SET status = 'queued'${at == null ? '' : ', lab_ready_at = ' + AT(at)} WHERE id = ${Number(id)}`);
 }
 /** Значения строки записаны в секунду sec (первый результат — момент забора строки). */
 const resultsAt = (db, id, sec) => db.exec(`UPDATE lab_results SET created_at = ${AT(sec)} WHERE visit_service_id = ${Number(id)}`);
 
 /** Строки экрана лаборатории; дни — местные дни SQLite; полный момент создания и первый результат — поздний забор. */
 const screenRows = (db) => db.prepare(`SELECT vs.id, vs.visit_id, vs.status, vs.service_id, vs.sample_collected_at, vs.sync_origin,
+    vs.lab_drawn_at, vs.lab_ready_at,
     ${localDate('vs.created_at')} AS created_at, ${localDate('vs.scheduled_at')} AS scheduled_at, s.name, s.specimen, s.is_lab, s.tube_color,
     vs.created_at AS created_ts, (SELECT MIN(lr.created_at) FROM lab_results lr WHERE lr.visit_service_id = vs.id) AS first_result_at
   FROM visit_services vs JOIN services s ON s.id = vs.service_id ORDER BY vs.id DESC`).all()
@@ -100,8 +123,10 @@ function card(db, lineId) {
     .map((v) => [v.id, { visit_date: v.visit_date, patient: { id: v.patient_id } }]));
   const rows = screenRows(db);
   const key = patientDayKey(rows.find((r) => r.id === lineId), patientMap, t);
+  // skipIds — как у карточки: «услуга возвращена» (rpc refunded_lines — refundedOpenLineIds).
   const days = dayLabels(rows.filter((r) => patientDayKey(r, patientMap, t) === key), {
     deviceByService: tubeDeviceMap(db.prepare('SELECT id, service_id, device_id, active FROM lab_panels').all()),
+    skipIds: new Set(refundedOpenLineIds(db, rows.map((r) => r.id))),
     visitDateOf: (r) => (patientMap[r.visit_id] || {}).visit_date || null, today: t,
     createdAtOf: (r) => r.created_ts, drawnAtOf: (r) => drawnAt(r, r.first_result_at),
   });
@@ -258,7 +283,7 @@ for (const morning of ['resulted', 'collected']) {
     }
     line(db, 102, 21, 'cbc', { at: 3 });
     const before = card(db, 102);
-    db.exec(`UPDATE visit_services SET status = 'collected', sample_collected_at = ${AT(4)} WHERE id = 102`);
+    collect(db, [102], { server: 4, browser: 4 });
     const { days, day } = card(db, 102);
     assert.deepEqual([ownOf(day), lineLabelCode(102, days), lineLabelCode(101, days)], [[['00000102', 'later', [102]]], '00000102', '90000101']);
     assert.deepEqual(ownOf(before.day), ownOf(day), 'группа позднего забора не меняется от «Проба взята»');
@@ -421,7 +446,7 @@ test('LAB_LABEL_COPIES_V1: копии номера дня — разные цв�
   const db = clinic({ colours: { cbc: 'lavender', bio: 'gold', hgb: 'lavender' } });
   line(db, 101, 20, 'coag', { at: 1 }); line(db, 102, 20, 'cbc', { at: 1 }); line(db, 103, 21, 'bio', { at: 1 }); line(db, 104, 21, 'lip', { at: 1 });
   assert.deepEqual([card(db, 101).day.code, card(db, 101).day.copies], ['90000101', 3], 'сиреневая + золотая + без цвета (коагулограмма) — 3; липидограмма без цвета — тот же «без цвета»');
-  db.exec(`UPDATE visit_services SET status = 'collected', sample_collected_at = ${AT(2)} WHERE id = 102`);
+  collect(db, [102], { server: 2, browser: 2 });
   line(db, 105, 21, 'hgb', { at: 3 });   // днём «Гемоглобин» на BC-780 — поздний забор
   const { day } = card(db, 105);
   assert.deepEqual([day.code, day.copies, ownOf(day)], ['90000101', 3, [['00000105', 'later', [105]]]]);
@@ -437,5 +462,124 @@ test('LAB_LABEL_COPIES_V1: «Ретикулоциты» без «Материа�
   const { day } = card(db, 101);
   assert.deepEqual([day.code, day.rowIds, day.tubes.length, day.copies, ownOf(day)], ['90000101', [101, 102], 2, 1, []],
     'две пробирки правил (материал «Кровь» и пустой), один цвет — одна копия, своих этикеток нет');
+  db.close();
+});
+
+// ═══ Ревью R6 (решения 2026-12-24, D-R6-1…5) ═══════════════════════════════════════════════════
+const PM = [['6690-2^WBC^LN', '11.90'], ['718-7^HGB^LN', '118'], ['RET', '1.5']];   // дневная пробирка
+
+/** Проба R6 A/A2: утренний ОАК взят; днём «Ретикулоциты» (визит 21) и «Гемоглобин» (визит 22) — одна поздняя пробирка 00000102. */
+function lateTube() {
+  const db = clinic();
+  line(db, 101, 20, 'cbc', { status: 'collected', at: 1, drawn: 2 });
+  line(db, 102, 21, 'ret', { at: 3 });
+  line(db, 103, 22, 'hgb', { at: 4 });
+  assert.deepEqual(ownOf(card(db, 103).day), [['00000102', 'later', [102, 103]]], 'напечатано: одна поздняя пробирка 00000102 — RET и HGB');
+  return db;
+}
+
+test('R6 A (находка 3): номер позднего забора на пробирке, «Ретикулоциты» потом отменили — номер 00000102 ведёт к пробирке: «Гемоглобин» записан, утро цело; новая печать — 00000103, и он тоже работает', () => {
+  for (const label of ['00000102', '00000103']) {
+    const db = lateTube();
+    db.exec(`UPDATE visit_services SET status = 'cancelled' WHERE id = 102`);   // кассир отменил «Ретикулоциты»
+    assert.deepEqual(ownOf(card(db, 103).day), [['00000103', 'later', [103]]], 'отменённую строку карточка не читает — номер группы новый (D-R6-3)');
+    bc(db, label, PM);
+    assert.deepEqual([blank(db, 103), blank(db, 101), blank(db, 102)], [{ 'Гемоглобин': '118' }, {}, {}], label + ': ' + said(db));
+    assert.equal(tray(db).length, 0, label + ': ' + said(db));
+    db.close();
+  }
+});
+
+test('R6 A2 (находка 3): номер позднего забора на пробирке, «Ретикулоциты» вернули (без результата) — номер прежний 00000102 и при новой печати, «Гемоглобин» записан, в возвращённую не пишется', () => {
+  const db = lateTube();
+  db.exec(`INSERT INTO pay_refund_releases (kind, line_id, invoice_id) VALUES ('out', 102, 1)`);
+  assert.deepEqual(ownOf(card(db, 103).day), [['00000102', 'later', [103]]], 'возвращённая — в номере группы (повторная печать — тот же номер), на этикетке — нет');
+  bc(db, '00000102', PM);
+  assert.deepEqual([blank(db, 103), blank(db, 102), blank(db, 101)], [{ 'Гемоглобин': '118' }, {}, {}], said(db));
+  db.close();
+});
+
+test('R6 (находка 3): утренний ОАК вернули после забора — его забор не пропал: «Ретикулоциты» днём — по-прежнему поздний забор, номер 00000102, пишется', () => {
+  const db = clinic();
+  line(db, 101, 20, 'cbc', { status: 'collected', at: 1, drawn: 2 });
+  line(db, 102, 21, 'ret', { at: 3 });
+  assert.deepEqual(ownOf(card(db, 102).day), [['00000102', 'later', [102]]]);
+  db.exec(`INSERT INTO pay_refund_releases (kind, line_id, invoice_id) VALUES ('out', 101, 1)`);
+  const { day } = card(db, 102);
+  assert.deepEqual([day.code, ownOf(day)], ['90000102', [['00000102', 'later', [102]]]], 'возврат утренней строки сдвинул группы');
+  bc(db, '00000102', [['RET', '1.5']]);
+  assert.deepEqual(blank(db, 102), { 'Ретикулоциты': '1.5' }, said(db));
+  db.close();
+});
+
+test('R6 B (находка 4): ОАК посчитан без «Проба взята»; «Ретикулоциты» позже — своя этикетка; потом «Собрать образец» на ОАК — группа та же, дневная пробирка утро не трогает', () => {
+  const db = clinic();
+  line(db, 101, 20, 'cbc', { at: 1 });
+  bc(db, '90000101');
+  assert.equal(lastRow(db).status, 'applied', said(db));
+  resultsAt(db, 101, 2);
+  line(db, 102, 20, 'ret', { at: 3 });
+  assert.deepEqual(ownOf(card(db, 102).day), [['00000102', 'later', [102]]], 'напечатано: 00000102 — «Ретикулоциты»');
+  collect(db, [101], { browser: 5 });   // wsCollect: «Собрать образец» — штамп ставит сам триггер, «сейчас»
+  const after = card(db, 102);
+  assert.deepEqual([ownOf(after.day), lineLabelCode(102, after.days)], [[['00000102', 'later', [102]]], '00000102'], 'момент забора сдвинулся на «Собрать образец»');
+  const w = wl(db, '00000102', 3);
+  assert.deepEqual([w.codes, w.lineIds], [['RET'], [102]]);
+  bc(db, '00000102', PM);
+  assert.deepEqual([blank(db, 101), blank(db, 102)], [{ 'Лейкоциты': '7.25', 'Гемоглобин': '140' }, { 'Ретикулоциты': '1.5' }], said(db));
+  db.close();
+});
+
+test('R6 C (находка 2): часы ПК лаборатории отстают на 2 минуты; ОАК и «Ретикулоциты», одна этикетка дня; «Проба взята» обоим — номер дня по-прежнему кормит оба', () => {
+  const db = clinic();
+  line(db, 101, 20, 'cbc', { at: 200 });
+  line(db, 102, 20, 'ret', { at: 230 });
+  assert.deepEqual([card(db, 101).day.code, card(db, 101).day.copies, ownOf(card(db, 101).day)], ['90000101', 1, []]);
+  collect(db, [101, 102], { browser: 140 });   // браузер: 140 с (на 2 минуты раньше); штамп — триггер, часы сервера
+  assert.deepEqual([card(db, 101).day.code, ownOf(card(db, 101).day)], ['90000101', []], 'отметка браузера сделала обе строки поздними');
+  bc(db, '90000101', [['6690-2^WBC^LN', '7.25'], ['718-7^HGB^LN', '140'], ['RET', '1.1']]);
+  assert.deepEqual([blank(db, 101), blank(db, 102)], [{ 'Лейкоциты': '7.25', 'Гемоглобин': '140' }, { 'Ретикулоциты': '1.1' }], said(db));
+  assert.equal(tray(db).length, 0, said(db));
+  db.close();
+});
+
+test('R6 C2 (находка 2): отметка браузера — между созданиями двух строк — «Ретикулоциты» не теряются', () => {
+  const db = clinic();
+  line(db, 101, 20, 'cbc', { at: 200 });
+  line(db, 102, 20, 'ret', { at: 230 });
+  collect(db, [101, 102], { browser: 215 });
+  assert.deepEqual(ownOf(card(db, 101).day), []);
+  bc(db, '90000101', [['6690-2^WBC^LN', '7.25'], ['718-7^HGB^LN', '140'], ['RET', '1.1']]);
+  assert.deepEqual(blank(db, 102), { 'Ретикулоциты': '1.1' }, said(db));
+  assert.equal(tray(db).length, 0, said(db));
+  db.close();
+});
+
+test('R6 D (находка 1): «Ретикулоциты» завели до утреннего забора, оплатили днём — поздний забор: своя этикетка, дневная пробирка утренний ОАК не трогает', () => {
+  const db = clinic();
+  line(db, 101, 20, 'cbc', { status: 'collected', at: 100, drawn: 200 });
+  line(db, 102, 20, 'ret', { status: 'added', at: 50 });
+  pay(db, 102);   // оплачено днём — «отпущена в лабораторию» ставит сам триггер, «сейчас»
+  const { day } = card(db, 102);
+  assert.deepEqual([day.code, day.copies, ownOf(day)], ['90000101', 1, [['00000102', 'later', [102]]]]);
+  bc(db, '00000102', PM);   // дневная пробирка
+  assert.deepEqual([blank(db, 101), blank(db, 102)], [{}, { 'Ретикулоциты': '1.5' }], said(db));
+  db.close();
+});
+
+test('R6 (D-R6-2): оплатили ДО утреннего забора — номер дня, как прежде; взята вместе с первой пробиркой — номер дня, даже если оплату потом переоформили', () => {
+  const db = clinic();
+  line(db, 101, 20, 'cbc', { status: 'added', at: 1 });
+  line(db, 102, 20, 'ret', { status: 'added', at: 1 });
+  pay(db, 101, { at: 2 }); pay(db, 102, { at: 3 });
+  collect(db, [101, 102], { server: 5, browser: 5 });
+  assert.deepEqual(ownOf(card(db, 102).day), [], 'оплаченные до забора — одна пробирка номера дня');
+  // Оплату «Ретикулоцитов» сняли и провели снова днём — пробирка уже взята вместе с ОАК.
+  db.exec(`UPDATE visit_services SET status = 'added' WHERE id = 102`);
+  pay(db, 102, { at: 9 });
+  db.exec(`UPDATE visit_services SET status = 'collected' WHERE id = 102`);
+  assert.deepEqual(ownOf(card(db, 102).day), [], 'взятая с утренней пробиркой стала поздним забором');
+  bc(db, '90000101', [['6690-2^WBC^LN', '7.25'], ['718-7^HGB^LN', '140'], ['RET', '1.1']]);
+  assert.deepEqual([blank(db, 101), blank(db, 102)], [{ 'Лейкоциты': '7.25', 'Гемоглобин': '140' }, { 'Ретикулоциты': '1.1' }], said(db));
   db.close();
 });

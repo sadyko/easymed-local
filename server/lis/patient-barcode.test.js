@@ -53,7 +53,7 @@ const YESTERDAY = "strftime('%Y-%m-%dT%H:%M:%SZ', date('now', 'localtime', '-1 d
 const NEXT_WEEK = "strftime('%Y-%m-%dT%H:%M:%SZ', date('now', 'localtime', '+7 days') || ' 12:00:00', 'utc')";   // ревью P4, F2 — запись на следующую неделю
 /** Строки экрана лаборатории со services; дни создания и записи — местные дни SQLite (ревью P4b, G4). */
 // LAB_LATER_DRAW_V1 — и полный момент создания (created_ts), и первый результат строки (first_result_at): поздний забор.
-const screenRows = (db, where = '', ...args) => db.prepare(`SELECT vs.id, vs.visit_id, vs.status, vs.service_id, vs.sample_collected_at, vs.sync_origin,
+const screenRows = (db, where = '', ...args) => db.prepare(`SELECT vs.id, vs.visit_id, vs.status, vs.service_id, vs.sample_collected_at, vs.sync_origin, vs.lab_drawn_at, vs.lab_ready_at,
     ${localDate('vs.created_at')} AS created_at, ${localDate('vs.scheduled_at')} AS scheduled_at, s.name, s.specimen, s.is_lab,
     vs.created_at AS created_ts, (SELECT MIN(lr.created_at) FROM lab_results lr WHERE lr.visit_service_id = vs.id) AS first_result_at
   FROM visit_services vs JOIN services s ON s.id = vs.service_id ${where}`).all(...args)

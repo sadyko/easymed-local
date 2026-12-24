@@ -357,21 +357,34 @@ function optsOf(opts) {
 
 /**
  * LAB_LATER_DRAW_V1 — поздние заборы строк пациента по дням (shared/lab-draw.js laterDraws):
- * строки дня (tubeDay — тот же день, что у пробирок) в DRAW_STATUSES без пропущенных (skipIds:
- * «услуга возвращена»), прибор — панель услуги у лабораторной (как у пробирки), моча — по
+ * строки дня (tubeDay — тот же день, что у пробирок) в DRAW_STATUSES, и «услуга возвращена» тоже
+ * (ревью R6, ниже), прибор — панель услуги у лабораторной (как у пробирки), моча — по
  * материалу (specimenKey). Когда создана — opts.createdAtOf(row) (по умолчанию created_at; у
  * сервера в created_at — местный день, ему нужен полный момент), когда взята — opts.drawnAtOf(row).
  * Без drawnAtOf — пусто: поздних заборов нет (прежнее поведение, старые вызовы).
  * Тот же расчёт делает приём (ingest.js patientDayDraws) — этой же функцией.
+ * Ревью R6 (D-R6-2) — отпущена в лабораторию — opts.readyAtOf(row) (по умолчанию lab_ready_at,
+ * мигр. 308): назначена — позднее из «создана» и «отпущена» (оплатили днём — поздний забор).
+ * Ревью R6 (D-R6-3) — строки «услуга возвращена» (skipIds) здесь В СЧЁТЕ: забор пробирки —
+ * физический факт, и возврат строки его не отменяет (утренняя строка, возвращённая после
+ * забора, иначе сдвигала группы), и номер группы — меньший номер строки и с ними (повторная
+ * печать — тот же номер). В пробирки и на этикетки они по-прежнему не идут (dayLabels,
+ * tubeGroups — skipIds). Отменённых строк карточка не читает — их забора нет и здесь;
+ * opts.phantomIds — строки не в работе, которым нужна лишь их группа (приём по напечатанному
+ * номеру отменённой строки): забор — не событие, номером группы не бывают.
  * @returns {Map<number, {idx:number, group:string, anchorId:number, day:string}>}
  */
 export function dayDraws(rows, opts = {}) {
     if (typeof opts.drawnAtOf !== 'function') return new Map();
     const o = optsOf(opts);
     const createdAtOf = typeof opts.createdAtOf === 'function' ? opts.createdAtOf : (r) => r.created_at;
+    const readyAtOf = typeof opts.readyAtOf === 'function' ? opts.readyAtOf : (r) => r.lab_ready_at;
+    const phantom = opts.phantomIds instanceof Set ? opts.phantomIds : new Set();
     const byDay = new Map();
     for (const r of rows || []) {
-        if (!r || r.id == null || !DRAW_STATUSES.includes(r.status) || o.skip.has(Number(r.id))) continue;
+        if (!r || r.id == null) continue;
+        const ghost = phantom.has(Number(r.id)) && !DRAW_STATUSES.includes(r.status);
+        if (!ghost && !DRAW_STATUSES.includes(r.status)) continue;
         const svc = r.services || {};
         const day = tubeDay(r, { visitDate: o.visitDateOf(r) || null, today: o.today });
         if (!byDay.has(day)) byDay.set(day, []);
@@ -379,8 +392,10 @@ export function dayDraws(rows, opts = {}) {
             id: Number(r.id),
             deviceId: isOn(svc.is_lab) ? o.deviceOf(r.service_id) : null,
             createdAt: createdAtOf(r),
+            readyAt: readyAtOf(r),
             drawnAt: opts.drawnAtOf(r),
             urine: specimenKey(svc.specimen) === 'urine',
+            phantom: ghost,
         });
     }
     const out = new Map();

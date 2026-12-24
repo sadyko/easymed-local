@@ -14,7 +14,7 @@ process.env.TZ = 'Asia/Tashkent';
 
 const { default: test } = await import('node:test');
 const { default: assert } = await import('node:assert/strict');
-const { momentOf, drawnAt, laterDraws } = await import('../../shared/lab-draw.js');
+const { momentOf, drawnAt, orderedAt, laterDraws } = await import('../../shared/lab-draw.js');
 const { dayLabels, dayDraws, lineLabelCode } = await import('../views/lab-tube.js');
 
 const TODAY = '2026-12-24';
@@ -157,10 +157,13 @@ test('LAB_LATER_DRAW_V1: повторный забор (M-2) и моча + др�
     assert.equal(mat.copies, 0, 'у номера дня пробирок не осталось');
 });
 
-test('LAB_LATER_DRAW_V1: строка «услуга возвращена» — не забор; номер дня не помещается — своя этикетка позднего забора всё равно', () => {
+test('LAB_LATER_DRAW_V1: строка «услуга возвращена» — забор (ревью R6, D-R6-3), но не пробирка; номер дня не помещается — своя этикетка позднего забора всё равно', () => {
     const rows = [row(102, RET, 'queued', T('09:00')), row(101, CBC, 'collected', T('03:00'), { sample_collected_at: T('04:00') })];
     const [d] = dayLabels(rows, opts({ skipIds: new Set([101]) }));
-    assert.deepEqual([d.code, d.own], ['90000102', []], 'возвращённая без результата строка в работу не идёт — и забором не считается');
+    // Ревью R6 (D-R6-3) — было ['90000102', []]: возвращённая строка не считалась и забором, и «Ретикулоциты»
+    // днём делили бы номер с утренней пробиркой. Пробирку взяли — это факт и после возврата строки.
+    assert.deepEqual([d.code, d.copies, d.own.map((o) => [o.code, o.why, o.rowIds])], ['90000102', 0, [['00000102', 'later', [102]]]],
+        'возвращённая в работу не идёт, но её забор — был: днём назначенные «Ретикулоциты» — поздний забор');
     const big = dayLabels([row(12345679, RET, 'queued', T('09:00')), row(12345678, CBC, 'collected', T('03:00'), { sample_collected_at: T('04:00') })], opts());
     assert.equal(big[0].code, '');
     assert.deepEqual(big[0].tubes.map((t) => t.code), ['12345678']);
@@ -185,4 +188,84 @@ test('LAB_LABEL_COPIES_V1: свои этикетки (повторный, поз
     assert.equal(d.code, '90000101');
     assert.deepEqual(d.own.map((o) => [o.code, o.why]), [['00000105', 'repeat'], ['00000106', 'later']]);
     assert.equal(d.copies, 3, 'сиреневая (утренний ОАК), золотая (биохимия), без цвета (HbA1c)');
+});
+
+// ═══ Ревью R6 (решения 2026-12-24, D-R6-1…5) ═══════════════════════════════════════════════════
+
+test('R6 drawnAt (D-R6-1): штамп сервера lab_drawn_at — вместо отметки браузера; раньший из штампа и первого результата; без штампа — отметка браузера', () => {
+    assert.equal(drawnAt({ sample_collected_at: T('02:58'), lab_drawn_at: T('03:00') }, null), T('03:00'), 'браузер на 2 минуты отстаёт — момент по серверу');
+    assert.equal(drawnAt({ sample_collected_at: T('05:00'), lab_drawn_at: T('05:00') }, T('02:00')), T('02:00'), '«Собрать образец» после результата момент не сдвигает (находка 4)');
+    assert.equal(drawnAt({ sample_collected_at: T('04:00'), lab_drawn_at: null }, T('05:00')), T('04:00'), 'строка до мигр. 308 — отметка браузера');
+    assert.equal(drawnAt({ sample_collected_at: null, lab_drawn_at: T('04:00') }, null), T('04:00'));
+    assert.equal(drawnAt({ sample_collected_at: '', lab_drawn_at: '' }, T('06:00')), T('06:00'));
+});
+
+test('R6 orderedAt (D-R6-2): назначена — позднее из «создана» и «отпущена в лабораторию»; без отпуска — создана', () => {
+    assert.equal(orderedAt(T('03:00'), T('07:00')), T('07:00'), 'завели утром, оплатили днём');
+    assert.equal(orderedAt(T('03:00'), T('02:00')), T('03:00'));
+    assert.equal(orderedAt(T('03:00'), null), T('03:00'));
+    assert.equal(orderedAt(null, T('07:00')), T('07:00'));
+    assert.equal(orderedAt(null, null), null);
+});
+
+test('R6 laterDraws: оплачена после забора — поздний (D); взята вместе с первой пробиркой — номер дня, как бы поздно ни «назначили»; phantom — не забор и не номер группы', () => {
+    const m = laterDraws([
+        { id: 101, deviceId: 3, createdAt: T('03:00'), drawnAt: T('03:30') },                          // утренний ОАК
+        { id: 102, deviceId: 3, createdAt: T('02:00'), readyAt: T('07:00'), drawnAt: null },           // RET: завели до забора, оплатили днём
+        { id: 103, deviceId: 3, createdAt: T('03:00'), readyAt: T('09:00'), drawnAt: T('03:30') },     // взята с ОАК, оплату потом переоформили
+        { id: 99, deviceId: 3, createdAt: T('06:00'), drawnAt: T('06:30'), phantom: true },            // отменённая: её забора нет
+        { id: 104, deviceId: 3, createdAt: T('08:00'), drawnAt: null },
+    ]);
+    assert.deepEqual(m.get(102), { idx: 1, group: 'd3|1|o', anchorId: 102 });
+    assert.deepEqual(m.get(103), { idx: 0, group: 'd3|0|o', anchorId: 101 });
+    assert.equal(m.get(104).idx, 1, 'забор отменённой строки (06:30) не в счёте: иначе idx 2');
+    assert.equal(m.get(104).anchorId, 102);
+    assert.deepEqual(m.get(99), { idx: 1, group: 'd3|1|o', anchorId: 102 }, 'phantom — в своей группе, номер группы не его');
+});
+
+test('R6 C (D-R6-1): ПК лаборатории отстаёт — отметка браузера раньше создания строк, штамп сервера — после: одна этикетка дня, своих нет', () => {
+    // ОАК взяли, «Ретикулоциты» (назначены до забора, по серверу 03:03:30) ещё ждут своей очереди у той же пробирки.
+    const rows = [
+        row(102, RET, 'queued', '2026-12-24T03:03:30Z'),
+        row(101, CBC, 'collected', T('03:03'), { sample_collected_at: T('03:02'), lab_drawn_at: T('03:04') }),
+    ];
+    const [d] = dayLabels(rows, opts());
+    assert.deepEqual([d.code, d.copies, d.own], ['90000101', 1, []]);
+    // Тот же экран до перечитывания очереди (штампа ещё нет) — запасной путь, отметка браузера: «Ретикулоциты»
+    // выглядели бы назначенными после забора — поэтому очередь перечитывается до печати (D-R6-6).
+    const stale = rows.map((r) => ({ ...r, lab_drawn_at: null }));
+    assert.deepEqual(dayLabels(stale, opts())[0].own.map((o) => [o.code, o.why]), [['00000102', 'later']], 'без штампа — прежнее поведение');
+    // Взяли обе вместе — одной отметкой: свой забор строки ограничивает «назначена» (D-R6-2), и на отметке браузера.
+    const both = [{ ...rows[0], status: 'collected', sample_collected_at: T('03:02') }, stale[1]];
+    assert.deepEqual(dayLabels(both, opts())[0].own, [], 'взяты одной отметкой — номер дня');
+});
+
+test('R6 D (D-R6-2): «Ретикулоциты» оплатили после утреннего забора — своя этикетка; оплатили до забора — номер дня', () => {
+    const late = dayLabels([
+        row(102, RET, 'queued', T('02:00'), { lab_ready_at: T('07:00') }),
+        row(101, CBC, 'collected', T('02:30'), { sample_collected_at: T('03:00'), lab_drawn_at: T('03:00') }),
+    ], opts());
+    assert.deepEqual([late[0].code, late[0].own.map((o) => [o.code, o.why, o.rowIds])], ['90000101', [['00000102', 'later', [102]]]]);
+    const early = dayLabels([
+        row(102, RET, 'queued', T('02:00'), { lab_ready_at: T('02:40') }),
+        row(101, CBC, 'collected', T('02:30'), { sample_collected_at: T('03:00'), lab_drawn_at: T('03:00') }),
+    ], opts());
+    assert.deepEqual([early[0].code, early[0].own], ['90000101', []]);
+});
+
+test('R6 (D-R6-3): «услуга возвращена» в поздней группе — номер группы прежний (повторная печать), на этикетке её нет', () => {
+    const rows = [
+        row(103, { ...RET, name: 'Гемоглобин' }, 'queued', T('09:10')),
+        row(102, RET, 'queued', T('09:00')),
+        row(101, CBC, 'collected', T('03:00'), { sample_collected_at: T('04:00'), lab_drawn_at: T('04:00') }),
+    ];
+    rows[0].service_id = 49;
+    const o = opts({ deviceByService: { ...DEV, 49: 3 } });
+    assert.deepEqual(dayLabels(rows, o)[0].own.map((x) => [x.code, x.rowIds]), [['00000102', [102, 103]]]);
+    assert.deepEqual(dayLabels(rows, { ...o, skipIds: new Set([102]) })[0].own.map((x) => [x.code, x.rowIds]), [['00000102', [103]]],
+        'вернули «Ретикулоциты» — номер группы тот же, на этикетке — «Гемоглобин»');
+    // dayDraws: phantomIds — строка не в работе получает свою группу, но не забор и не номер.
+    const m = dayDraws([{ ...rows[1], status: 'cancelled' }, rows[0], rows[2]], { ...o, phantomIds: new Set([102]) });
+    assert.deepEqual([m.get(102).group, m.get(102).anchorId, m.get(103).anchorId], ['d3|1|o', 103, 103]);
+    assert.equal(dayDraws([{ ...rows[1], status: 'cancelled' }, rows[0], rows[2]], o).has(102), false, 'отменённая без phantomIds — не читается');
 });

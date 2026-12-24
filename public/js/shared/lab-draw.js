@@ -11,17 +11,40 @@
 // списка дня (orders-day.js). Модуль чистый: без DOM, без сети, без текста на экран — его
 // берут и браузер, и сервер.
 //
-//   • Момент забора строки (drawnAt) — «Проба взята» (sample_collected_at), иначе — первый
-//     результат строки: у пробы, посчитанной без «Проба взята», забор всё равно был.
+//   • Момент забора строки (drawnAt) — САМЫЙ РАННИЙ из двух: «Проба взята» по часам СЕРВЕРА
+//     (lab_drawn_at, мигр. 308; у строки до миграции — sample_collected_at) и первый
+//     результат строки (у пробы, посчитанной без «Проба взята», забор всё равно был).
+//   • Назначена (orderedAt) — ПОЗДНИЙ из двух: создана (created_at) и отпущена в лабораторию
+//     (lab_ready_at, мигр. 308: статус вошёл в статусы забора — оплатили днём).
 //   • idx строки — сколько РАЗНЫХ моментов забора у ДРУГИХ строк того же прибора было
-//     раньше, чем её создали. 0 — анализ назначен до любого забора этого прибора за день
-//     (номер дня, как прежде); 1 и больше — поздний забор.
-//   • Моменты — неизменные факты (создана, взята), поэтому группа не меняется, когда
-//     позднюю пробу потом отметят «Проба взята» (ревью R5, находка 5).
+//     раньше РАННЕГО из двух: когда её назначили и когда взяли её саму (если взяли). 0 —
+//     анализ назначен до любого забора этого прибора за день или взят вместе с первой
+//     пробиркой (номер дня, как прежде); 1 и больше — поздний забор.
+//   • Моменты — неизменные факты (создана, отпущена, взята по часам сервера, первый
+//     результат), поэтому группа не меняется, когда позднюю пробу потом отметят «Проба
+//     взята» (ревью R5, находка 5) или «Собрать образец» после результата (ревью R6, 4).
 //   • Группа позднего забора — прибор + idx + «моча / не моча» (стаканчик мочи и пробирка
 //     крови — разные контейнеры); её номер — самая старая строка группы (anchorId).
 //   • Строка без прибора — не поздний забор (её приём не заполняет); время, которое не
 //     разобрать, — не момент (idx 0).
+//
+// Ревью R6 (решения 2026-12-24, D-R6-1…3) — почему так:
+//   • ДВЕ ПАРЫ ЧАСОВ. «Проба взята» ставил браузер (laboratory.js nowIso), а created_at и
+//     lab_results.created_at — сервер. ПК лаборатории отстаёт на 2 минуты — и каждая строка
+//     «назначена после забора»: пробирка номера дня не кормила ничего. Теперь момент забора —
+//     lab_drawn_at (триггер мигр. 308, часы сервера); sample_collected_at браузера — только
+//     запасной путь (строка до миграции; карточка до перечитывания очереди).
+//   • ОПЛАЧЕНО ДНЁМ. «Ретикулоциты» завели в 08:00 и не оплатили, ОАК взяли в 08:30, оплатили
+//     в 12:00: по created_at строка была «до забора» и делила номер дня с утренней пробиркой.
+//     Назначена — когда стала доступна для забора (lab_ready_at), а не когда её завели.
+//     scheduled_at — не в счёт: плановое время в будущем сдвинуло бы строки, взятые вместе
+//     с утренней пробиркой.
+//   • ВЗЯТА ВМЕСТЕ. Строка, которую взяли самой первой пробиркой, — номер дня, даже если её
+//     «назначили» позже (момент её же забора ограничивает счёт сверху).
+//   • ВОЗВРАТ И ОТМЕНА (D-R6-3). Момент забора — физический факт: возвращённая кассой строка
+//     свой забор не теряет (event), и номер её группы считается и по ней (anchor) — повторная
+//     печать даёт тот же номер. Отменённую строку карточка не читает вовсе — её забора нет ни
+//     у карточки, ни у приёма; приём лишь находит её группу по напечатанному номеру (phantom).
 
 /** Момент (мс) из ISO-времени базы ('YYYY-MM-DDTHH:MM:SSZ') или Date; null — не момент (пусто, один день без времени, мусор). */
 export function momentOf(value) {
@@ -35,43 +58,86 @@ export function momentOf(value) {
     return Number.isFinite(t) ? t : null;
 }
 
+const filled = (v) => (v != null && v !== '' ? String(v) : null);
+
+/** Из двух времён — раньшее (later = false) или позднее (later = true); неразборчивое — не в счёт. */
+function pickMoment(a, b, later) {
+    const ma = momentOf(a);
+    const mb = momentOf(b);
+    if (ma == null) return mb == null ? (filled(a) || filled(b)) : String(b);
+    if (mb == null) return String(a);
+    return (later ? mb > ma : mb < ma) ? String(b) : String(a);
+}
+
 /**
- * Момент забора строки: «Проба взята» (sample_collected_at), иначе — первый результат.
- * @param {{sample_collected_at?:string|null}} line
- * @param {string|null} [firstResultAt]  время первой строки результата (lab_results)
+ * Момент забора строки (ревью R6, D-R6-1): раньший из «Проба взята» и первого результата.
+ * «Проба взята» — lab_drawn_at (часы сервера, триггер мигр. 308); его нет (строка до миграции,
+ * карточка ещё не перечитала очередь) — sample_collected_at, как прежде. «Собрать образец»
+ * после результата момент не сдвигает: первый результат раньше (ревью R6, находка 4).
+ * @param {{lab_drawn_at?:string|null, sample_collected_at?:string|null}} line
+ * @param {string|null} [firstResultAt]  время первой строки результата (lab_results.created_at)
  * @returns {string|null}
  */
 export function drawnAt(line, firstResultAt = null) {
-    const c = line && line.sample_collected_at;
-    if (c != null && c !== '') return String(c);
-    return firstResultAt != null && firstResultAt !== '' ? String(firstResultAt) : null;
+    const stamp = filled(line && line.lab_drawn_at) || filled(line && line.sample_collected_at);
+    const first = filled(firstResultAt);
+    if (!stamp) return first;
+    if (!first) return stamp;
+    return pickMoment(stamp, first, false);
+}
+
+/**
+ * Когда строку назначили (ревью R6, D-R6-2): позднее из «создана» (created_at) и «отпущена
+ * в лабораторию» (lab_ready_at — статус вошёл в статусы забора, мигр. 308). Нет lab_ready_at
+ * (строка до миграции, заведена сразу оплаченной) — created_at.
+ * @returns {string|null}
+ */
+export function orderedAt(createdAt, readyAt = null) {
+    const c = filled(createdAt);
+    const r = filled(readyAt);
+    if (!c) return r;
+    if (!r) return c;
+    return pickMoment(c, r, true);
 }
 
 /**
  * Поздние заборы строк ОДНОГО дня пациента.
- * @param {Array<{id:number|string, deviceId:any, createdAt:any, drawnAt:any, urine?:boolean}>} lines
- *        строки дня пациента: прибор панели услуги (null — без прибора), когда создана,
- *        когда взята (drawnAt выше), моча ли
+ * @param {Array<{id:number|string, deviceId:any, createdAt:any, readyAt?:any, drawnAt:any, urine?:boolean, phantom?:boolean}>} lines
+ *        строки дня пациента: прибор панели услуги (null — без прибора), когда создана, когда
+ *        отпущена в лабораторию (readyAt), когда взята (drawnAt выше), моча ли; phantom —
+ *        строка не в работе (отменена), которой нужна лишь её группа (приём по напечатанному
+ *        номеру): её забор — не событие, номером группы она не бывает
  * @returns {Map<number, {idx:number, group:string, anchorId:number}>}  у каждой строки с прибором;
- *          idx 0 — номер дня; group — прибор + idx + моча/не моча; anchorId — меньший номер строки группы
+ *          idx 0 — номер дня; group — прибор + idx + моча/не моча; anchorId — меньший номер строки
+ *          группы (кроме phantom; у группы только из phantom — её номер)
  */
 export function laterDraws(lines) {
     const list = (lines || []).filter((l) => l && l.id != null && l.deviceId != null && l.deviceId !== '')
-        .map((l) => ({ id: Number(l.id), dev: String(l.deviceId), created: momentOf(l.createdAt), drawn: momentOf(l.drawnAt), urine: !!l.urine }));
+        .map((l) => {
+            const drawn = momentOf(l.drawnAt);
+            const ordered = momentOf(orderedAt(l.createdAt, l.readyAt));
+            // Счёт — до раньшего из «назначена» и «взята сама»: взятая первой пробиркой — номер дня.
+            const cut = ordered == null ? drawn : drawn == null ? ordered : Math.min(ordered, drawn);
+            return { id: Number(l.id), dev: String(l.deviceId), cut, drawn, urine: !!l.urine, phantom: !!l.phantom };
+        });
     const out = new Map();
     for (const l of list) {
         const seen = new Set();
-        if (l.created != null) {
+        if (l.cut != null) {
             for (const o of list) {
-                if (o === l || o.dev !== l.dev || o.drawn == null) continue;
-                if (o.drawn < l.created) seen.add(o.drawn);
+                if (o === l || o.phantom || o.dev !== l.dev || o.drawn == null) continue;
+                if (o.drawn < l.cut) seen.add(o.drawn);
             }
         }
         const idx = seen.size;
         out.set(l.id, { idx, group: 'd' + l.dev + '|' + idx + '|' + (l.urine ? 'u' : 'o'), anchorId: l.id });
     }
-    const anchor = new Map();   // группа → меньший номер строки
-    for (const [id, e] of out) if (!anchor.has(e.group) || id < anchor.get(e.group)) anchor.set(e.group, id);
-    for (const e of out.values()) e.anchorId = anchor.get(e.group);
+    const phantoms = new Set(list.filter((l) => l.phantom).map((l) => l.id));
+    const anchor = new Map();   // группа → меньший номер строки (phantom — не номер группы)
+    for (const [id, e] of out) {
+        if (phantoms.has(id)) continue;
+        if (!anchor.has(e.group) || id < anchor.get(e.group)) anchor.set(e.group, id);
+    }
+    for (const e of out.values()) if (anchor.has(e.group)) e.anchorId = anchor.get(e.group);
     return out;
 }

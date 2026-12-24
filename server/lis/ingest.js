@@ -1027,9 +1027,13 @@ function patientDayLines(db, line, day) {
  * бланка; entered_at writeFills переписывает на каждом прогоне — момент «ехал» бы). Создана —
  * полный момент created_at. Пропуск — строки «услуга возвращена» (refundedOpenLineIds — skipIds
  * карточки, rpc refunded_lines). null — строк нет.
- * @returns {{lines:object[], draws:Map<number,object>, days:object[]}|null}
+ * Ревью R6 (D-R6-1…3) — моменты по часам сервера: «Проба взята» — lab_drawn_at (мигр. 308; нет —
+ * sample_collected_at), отпущена в лабораторию — lab_ready_at; строки «услуга возвращена» —
+ * события забора и номера групп (dayDraws), в пробирки не идут (skip). phantom — номер строки не
+ * в работе (отменена), напечатанный на пробирке: ей нужна лишь её группа (dayDraws phantomIds).
+ * @returns {{lines:object[], draws:Map<number,object>, days:object[], skip:Set<number>}|null}
  */
-function patientDayDraws(db, line, day) {
+function patientDayDraws(db, line, day, { phantom = null } = {}) {
   const lines = patientDayLines(db, line, day);
   if (!lines.length) return null;
   const ids = lines.map((r) => r.id);
@@ -1049,14 +1053,17 @@ function patientDayDraws(db, line, day) {
     return { id: r.id, visit_id: r.visit_id, service_id: r.service_id, status: r.status, sync_origin: r.sync_origin,
       created_at: m.c || null, scheduled_at: m.s || null, visit_day: m.v || null, created_ts: r.created_at,
       sample_collected_at: r.sample_collected_at, first_result_at: m.first_result_at || null,
+      lab_drawn_at: r.lab_drawn_at == null ? null : r.lab_drawn_at, lab_ready_at: r.lab_ready_at == null ? null : r.lab_ready_at,   // ревью R6, мигр. 308
       services: { name: r.service_name, specimen: r.service_specimen, is_lab: r.is_lab, tube_color: m.tube_color } };
   });
+  const skip = new Set(refundedOpenLineIds(db, ids));
   const opts = {
-    deviceByService: tubeDeviceMap(panels), skipIds: new Set(refundedOpenLineIds(db, ids)),
+    deviceByService: tubeDeviceMap(panels), skipIds: skip,
     visitDateOf: (r) => r.visit_day, today: today(db),
-    createdAtOf: (r) => r.created_ts, drawnAtOf: (r) => drawnAt(r, r.first_result_at),
+    createdAtOf: (r) => r.created_ts, readyAtOf: (r) => r.lab_ready_at, drawnAtOf: (r) => drawnAt(r, r.first_result_at),
+    phantomIds: phantom != null ? new Set([Number(phantom)]) : null,
   };
-  return { lines, draws: dayDraws(rows, opts), days: dayLabels(rows, opts) };
+  return { lines, draws: dayDraws(rows, opts), days: dayLabels(rows, { ...opts, phantomIds: null }), skip };
 }
 
 /**
@@ -1079,14 +1086,21 @@ function ownLabelTube(db, order, ctx) {
   if (order.visit_id == null) return null;
   const { day, recent } = orderAge(db, order.id);
   if (!day || !recent) return null;
-  const card = patientDayDraws(db, order, day);
-  if (!card) return null;
   const id = Number(order.id);
+  // Ревью R6 (находка 3, D-R6-3) — номер на пробирке, а строку потом отменили или вернули: номер
+  // по-прежнему называет СВОЮ группу (у отменённой — phantom: её забор не событие, номером группы
+  // она не бывает), и пишутся живые строки группы. Было: отмена или возврат строки-номера — и
+  // остальные строки пробирки (другой визит) не заполнялись ничем.
+  const card = patientDayDraws(db, order, day, { phantom: id });
+  if (!card) return null;
   let ids = null;
   let why = '';
   const e = card.draws.get(id);
   if (e && e.idx > 0) {
-    ids = new Set([...card.draws].filter(([, x]) => x.group === e.group).map(([k]) => k));
+    // Пишутся — как прежде: строки группы в работе без «услуга возвращена» (D-R6-3: возвращённая —
+    // событие забора и номер группы, но не строка, в которую пишут).
+    ids = new Set([...card.draws].filter(([k, x]) => x.group === e.group && x.day === e.day && k !== id && !card.skip.has(k)).map(([k]) => k));
+    if (!card.skip.has(id)) ids.add(id);
     why = 'later';
   } else {
     for (const d of card.days) {
@@ -1360,7 +1374,8 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
   // неё не пишет и её значения не берёт: дневная пробирка с номером дня (Ретикулоциты) иначе писала
   // в утренний ОАК, и наоборот — какую прогнали первой.
   const card = patientDayDraws(db, line, day);
-  const first = card ? card.lines.filter((o) => !((card.draws.get(Number(o.id)) || {}).idx > 0)) : [];
+  const isLate = (o) => ((card.draws.get(Number(o.id)) || {}).idx > 0);
+  const first = card ? card.lines.filter((o) => !isLate(o)) : [];
   let pool = patientDayLabSides(db, line, ctx, day, first);   // LAB_PATIENT_BARCODE_V1 — строки дня пациента (все его визиты, это здание)
   // Ревью S3, L-5 — проба мочи: есть строка мочи — только строки мочи (строка без
   // «Материала» — обычно биохимия, у которой его не заполнили: креатинин мочи лёг бы

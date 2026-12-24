@@ -275,7 +275,9 @@ test('К4: строка «услуга возвращена» номер дня 
     assert.strictEqual(byClass(c, 'lq-refunded').length, 1, 'возвращённая строка с результатом видна с пометкой');
     barcodeBtn(c).click();
     await tick();
-    assert.deepStrictEqual(labelsOf(printed[0]).map((l) => l.code), ['90000029'], 'LAB_LABEL_COPIES_V1 — цвета не заданы: одна копия (было три)');
+    // Ревью R6 (D-R6-3) — было ['90000029']: забор возвращённой № 28 (14:06) — факт, кровь № 31 заведена позже
+    // (TODAY_NOON) на тот же прибор — поздний забор, своя этикетка. Номер дня по-прежнему не от № 28.
+    assert.deepStrictEqual(labelsOf(printed[0]).map((l) => l.code), ['90000029', '00000031'], 'LAB_LABEL_COPIES_V1 — цвета не заданы: одна копия (было три)');
   } finally {
     REFUNDED = [];
     LAB_RESULTS = [];

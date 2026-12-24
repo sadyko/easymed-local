@@ -1515,9 +1515,13 @@ function cardLabels(g, byVisit, byPatient) {
     return { tubes, days, ownIds };
 }
 
-// LAB_LATER_DRAW_V1 — момент забора строки (shared/lab-draw.js drawnAt): «Проба взята», иначе —
-// первый результат: lab_results.created_at (когда строку бланка завели). entered_at — не то: его
+// LAB_LATER_DRAW_V1 — момент забора строки (shared/lab-draw.js drawnAt): раньший из «Проба взята» и
+// первого результата: lab_results.created_at (когда строку бланка завели). entered_at — не то: его
 // приём переписывает на каждом прогоне прибора (ingest.js writeFills), и момент «ехал» бы.
+// Ревью R6 (D-R6-1, D-R6-6) — «Проба взята» — lab_drawn_at строки очереди (часы СЕРВЕРА, триггер
+// мигр. 308; приходит со «*» очереди). Отметка браузера (sample_collected_at, nowIso) — только запасной
+// путь, пока очередь не перечитана: и «Проба взята» (moveRows), и «Собрать образец» (wsCollect → advance)
+// перечитывают её (fetchAndPaint) до того, как «Штрих-код» снова напечатает этикетки.
 function lineDrawnAt(r) {
     const first = (state.resultsByVs[r.id] || []).map((x) => x.created_at || x.entered_at).filter(Boolean).sort()[0] || null;
     return drawnAt(r, first);

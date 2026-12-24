@@ -12,7 +12,7 @@ const AT = (sec) => `strftime('%Y-%m-%dT%H:%M:%SZ', date('now', 'localtime'), '+
 // LAB_PATIENT_BARCODE_V1 (ревью P4b, G4) — карточка в тесте получает дни строк и «сегодня» из
 // SQLite ('localtime' — пояс системы), как список дня (todayLabels): process.env.TZ на Windows
 // двигает часы Node, но не SQLite, и вечером по UTC дни расходились.
-const screenRows = (db, where = '') => db.prepare(`SELECT vs.id, vs.visit_id, vs.status, vs.service_id, vs.sample_collected_at, vs.sync_origin,
+const screenRows = (db, where = '') => db.prepare(`SELECT vs.id, vs.visit_id, vs.status, vs.service_id, vs.sample_collected_at, vs.sync_origin, vs.lab_drawn_at, vs.lab_ready_at,
     ${localDate('vs.created_at')} AS created_at, ${localDate('vs.scheduled_at')} AS scheduled_at, s.name, s.specimen, s.is_lab
   FROM visit_services vs JOIN services s ON s.id = vs.service_id ${where}`).all()
   .map((r) => ({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab } }));

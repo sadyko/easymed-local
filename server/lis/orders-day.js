@@ -67,6 +67,7 @@ function todayLabels(db, t) {
                              UNION
                              SELECT pv.id FROM visits pv WHERE pv.patient_id IN (SELECT patient_id FROM today_lines WHERE patient_id IS NOT NULL))
                            SELECT vs.id, vs.visit_id, vs.status, vs.service_id, vs.sample_collected_at, vs.sync_origin, v.patient_id,
+                                  vs.lab_drawn_at, vs.lab_ready_at,
                                   ${localDate('vs.created_at')} AS created_at, ${localDate('vs.scheduled_at')} AS scheduled_at,
                                   ${localDate('v.visit_date')} AS visit_day,
                                   vs.created_at AS created_ts,
@@ -104,7 +105,8 @@ function todayLabels(db, t) {
   }
   // LAB_LATER_DRAW_V1 — поздний забор, как у карточки и приёма: создана — полный момент (created_at
   // здесь — местный день), взята — «Проба взята» или первый результат (MIN lab_results.created_at).
-  const draw = { createdAtOf: (r) => r.created_ts, drawnAtOf: (r) => drawnAt(r, r.first_result_at) };
+  // Ревью R6 (D-R6-1, D-R6-2) — «Проба взята» и «отпущена в лабораторию» — по часам сервера (мигр. 308).
+  const draw = { createdAtOf: (r) => r.created_ts, readyAtOf: (r) => r.lab_ready_at, drawnAtOf: (r) => drawnAt(r, r.first_result_at) };
   const out = [];
   for (const list of byPatient.values()) {
     const d = dayLabels(list, { deviceByService, skipIds, visitDateOf: (r) => r.visit_day, today: t, ...draw }).find((x) => x.day === t);
