@@ -161,6 +161,7 @@ function flagTag(f) {
 const refs = { container: null, list: null, emptyEl: null, totalEl: null, filterWrap: null, searchInp: null, panelsHost: null, statsHost: null, periodWrap: null, scopeWrap: null, tabId: null };
 const state = {
     rows: [],          // lab visit_services, newest first
+    labelRows: [],     // LAB_LATER_DRAW_V1 (ревью R7, F1) — ВСЕ лабораторные строки очереди, до фильтра показа (возвращённые без результата — тоже): по ним — этикетки и номера, как у сервера
     patientMap: {},    // visit_id -> { visit_date, patient }
     inBed: new Set(),  // LAB_PATIENT_ORIGIN_V1 — patient_id тех, кто сейчас в койке
     resultsByVs: {},   // visit_service_id -> lab_results rows (all analytes)
@@ -169,6 +170,7 @@ const state = {
     panelByService: {},// service_id -> lab_panels row
     slotsByService: {},// LAB_PANEL_DEDUP_V1 (ревью M2/L3) — service_id -> Map(имя показателя -> строк панели с этим именем)
     deviceByService: {},   // LAB_TUBE_LABEL_V1 — service_id -> прибор панели услуги (lab_panels.device_id), как у приёма
+    resultsKnown: true,    // LAB_LATER_DRAW_V1 (ревью R7, F1) — false: результаты не прочитались — моменты забора по первому результату неизвестны, этикетки пробирок не печатаются
     deptKindById: {},  // department_id -> kind   (LAB_SERVICE_ROUTING_V1)
     typeNameById: {},  // service_type_id -> name (LAB_SERVICE_ROUTING_V1)
     filter: 'open',
@@ -877,6 +879,16 @@ async function fetchAndPaint({ quiet = false, canSwap = null } = {}) {   // LIVE
         state.refundedKnown = refunded != null;
         const hideIdle = resultsFailed ? null : refunded;
         state.rows = withoutRefundedIdle(rows, hideIdle, resultsByVs);
+        // LAB_LATER_DRAW_V1 (ревью R7, F1) — этикетки и номера (заборы, номера групп, копии) — по ВСЕМ
+        // строкам, как у сервера (ingest.js patientDayDraws, orders-day.js): фильтр выше — только для
+        // списка. Было: возвращённая без результата утренняя строка уходила из byPatient — и её
+        // забор с номером группы вместе с ней: карточка печатала номер дня там, где приём ждал свою
+        // этикетку (и номер группы — другой строки).
+        state.labelRows = rows;
+        // Ревью R7 (F1) — моменты забора по первому результату (lineDrawnAt) — из этих же результатов:
+        // не прочитались — счёт заборов у карточки беднее, чем у сервера, и номер дня мог бы лечь на
+        // дневную пробирку. Этикеток пробирок не печатаем (printDayLabels), как без возвратов.
+        state.resultsKnown = !resultsFailed;
         state.patientMap = patientMap;
         state.resultsByVs = resultsByVs;
         state.slotsByService = slotsByService;   // LAB_PANEL_DEDUP_V1 (ревью L3)
@@ -901,6 +913,7 @@ async function fetchAndPaint({ quiet = false, canSwap = null } = {}) {   // LIVE
 
 function paintEmpty() {
     state.rows = [];
+    state.labelRows = [];   // LAB_LATER_DRAW_V1 (ревью R7, F1)
     state.patientMap = {};
     state.resultsByVs = {};
     state.inBed = new Set();
@@ -957,8 +970,10 @@ function paintRows() {
 
     // LAB_TUBE_LABEL_V1 — пробирки визита считаются по ВСЕМ его строкам в очереди,
     // а не по оставленным фильтром: номер этикетки не зависит от вкладки.
+    // LAB_LATER_DRAW_V1 (ревью R7, F1) — и не по фильтру возвратов: labelRows — все строки, как у сервера.
+    const labelRows = state.labelRows || state.rows;
     const byVisit = new Map();
-    for (const r of state.rows) {
+    for (const r of labelRows) {
         if (r.visit_id == null) continue;
         if (!byVisit.has(r.visit_id)) byVisit.set(r.visit_id, []);
         byVisit.get(r.visit_id).push(r);
@@ -967,7 +982,7 @@ function paintRows() {
     // строки всех его визитов этого здания (lab-tube.js patientDayKey), тоже из ВСЕХ строк
     // очереди. Карточки остаются по визиту (groupLabRows), номер у них общий.
     const byPatient = new Map();
-    for (const r of state.rows) {
+    for (const r of labelRows) {
         const k = patientDayKey(r, state.patientMap);
         if (!byPatient.has(k)) byPatient.set(k, []);
         byPatient.get(k).push(r);
@@ -1552,6 +1567,11 @@ function printDayLabels(days, patient, ownIds = null) {
         toast(tr('Не удалось проверить возвраты кассы — этикетки пробирок не печатаются. Этикетку строки печатают «Забор пробы» и «Печать этикетки».'), 'warn');
         return;
     }
+    // Ревью R7 (F1) — результаты не прочитались: моменты забора по первому результату неизвестны.
+    if (!state.resultsKnown) {
+        toast(tr('Не удалось прочитать результаты анализов — этикетки пробирок не печатаются. Этикетку строки печатают «Забор пробы» и «Печать этикетки».'), 'warn');
+        return;
+    }
     const who = { patientName: patient.full_name || '', mrn: patient.mrn || '' };
     const fresh = days.filter((d) => d.recent);
     const list = [];
@@ -1599,7 +1619,7 @@ function printDayLabels(days, patient, ownIds = null) {
 // прочитались — тоже номер строки (ревью U11, L4: номером дня могла бы оказаться
 // возвращённая строка; «Штрих-код» в этом случае не печатает вовсе).
 function printLabel(r, patient, days = []) {
-    const label = state.refundedKnown ? lineLabel(r.id, days) : null;
+    const label = state.refundedKnown && state.resultsKnown ? lineLabel(r.id, days) : null;   // ревью R7 (F1) — и результаты
     printBarcodeLabel({
         code: label ? label.code : labBarcodeValue(r.id),   // LAB_BARCODE_DIGITS_V1 — только цифры номера заказа
         patientName: patient.full_name || '',
