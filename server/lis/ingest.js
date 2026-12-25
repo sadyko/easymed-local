@@ -1037,7 +1037,8 @@ function patientDayLines(db, line, day) {
  * sample_collected_at), отпущена в лабораторию — lab_ready_at; строки «услуга возвращена» —
  * события забора и номера групп (dayDraws), в пробирки не идут (skip). phantom — номер строки не
  * в работе (отменена), напечатанный на пробирке: ей нужна лишь её группа (dayDraws phantomIds).
- * Ревью R7 (F2) — «услугу заменили» — lab_swapped_at (мигр. 309).
+ * Ревью R7 — «услугу заменили» — lab_swapped_at (мигр. 309, F2); заборы и группы — по модели
+ * прибора панели (lab_devices.profile, F3): тот же смысл «та же модель», что у orderSide выше.
  * @returns {{lines:object[], draws:Map<number,object>, days:object[], skip:Set<number>}|null}
  */
 function patientDayDraws(db, line, day, { phantom = null } = {}) {
@@ -1065,13 +1066,27 @@ function patientDayDraws(db, line, day, { phantom = null } = {}) {
       services: { name: r.service_name, specimen: r.service_specimen, is_lab: r.is_lab, tube_color: m.tube_color } };
   });
   const skip = new Set(refundedOpenLineIds(db, ids));
+  const profiles = deviceProfiles(db, panels);   // ревью R7 (F3)
   const opts = {
     deviceByService: tubeDeviceMap(panels), skipIds: skip,
     visitDateOf: (r) => r.visit_day, today: today(db),
     createdAtOf: (r) => r.created_ts, readyAtOf: (r) => r.lab_ready_at, drawnAtOf: (r) => drawnAt(r, r.first_result_at),
+    profileOf: (id) => profiles.get(Number(id)) || null,
     phantomIds: phantom != null ? new Set([Number(phantom)]) : null,
   };
   return { lines, draws: dayDraws(rows, opts), days: dayLabels(rows, { ...opts, phantomIds: null }), skip };
+}
+
+/**
+ * LAB_LATER_DRAW_V1 (ревью R7, F3) — модели приборов панелей: lab_devices.id → profile (пустой —
+ * не в карте: прибор сам себе модель). Те же приборы, что у tubeDeviceMap(panels).
+ * @returns {Map<number, string>}
+ */
+export function deviceProfiles(db, panels) {
+  const ids = [...new Set((panels || []).map((p) => p.device_id).filter((x) => x != null))];
+  if (!ids.length) return new Map();
+  const rows = db.prepare(`SELECT id, profile FROM lab_devices WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids);
+  return new Map(rows.filter((r) => r.profile != null && String(r.profile).trim() !== '').map((r) => [Number(r.id), String(r.profile)]));
 }
 
 /**

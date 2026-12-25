@@ -375,6 +375,8 @@ function optsOf(opts) {
  * opts.phantomIds — строки не в работе, которым нужна лишь их группа (приём по напечатанному
  * номеру отменённой строки): забор — не событие, номером группы не бывают.
  * Ревью R7 (F2) — услугу заменили — opts.swappedAtOf(row) (по умолчанию lab_swapped_at, мигр. 309).
+ * Ревью R7 (F3) — модель прибора — opts.profileOf(deviceId) (lab_devices.profile; нет — сам прибор):
+ * заборы и группы — по модели, как приём кормит строку с любого прибора той же модели.
  * @returns {Map<number, {idx:number, group:string, anchorId:number, day:string}>}
  */
 export function dayDraws(rows, opts = {}) {
@@ -383,6 +385,7 @@ export function dayDraws(rows, opts = {}) {
     const createdAtOf = typeof opts.createdAtOf === 'function' ? opts.createdAtOf : (r) => r.created_at;
     const readyAtOf = typeof opts.readyAtOf === 'function' ? opts.readyAtOf : (r) => r.lab_ready_at;
     const swappedAtOf = typeof opts.swappedAtOf === 'function' ? opts.swappedAtOf : (r) => r.lab_swapped_at;
+    const profileOf = typeof opts.profileOf === 'function' ? opts.profileOf : () => null;
     const phantom = opts.phantomIds instanceof Set ? opts.phantomIds : new Set();
     const byDay = new Map();
     for (const r of rows || []) {
@@ -396,6 +399,7 @@ export function dayDraws(rows, opts = {}) {
         byDay.get(day).push({
             id: Number(r.id),
             deviceId,
+            model: deviceId == null ? null : profileOf(deviceId),
             createdAt: createdAtOf(r),
             readyAt: readyAtOf(r),
             swappedAt: swappedAtOf(r),

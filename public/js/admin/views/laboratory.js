@@ -170,6 +170,8 @@ const state = {
     panelByService: {},// service_id -> lab_panels row
     slotsByService: {},// LAB_PANEL_DEDUP_V1 (ревью M2/L3) — service_id -> Map(имя показателя -> строк панели с этим именем)
     deviceByService: {},   // LAB_TUBE_LABEL_V1 — service_id -> прибор панели услуги (lab_panels.device_id), как у приёма
+    profileByDevice: new Map(),   // LAB_LATER_DRAW_V1 (ревью R7, F3) — lab_devices.id -> profile (модель прибора), как у приёма
+    analyzersKnown: true,  // LAB_LATER_DRAW_V1 (ревью R7, F3) — false: панели или приборы не прочитались — этикетки пробирок не печатаются
     resultsKnown: true,    // LAB_LATER_DRAW_V1 (ревью R7, F1) — false: результаты не прочитались — моменты забора по первому результату неизвестны, этикетки пробирок не печатаются
     deptKindById: {},  // department_id -> kind   (LAB_SERVICE_ROUTING_V1)
     typeNameById: {},  // service_type_id -> name (LAB_SERVICE_ROUTING_V1)
@@ -718,7 +720,7 @@ async function fetchAndPaint({ quiet = false, canSwap = null } = {}) {   // LIVE
     paintScopeSwitch();
 
     try {
-        const [{ data: vsOpen, error: vsErr }, { data: vsDone }, { data: panels }, deptsRes, typesRes] = await Promise.all([
+        const [{ data: vsOpen, error: vsErr }, { data: vsDone }, { data: panels, error: panelsErr }, deptsRes, typesRes, devicesRes] = await Promise.all([
             // LAB_QUEUE_NO_TRUNCATION_V1 — открытую работу НЕ обрезаем.
             //
             // Здесь стоял один запрос с .limit(400) по убыванию id, и этого
@@ -764,6 +766,9 @@ async function fetchAndPaint({ quiet = false, canSwap = null } = {}) {   // LIVE
             // services(departments(kind), service_types(name)) becomes these instead.
             supabase.from('departments').select('id, name, kind').limit(200),
             supabase.from('service_types').select('id, name').limit(200),
+            // LAB_LATER_DRAW_V1 (ревью R7, F3) — модели приборов: приём кормит строку с любого прибора той
+            // же модели (ingest.js orderSide), и заборы считаются по модели (shared/lab-draw.js drawKey).
+            supabase.from('lab_devices').select('id, profile'),
         ]);
         if (token !== lastFetchToken) return;
         const vsData = (vsOpen || []).concat(vsDone || []);
@@ -775,6 +780,14 @@ async function fetchAndPaint({ quiet = false, canSwap = null } = {}) {   // LIVE
             if (p.service_id != null) state.panelByService[p.service_id] = p;
         }
         state.deviceByService = tubeDeviceMap(panels);   // LAB_TUBE_LABEL_V1
+        // LAB_LATER_DRAW_V1 (ревью R7, F3) — модель прибора; без неё (не прочиталось) карточка не знает,
+        // какие строки — поздний забор, и этикеток пробирок не печатает (printDayLabels): при сомнении —
+        // не общий номер. Панели — то же: без них у строки нет прибора вовсе.
+        const devicesErr = !devicesRes || devicesRes.error;
+        state.profileByDevice = new Map(((devicesRes && devicesRes.data) || [])
+            .filter((d) => d && d.id != null && d.profile != null && String(d.profile).trim() !== '')
+            .map((d) => [Number(d.id), String(d.profile)]));
+        state.analyzersKnown = !panelsErr && !devicesErr;
         state.deptKindById = deptKindMap(deptsRes && deptsRes.data);
         state.typeNameById = typeNameMap(typesRes && typesRes.data);
 
@@ -1514,7 +1527,9 @@ function cardLabels(g, byVisit, byPatient) {
     }
     // LAB_LATER_DRAW_V1 — drawnAtOf: строки, назначенные после забора пробирки их прибора, —
     // своя этикетка (lab-tube.js dayLabels own 'later'); тот же расчёт у приёма.
-    const opts = { deviceByService: state.deviceByService, skipIds: state.refundedIds, visitDateOf, drawnAtOf: lineDrawnAt };
+    // Ревью R7 (F3) — profileOf: заборы и группы — по модели прибора, как у приёма.
+    const opts = { deviceByService: state.deviceByService, skipIds: state.refundedIds, visitDateOf, drawnAtOf: lineDrawnAt,
+        profileOf: (id) => (state.profileByDevice instanceof Map ? state.profileByDevice.get(Number(id)) : null) || null };
     const mine = (x) => x.rowIds.some((id) => ownIds.has(id));
     const tubes = [];
     const days = [];
@@ -1565,6 +1580,12 @@ function lineDrawnAt(r) {
 function printDayLabels(days, patient, ownIds = null) {
     if (!state.refundedKnown) {
         toast(tr('Не удалось проверить возвраты кассы — этикетки пробирок не печатаются. Этикетку строки печатают «Забор пробы» и «Печать этикетки».'), 'warn');
+        return;
+    }
+    // LAB_LATER_DRAW_V1 (ревью R7, F3) — панели или модели приборов не прочитались: поздний забор не
+    // посчитать — общий номер мог бы лечь на дневную пробирку. Номер строки печатают кнопки строки.
+    if (!state.analyzersKnown) {
+        toast(tr('Не удалось прочитать настройку анализаторов — этикетки пробирок не печатаются. Этикетку строки печатают «Забор пробы» и «Печать этикетки».'), 'warn');
         return;
     }
     // Ревью R7 (F1) — результаты не прочитались: моменты забора по первому результату неизвестны.
@@ -1619,7 +1640,7 @@ function printDayLabels(days, patient, ownIds = null) {
 // прочитались — тоже номер строки (ревью U11, L4: номером дня могла бы оказаться
 // возвращённая строка; «Штрих-код» в этом случае не печатает вовсе).
 function printLabel(r, patient, days = []) {
-    const label = state.refundedKnown && state.resultsKnown ? lineLabel(r.id, days) : null;   // ревью R7 (F1) — и результаты
+    const label = state.refundedKnown && state.analyzersKnown && state.resultsKnown ? lineLabel(r.id, days) : null;   // ревью R7 (F1, F3) — и настройка анализаторов, и результаты
     printBarcodeLabel({
         code: label ? label.code : labBarcodeValue(r.id),   // LAB_BARCODE_DIGITS_V1 — только цифры номера заказа
         patientName: patient.full_name || '',

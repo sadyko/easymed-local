@@ -9,6 +9,7 @@
 // что и вопрос об одной пробирке: что приём не примет, в список не идёт (в том
 // числе «неоднозначно» — пробирки повторного забора и мочи со своими этикетками).
 import { worklistLines, mergeLineCodes } from './ingest.js';   // mergeLineCodes: LAB_PATIENT_BARCODE_V1
+import { deviceProfiles } from './ingest.js';   // LAB_LATER_DRAW_V1 (ревью R7, F3) — модели приборов панелей, как у приёма
 import { dayLabels, tubeDeviceMap, TUBE_STATUSES, patientDayKey } from '../../public/js/admin/views/lab-tube.js';   // patientDayKey: LAB_PATIENT_BARCODE_V1
 import { drawnAt } from '../../public/js/shared/lab-draw.js';   // LAB_LATER_DRAW_V1 — момент забора строки, как у карточки и приёма
 import { isLabService, deptKindMap, typeNameMap } from '../../public/js/admin/views/lab-service.js';
@@ -106,8 +107,11 @@ function todayLabels(db, t) {
   // LAB_LATER_DRAW_V1 — поздний забор, как у карточки и приёма: создана — полный момент (created_at
   // здесь — местный день), взята — «Проба взята» или первый результат (MIN lab_results.created_at).
   // Ревью R6 (D-R6-1, D-R6-2) — «Проба взята» и «отпущена в лабораторию» — по часам сервера (мигр. 308).
-  // Ревью R7 (F2) — «услугу заменили» — lab_swapped_at строки (мигр. 309): dayDraws берёт его сам.
-  const draw = { createdAtOf: (r) => r.created_ts, readyAtOf: (r) => r.lab_ready_at, drawnAtOf: (r) => drawnAt(r, r.first_result_at) };
+  // Ревью R7 — «услугу заменили» — lab_swapped_at строки (мигр. 309, F2: dayDraws берёт его сам);
+  // заборы и группы — по модели прибора (F3): profileOf — как у приёма (ingest.js deviceProfiles).
+  const profiles = deviceProfiles(db, panels);
+  const draw = { createdAtOf: (r) => r.created_ts, readyAtOf: (r) => r.lab_ready_at, drawnAtOf: (r) => drawnAt(r, r.first_result_at),
+    profileOf: (id) => profiles.get(Number(id)) || null };
   const out = [];
   for (const list of byPatient.values()) {
     const d = dayLabels(list, { deviceByService, skipIds, visitDateOf: (r) => r.visit_day, today: t, ...draw }).find((x) => x.day === t);

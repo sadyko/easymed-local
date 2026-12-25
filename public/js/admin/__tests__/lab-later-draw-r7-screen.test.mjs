@@ -1,4 +1,4 @@
-// LAB_LATER_DRAW_V1 — ревью R7 (F1, F1b): настоящий экран лаборатории на настоящем сервере
+// LAB_LATER_DRAW_V1 — ревью R7 (F1, F1b, F3): настоящий экран лаборатории на настоящем сервере
 // (lab-real-app-harness.mjs). docs/specs/2026-12-24-lab-tube-colors-design.md, раздел «R7».
 //
 // F1, F1b. Карточка прятала из списка строки «услуга возвращена» без результата (withoutRefundedIdle)
@@ -7,6 +7,8 @@
 // и при повторной печати — номер другой строки. Теперь этикетки — по ВСЕМ строкам очереди (labelRows),
 // фильтр — только для списка. Результаты не прочитались — моменты забора по первому результату
 // неизвестны: этикеток пробирок нет (как без возвратов), а набор строк — тот же.
+// F3. Два прибора одной модели: заборы и группы — по модели (lab_devices.profile), как у приёма.
+// Не прочиталась настройка анализаторов — этикеток пробирок нет (при сомнении — не общий номер).
 // Пациент «Пробный Пётр» (выдуманный), номера выдуманные.
 process.env.TZ = 'Asia/Tashkent';
 import { test } from 'node:test';
@@ -110,4 +112,30 @@ test('R7 F1: результаты не прочитались — утренни
   assert.deepEqual([...new Set(shown)], ['101', '102'], 'строки списка');
   assert.deepEqual(await printDay(app.root), [], 'карточка напечатала бы номер дня на дневную пробирку');
   assert.ok(toasts.some((m) => m.includes('Не удалось прочитать результаты анализов')), JSON.stringify(toasts));
+});
+
+test('R7 F3: два BC-780 (RET — на втором) — карточка печатает свою этикетку дневной пробирки, как приём', async (t) => {
+  const app = await mount((db) => {
+    base(db);
+    db.exec(`INSERT INTO lab_devices (id, name, profile, transport, host, port, enabled, discovered, added, model_confirmed, orders_out)
+               VALUES (5, 'BC-780 (2)', 'mindray-bc-780', 'mllp', '10.0.0.51', NULL, 1, 0, 1, 1, 1);
+             UPDATE lab_panels SET device_id = 5 WHERE id = 46;
+             UPDATE lab_panel_analytes SET device_code_confirmed_device_id = 5 WHERE panel_id = 46;
+             INSERT INTO visit_services (id, visit_id, service_id, status, created_at, sample_collected_at, lab_drawn_at) VALUES
+               ${MORNING}, (102, 21, 46, 'queued', ${AT(600)}, NULL, NULL), (103, 21, 49, 'queued', ${AT(610)}, NULL, NULL);`);
+  });
+  t.after(() => app.close());
+  assert.deepEqual(await printDay(app.root), ['00000102', '90000101'], 'RET (№ 5) и HGB (№ 3) — одна дневная пробирка');
+  assert.deepEqual(server(app.db, '00000102'), [['RET', 'HGB'], [102, 103]], 'приём по своей этикетке');
+});
+
+test('R7 F3: настройка анализаторов не прочиталась — этикеток пробирок нет, сказано почему', async (t) => {
+  const app = await mount((db) => {
+    base(db);
+    db.exec(`INSERT INTO visit_services (id, visit_id, service_id, status, created_at, sample_collected_at, lab_drawn_at) VALUES
+      ${MORNING}, (102, 21, 46, 'queued', ${AT(600)}, NULL, NULL);`);
+  }, { fail: 'lab_devices' });
+  t.after(() => app.close());
+  assert.deepEqual(await printDay(app.root), [], 'напечатано без моделей приборов');
+  assert.ok(toasts.some((m) => m.includes('Не удалось прочитать настройку анализаторов')), 'не сказано почему: ' + JSON.stringify(toasts));
 });

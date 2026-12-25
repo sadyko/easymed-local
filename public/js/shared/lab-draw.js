@@ -54,6 +54,11 @@
 //     неё — забор прежнего анализа, и ограничением счёта новому анализу он не служит.
 //   • ВИЗИТ ПЕРЕНЕСЛИ, КАРТЫ ОБЪЕДИНИЛИ (F2c). База ставит lab_ready_at невзятым строкам
 //     визита, чей местный день или пациент сменился (мигр. 309) — правило здесь то же.
+//   • ДВА ПРИБОРА ОДНОЙ МОДЕЛИ (F3). Приём кормит строку с любого из них (ingest.js orderSide:
+//     «та же модель» — lab_devices.profile), поэтому и заборы считаются по модели: drawKey —
+//     профиль прибора, без профиля — сам прибор. Им же — группа и её номер: утренняя пробирка
+//     одного BC-780 — событие и для анализа на втором, а дневные анализы обоих — одна пробирка
+//     (один забор, один номер), как их и кормит приём.
 
 /** Момент (мс) из ISO-времени базы ('YYYY-MM-DDTHH:MM:SSZ') или Date; null — не момент (пусто, один день без времени, мусор). */
 export function momentOf(value) {
@@ -124,19 +129,33 @@ export function orderedAt(createdAt, readyAt = null, swappedAt = null) {
 }
 
 /**
+ * Ревью R7 (F3) — ключ счёта заборов и группы: модель прибора (lab_devices.profile), без
+ * профиля — сам прибор. Тот же смысл «та же модель», что у приёма (ingest.js orderSide: панель
+ * другого прибора кормится, когда профиль отправителя равен профилю прибора панели).
+ * @param {any} deviceId  прибор панели услуги (null — без прибора)
+ * @param {string|null} [profile]  его lab_devices.profile
+ * @returns {string|null}
+ */
+export function drawKey(deviceId, profile = null) {
+    if (deviceId == null || deviceId === '') return null;
+    const p = profile == null ? '' : String(profile).trim();
+    return p ? 'm:' + p : String(deviceId);
+}
+
+/**
  * Поздние заборы строк ОДНОГО дня пациента.
- * @param {Array<{id:number|string, deviceId:any, createdAt:any, readyAt?:any, swappedAt?:any, drawnAt:any, urine?:boolean, phantom?:boolean}>} lines
- *        строки дня пациента: прибор панели услуги (null — без прибора), когда создана, когда
- *        отпущена в лабораторию (readyAt), когда заменили услугу (swappedAt, мигр. 309), когда
- *        взята (drawnAt выше), моча ли; phantom — строка не в работе (отменена), которой нужна
- *        лишь её группа (приём по напечатанному номеру): её забор — не событие, номером группы
- *        она не бывает
+ * @param {Array<{id:number|string, deviceId:any, model?:string|null, createdAt:any, readyAt?:any, swappedAt?:any, drawnAt:any, urine?:boolean, phantom?:boolean}>} lines
+ *        строки дня пациента: прибор панели услуги (null — без прибора) и его модель (model —
+ *        lab_devices.profile, drawKey), когда создана, когда отпущена в лабораторию (readyAt),
+ *        когда заменили услугу (swappedAt, мигр. 309), когда взята (drawnAt выше), моча ли;
+ *        phantom — строка не в работе (отменена), которой нужна лишь её группа (приём по
+ *        напечатанному номеру): её забор — не событие, номером группы она не бывает
  * @returns {Map<number, {idx:number, group:string, anchorId:number}>}  у каждой строки с прибором;
- *          idx 0 — номер дня; group — прибор + idx + моча/не моча; anchorId — меньший номер строки
- *          группы (кроме phantom; у группы только из phantom — её номер)
+ *          idx 0 — номер дня; group — модель прибора (drawKey) + idx + моча/не моча; anchorId —
+ *          меньший номер строки группы (кроме phantom; у группы только из phantom — её номер)
  */
 export function laterDraws(lines) {
-    const list = (lines || []).filter((l) => l && l.id != null && l.deviceId != null && l.deviceId !== '')
+    const list = (lines || []).filter((l) => l && l.id != null && drawKey(l.deviceId, l.model) != null)
         .map((l) => {
             let drawn = momentOf(l.drawnAt);
             // Ревью R7 (F2) — забор раньше замены услуги — прежнего анализа (drawnAt его уже не
@@ -146,7 +165,7 @@ export function laterDraws(lines) {
             const ordered = momentOf(orderedAt(l.createdAt, l.readyAt, l.swappedAt));
             // Счёт — до раньшего из «назначена» и «взята сама»: взятая первой пробиркой — номер дня.
             const cut = ordered == null ? drawn : drawn == null ? ordered : Math.min(ordered, drawn);
-            return { id: Number(l.id), dev: String(l.deviceId), cut, drawn, urine: !!l.urine, phantom: !!l.phantom };
+            return { id: Number(l.id), dev: drawKey(l.deviceId, l.model), cut, drawn, urine: !!l.urine, phantom: !!l.phantom };
         });
     const out = new Map();
     for (const l of list) {

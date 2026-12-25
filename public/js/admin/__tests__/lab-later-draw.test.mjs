@@ -15,6 +15,7 @@ process.env.TZ = 'Asia/Tashkent';
 const { default: test } = await import('node:test');
 const { default: assert } = await import('node:assert/strict');
 const { momentOf, drawnAt, orderedAt, laterDraws } = await import('../../shared/lab-draw.js');
+const { drawKey } = await import('../../shared/lab-draw.js');   // ревью R7 (F3)
 const { dayLabels, dayDraws, lineLabelCode } = await import('../views/lab-tube.js');
 
 const TODAY = '2026-12-24';
@@ -305,6 +306,15 @@ test('R7 orderedAt (F2): назначена — позднее из «созда
     assert.equal(orderedAt(T('03:00'), T('03:10')), T('03:10'), 'без замены — как прежде');
 });
 
+test('R7 drawKey (F3): модель прибора (lab_devices.profile), без профиля — сам прибор; без прибора — нет', () => {
+    assert.equal(drawKey(3, 'mindray-bc-780'), 'm:mindray-bc-780');
+    assert.equal(drawKey(5, 'mindray-bc-780'), drawKey(3, 'mindray-bc-780'), 'два BC-780 — одна модель');
+    assert.equal(drawKey(3, null), '3');
+    assert.equal(drawKey(3, '  '), '3');
+    assert.equal(drawKey(null, 'mindray-bc-780'), null);
+    assert.equal(drawKey('', null), null);
+});
+
 test('R7 laterDraws (F2): заменили после утреннего забора — поздний, даже если строка «создана» и оплачена утром; её собственный утренний забор (прежний анализ) — не ограничение', () => {
     const m = laterDraws([
         { id: 101, deviceId: 3, createdAt: T('03:00'), readyAt: T('03:10'), drawnAt: T('04:00') },                       // утренний ОАК, взят
@@ -321,6 +331,20 @@ test('R7 laterDraws (F2): заменили после утреннего заб�
     assert.equal(early.get(102).idx, 0);
 });
 
+test('R7 laterDraws (F3): два прибора одной модели — заборы и группа по модели; без профиля — по прибору, как прежде', () => {
+    const lines = (model5) => [
+        { id: 101, deviceId: 3, model: 'mindray-bc-780', createdAt: T('03:00'), drawnAt: T('04:00') },   // ОАК — BC-780 № 3
+        { id: 102, deviceId: 5, model: model5, createdAt: T('09:00'), drawnAt: null },                     // RET — панель на BC-780 № 5
+        { id: 103, deviceId: 3, model: 'mindray-bc-780', createdAt: T('09:10'), drawnAt: null },          // HGB — № 3
+    ];
+    const m = laterDraws(lines('mindray-bc-780'));
+    assert.deepEqual([m.get(102).idx, m.get(103).idx], [1, 1], 'утренняя пробирка № 3 — забор и для анализа на № 5');
+    assert.equal(m.get(102).group, m.get(103).group, 'дневные анализы обоих — одна пробирка (приём кормит любой из них)');
+    assert.deepEqual([m.get(102).group, m.get(102).anchorId], ['dm:mindray-bc-780|1|o', 102]);
+    const other = laterDraws(lines(null));   // у № 5 профиля нет — прибор сам себе модель
+    assert.deepEqual([other.get(102).idx, other.get(102).group], [0, 'd5|0|o']);
+});
+
 test('R7 dayDraws (F2): lab_swapped_at строки — по умолчанию из строки; swappedAtOf — своё', () => {
     const rows = [
         row(101, CBC, 'collected', T('03:00'), { sample_collected_at: T('04:00'), lab_drawn_at: T('04:00') }),
@@ -328,4 +352,17 @@ test('R7 dayDraws (F2): lab_swapped_at строки — по умолчанию 
     ];
     assert.equal(dayDraws(rows, opts()).get(102).idx, 1, 'заменена в 09:00 — после утреннего забора');
     assert.equal(dayDraws(rows, opts({ swappedAtOf: () => null })).get(102).idx, 0, 'без замены — «назначена» утром');
+});
+
+test('R7 dayDraws (F3): profileOf — модель прибора панели; без него — сам прибор', () => {
+    const rows = [
+        row(101, CBC, 'collected', T('03:00'), { sample_collected_at: T('04:00'), lab_drawn_at: T('04:00') }),
+        { ...row(102, RET, 'queued', T('09:00')), service_id: 47 },   // панель — на BC-780 № 5
+        row(103, CBC, 'queued', T('09:10'), { service_id: 49 }),       // № 3
+    ];
+    const o = opts({ deviceByService: { ...DEV, 47: 5, 49: 3 } });
+    let m = dayDraws(rows, o);
+    assert.deepEqual([m.get(102).idx, m.get(103).idx], [0, 1], 'без моделей № 5 — свой прибор');
+    m = dayDraws(rows, { ...o, profileOf: (id) => ({ 3: 'mindray-bc-780', 5: 'mindray-bc-780' })[id] || null });
+    assert.deepEqual([m.get(102).idx, m.get(103).idx, m.get(103).anchorId], [1, 1, 102], 'с моделями — одна модель, одна дневная пробирка');
 });

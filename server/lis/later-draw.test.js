@@ -124,9 +124,11 @@ const screenRows = (db) => db.prepare(`SELECT vs.id, vs.visit_id, vs.status, vs.
   .map((r) => ({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab, tube_color: r.tube_color } }));
 /**
  * Этикетки дня — как их печатает карточка (laboratory.js cardLabels): все строки ключа пациента и здания.
+ * Ревью R7 (F3) — и модели приборов (lab_devices.profile, profileOf), как у карточки и приёма.
  */
 function card(db, lineId) {
   const t = today(db);
+  const profiles = new Map(db.prepare("SELECT id, profile FROM lab_devices WHERE COALESCE(profile, '') <> ''").all().map((d) => [d.id, d.profile]));
   const patientMap = Object.fromEntries(db.prepare(`SELECT id, ${localDate('visit_date')} AS visit_date, patient_id FROM visits`).all()
     .map((v) => [v.id, { visit_date: v.visit_date, patient: { id: v.patient_id } }]));
   const rows = screenRows(db);
@@ -137,6 +139,7 @@ function card(db, lineId) {
     skipIds: new Set(refundedOpenLineIds(db, rows.map((r) => r.id))),
     visitDateOf: (r) => (patientMap[r.visit_id] || {}).visit_date || null, today: t,
     createdAtOf: (r) => r.created_ts, drawnAtOf: (r) => drawnAt(r, r.first_result_at),
+    profileOf: (id) => profiles.get(Number(id)) || null,
   });
   return { days, day: days.find((d) => d.rowIds.includes(lineId)) };
 }
@@ -625,8 +628,8 @@ test('R6 (находка 6, D-R6-5): своя этикетка позднего 
   plain.close();
 });
 
-// ═══ Ревью R7 (2026-12-25) — строка стала другим заказом / пришла в день позже ═══
-// Пробы ревьюера R7 (F2, F2b, F2c) — с ожиданием по правилу «при сомнении своя этикетка»:
+// ═══ Ревью R7 (2026-12-25) — строка стала другим заказом / пришла в день позже; два прибора одной модели ═══
+// Пробы ревьюера R7 (F2, F2b, F2c, F3) — с ожиданием по правилу «при сомнении своя этикетка»:
 // лишняя этикетка безвредна, общий номер кладёт дневную кровь в утренний заказ.
 const CASHIER = { id: 9, role: 'cashier', full_name: 'Кассир' };
 const REGISTRAR = { id: 7, role: 'registrar', full_name: 'Регистратор' };
@@ -754,4 +757,36 @@ test('R7 (класс F2c): объединение карт — визит вто
   db.transaction(() => mergeRows(db, 7, 8))();
   assert.equal(db.prepare('SELECT patient_id FROM visits WHERE id = 30').get().patient_id, 7);
   assert.deepEqual(ownOf(card(db, 102).day), [['00000102', 'later', [102]]]);
+});
+
+test('R7 F3: два BC-780 (панели разнесены) — RET, назначенная после забора ОАК, свой номер; дневные анализы обоих приборов — одна пробирка', () => {
+  const db = clinic();
+  db.exec(`INSERT INTO lab_devices (id, name, profile, transport, host, port, enabled, discovered, added, model_confirmed, orders_out)
+             VALUES (5, 'BC-780 (2)', 'mindray-bc-780', 'mllp', '10.0.0.51', NULL, 1, 0, 1, 1, 1);
+           UPDATE lab_panels SET device_id = 5 WHERE id = 46;
+           UPDATE lab_panel_analytes SET device_code_confirmed_device_id = 5 WHERE panel_id = 46;`);
+  line(db, 101, 20, 'cbc', { status: 'collected', at: 60, drawn: 120 });   // утренняя пробирка, ещё не прогнана
+  line(db, 102, 21, 'ret', { at: 600 });                                   // RET — панель на № 5
+  line(db, 103, 21, 'hgb', { at: 610 });                                   // HGB — № 3
+  const { day } = card(db, 102);
+  assert.deepEqual([day.code, ownOf(day)], ['90000101', [['00000102', 'later', [102, 103]]]], 'утренняя пробирка № 3 — не забор для RET на № 5');
+  assert.deepEqual(wl(db, '90000101', 3).lineIds, [101], 'вопрос по номеру дня — только утренний ОАК');
+  // Список дня (заказы прибору) — у каждого BC-780 панели обоих (та же модель, как у приёма); RET — со своей этикеткой.
+  const both = [['90000101', ['WBC', 'HGB']], ['00000102', ['RET', 'HGB']]];
+  assert.deepEqual([dayOf(db, 3), dayOf(db, 5)], [both, both], 'список дня каждого BC-780');
+  // Дневная пробирка со своей этикеткой на № 3 (режим ОАК + RET): RET (панель № 5 — та же модель) и HGB.
+  bc(db, '00000102', [['6690-2^WBC^LN', '9.90'], ['718-7^HGB^LN', '99'], ['RET', '1.5']]);
+  assert.equal(lastRow(db).status, 'applied', said(db));
+  assert.deepEqual([blank(db, 101), blank(db, 102), blank(db, 103)], [{}, { 'Ретикулоциты': '1.5' }, { 'Гемоглобин': '99' }], said(db));
+  bc(db, '90000101', CBC);
+  assert.deepEqual(blank(db, 101), { 'Лейкоциты': '7.25', 'Гемоглобин': '140' }, said(db));
+  // Без профиля у № 5 — прибор сам себе модель (и приём его не подменяет): как прежде.
+  const plain = clinic();
+  plain.exec(`INSERT INTO lab_devices (id, name, profile, transport, host, port, enabled, discovered, added, model_confirmed, orders_out)
+                VALUES (5, 'Анализатор', '', 'mllp', '10.0.0.51', NULL, 1, 0, 1, 0, 1);
+              UPDATE lab_panels SET device_id = 5 WHERE id = 46;`);
+  line(plain, 101, 20, 'cbc', { status: 'collected', at: 60, drawn: 120 });
+  line(plain, 102, 21, 'ret', { at: 600 });
+  assert.deepEqual(ownOf(card(plain, 102).day), []);
+  db.close(); plain.close();
 });
