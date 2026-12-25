@@ -125,6 +125,29 @@ test('находка клиники: «повтор» номера дня — «
   db.close();
 });
 
+test('как в клинике: XN-350 через переадресатор (провод LabPC) — «повтор» номера дня, «Привязать» с подставленным номером принимает новые значения', () => {
+  const db = openDb(SNAP);
+  db.exec(`INSERT INTO lab_devices (id, name, profile, transport, host, port, enabled, discovered, added, model_confirmed) VALUES
+             (5, 'XN-350', 'sysmex-xn-350', 'mllp', '10.0.0.70', NULL, 1, 0, 1, 1);
+           INSERT INTO services (id, name, is_lab, specimen) VALUES (47, 'ОАК (XN-350)', 1, 'Кровь');
+           INSERT INTO visit_services (id, visit_id, service_id, status, created_at) VALUES (101, 20, 47, 'queued', ${NOW});`);
+  bindPanel(db, { id: 47, serviceId: 47, deviceId: 5, name: 'ОАК', lines: [['WBC', 'Лейкоциты', 'WBC'], ['PLT', 'Тромбоциты', 'PLT']] });
+  // HL7 переадресателя для ASTM-прибора (new lis, src/astm/read.js toForwarderOru): MSH-4 «LabPC», номер — OBR-3.
+  const xn = (sample, rows) => ingestMessage(db, [`MSH|^~\\&|XN-350|LabPC|||20261225150000||ORU^R01|${++n}|P|2.3.1`, `OBR|1||${sample}`,
+    ...rows.map(([code, value, unit], i) => `OBX|${i + 1}|NM|${code}^^SYSMEX||${value}|${unit}||||||F`)].join('\r') + '\r', '10.0.0.70', 5);
+  xn('90000101', [['WBC', '13', '10*3/uL'], ['PLT', '231', '10*3/uL']]);
+  assert.equal(lastRow(db).status, 'applied', lastRow(db).detail);
+  xn('90000101', [['WBC', '8.77', '10*3/uL'], ['PLT', '231', '10*3/uL']]);
+  const m = lastRow(db);
+  assert.equal(m.status, 'unmapped');
+  assert.match(m.detail, /^повтор: значения отличаются от уже записанных \(Лейкоциты 13 → 8\.77\)/);
+  const r = lisMessageAttach(db, { id: m.id, ...prefill(m) }, ADMIN);
+  assert.equal(r.status, 'applied', r.detail);
+  assert.deepEqual(blank(db, 101), { 'Лейкоциты': '8.77', 'Тромбоциты': '231' });
+  assert.equal(tray(db).length, 0);
+  db.close();
+});
+
 test('номер дня кормит строки ДВУХ визитов (ОАК — во втором): скан берёт оба заказа пробирки; номер первой строки (ручная привязка) их не находит', () => {
   // 101 «Коагулограмма» (визит 20, прибор не кормит) — ключ дня; 102 ОАК и 103 «Ретикулоциты» — визит 21.
   const db = clinic([['coag', 20], ['cbc', 21], ['ret', 21]]);
