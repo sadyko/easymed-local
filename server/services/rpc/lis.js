@@ -134,6 +134,18 @@ export async function lisRestart(db, args, user) {
 }
 
 /**
+ * LIS_HELD_ATTACH_V1 — споры «повтор» строки лотка (lab_device_messages.disputes, JSON —
+ * match.js disputeOf): список { code, a, b }; не JSON, не список — споров нет.
+ */
+function disputesOf(text) {
+  if (text == null || text === '') return [];
+  try {
+    const list = JSON.parse(String(text));
+    return Array.isArray(list) ? list.filter((d) => d && typeof d === 'object' && d.code != null) : [];
+  } catch { return []; }
+}
+
+/**
  * Привязать сообщение из лотка к заказу вручную.
  *
  * Номер пробы набирают руками (решение D2), значит опечатка — штатное событие,
@@ -240,6 +252,18 @@ export function lisMessageAttach(db, args, user) {
   // ни было снято: прежняя проверка «снимается что-то» пропускала выданный
   // первый заказ (снимать нечего) — и строка разбиралась и уходила с заказа,
   // хотя пробу не принял никто.
+  // LIS_HELD_ATTACH_V1 — строка, которую держал «повтор» (N1): не принята (unmapped), при
+  // заказе и со спором СТРУКТУРОЙ (disputes — их пишет приём, не текст журнала). Лоток
+  // советует ей «Привязать» и подставляет её номер; номер дня и этикетка строки — 8 цифр,
+  // это скан (LAB_SCAN_BIND_V1), а скан шёл в приём, как прибор, и «повтор» держал снова:
+  // нажатие не принимало ничего. Скан такой строки — решение человека принять новые
+  // значения: приём снимает «повтор» со спора, который человек видел, и только в заказах
+  // той же пробирки (ingest.js acceptHeld). Этикетка другой пробирки — все ворота, как
+  // прежде. У серии (BS-200, A1000, LIS Proxy) спор тоже есть, но серия новое значение
+  // уже записала — её прогон «повтором» не держится, флаг ей ничего не меняет.
+  const heldDisputes = scan && msg.status === 'unmapped' && msg.visit_service_id != null ? disputesOf(msg.disputes) : [];
+  const acceptHeld = heldDisputes.length ? { acceptHeld: { orderId: Number(msg.visit_service_id), disputes: heldDisputes } } : {};
+
   return db.transaction(() => {
     const before = db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM lab_device_messages').get().m;
     // LIS_ANALYZER_LIST_V1 (ревью M4) — { touch: false }: сообщение пришло
@@ -247,7 +271,7 @@ export function lisMessageAttach(db, args, user) {
     // разбора лотка иначе выглядел бы «на связи».
     const report = {};
     const code = ingestMessage(db, msg.raw, msg.peer, msg.device_id,
-      { touch: false, ...(scan ? { scanLabel: args.label, scanFrom: msg.sample_id || '' } : { sampleIdOverride: vsId }), report });   // LAB_SCAN_BIND_V1
+      { touch: false, ...(scan ? { scanLabel: args.label, scanFrom: msg.sample_id || '', ...acceptHeld } : { sampleIdOverride: vsId }), report });   // LAB_SCAN_BIND_V1
     const accepted = report.status === 'applied' || (report.status === 'unmapped' && report.written > 0);
     // LAB_TUBE_ANCHOR_V1 (ревью выпуска 3.17.1, L1) — человек набрал номер «Проба»
     // карточки (номер первой услуги визита), а приём положил пробу в заказ
@@ -258,6 +282,13 @@ export function lisMessageAttach(db, args, user) {
     const toId = accepted && report.orderId != null ? Number(report.orderId) : vsId;
     const linkedElsewhere = msg.visit_service_id != null && Number(msg.visit_service_id) !== toId;
     if (linkedElsewhere && !accepted) {
+      // LIS_HELD_ATTACH_V1 — скан: номер заказа никто не набирал, и «Проверьте номер
+      // заказа» отсылало не туда. Отказ говорит, ЧТО сказал приём по этой этикетке
+      // (причина его строки — она откатывается вместе с привязкой).
+      if (scan) {
+        throw rpcT(LisError, 'Привязка не сделана: по этикетке {label} приём пробу не принял — {reason}. Значения в прежнем заказе не тронуты, строка осталась в лотке.',
+          { label: scannedLabel(args.label).value, reason: report.detail || 'в бланк не записано ни одного значения' }, 409);
+      }
       throw new LisError('Привязка не сделана: этот заказ пробу не принял — значения в прежнем заказе не тронуты, строка осталась в лотке. Проверьте номер заказа.', 409);
     }
     const back = takeBackValues(db, msg, toId);

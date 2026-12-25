@@ -37,6 +37,7 @@ import { readEnvelope } from './wire.js';
 import { BARCODE_DIGITS, labelBarcodeNumber } from './wire.js';   // LAB_BARCODE_DIGITS_V1 — штрихкод этикетки: 8 цифр
 import { forwarderLike } from './wire.js';   // LIS_PROXY_V1 (ревью I2/I3)   // LIS_VENDOR_EXACT_V1 (п. 6) — служебное сообщение к пациенту не идёт и при прямом вызове
 import { planTube, tubeOutcome, heldChangeText, resentText } from './match.js';   // LIS_VENDOR_EXACT_V1 — D3 (пробирка — услуги визита) и N1 (повтор)
+import { acceptedChangeText } from './match.js';   // LIS_HELD_ATTACH_V1 — «повтор» принят «Привязать»
 import { getProfile } from './profiles/index.js';
 import { PROXY_NOT_TUBE, PROXY_QUIET_PREFIX } from './lisproxy-form.js';   // LIS_PROXY_V1
 import { unusedText } from './match.js';   // LIS_PROXY_V1 — справка гематологии
@@ -1632,6 +1633,10 @@ function closeStaleRows(db, { sides, k, deviceId, msgId, profile }) {
  *        вручную». LIS_VENDOR_EXACT_V1 (N1) — и «повтор» не держит: человек
  *        принял новые значения.
  *        wire — провод назван явно (иначе — по MSH-4 и профилю прибора).
+ *        acceptHeld (LIS_HELD_ATTACH_V1) — «Привязать» строки лотка, которую
+ *        держал «повтор» (N1), сканом этикетки: { orderId, disputes } — заказ,
+ *        к которому строка привязана, и её споры (lab_device_messages.disputes).
+ *        Только при scanLabel: смотрите блок N1 ниже.
  */
 export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
   const manual = opts.sampleIdOverride != null;
@@ -1650,7 +1655,8 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
     const row = note ? { ...o, detail: o.detail ? o.detail + '; ' + note : note } : o;
     // LIS_PROXY_V1 — запрос LIS Proxy уже в журнале (записан до разбора): приём дописывает ту же строку.
     const id = recordMessage(db, opts.journalId != null ? { ...row, id: opts.journalId } : row);
-    if (opts.report) Object.assign(opts.report, { status: o.status, rowId: id });
+    // LIS_HELD_ATTACH_V1 — detail: причина приёма без пометки «привязано …» — отказ «Привязать» говорит её.
+    if (opts.report) Object.assign(opts.report, { status: o.status, rowId: id, detail: o.detail || '' });
     return id;
   };
 
@@ -1959,6 +1965,13 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
   // заказов не ищем: чей это прибор, не знает никто.
   const sides = [{ order, ...x, closed: refundedTube ? 'refunded' : isReleased(db, order.id) ? 'released' : '' }];   // REFUND_ANY_V1 (ревью B4)
   if (deviceId) sides.push(...(dayRest || siblingSides(db, order, ctx)));   // dayRest: LAB_ONE_BARCODE_V1 — строки дня визита любого материала
+  // LIS_HELD_ATTACH_V1 — «Привязать» строки лотка, которую держал «повтор» (N1), сканом
+  // этикетки (rpc/lis.js): это та же пробирка, если среди её заказов — заказ, к которому
+  // строка привязана; тогда спор, который человек видел в лотке (тот же код и те же два
+  // числа), — его решение принять новые значения (блок N1 ниже). Этикетка ДРУГОЙ пробирки
+  // (другой заказ, другой пациент) — все ворота, «повтор» тоже: принимать нечего.
+  const held0 = scan && opts.acceptHeld && Array.isArray(opts.acceptHeld.disputes) ? opts.acceptHeld : null;
+  const accepting = held0 && sides.some((s) => Number(s.order.id) === Number(held0.orderId)) ? held0.disputes : [];
   // Ревью S3, M-2 — общие коды строк дня до раскладки сняты: их значение не пишется никуда.
   const sharedObs = new Set(dayShared.map((a) => a.obs));
   const tube = planTube(sharedObs.size ? observations.filter((o) => !sharedObs.has(o)) : observations,
@@ -2036,20 +2049,30 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
       // заказ не пишется ничего — смешать в одном бланке два прогона нельзя;
       // сообщение — в лоток «повтор…», спор — структурой (disputes, как у
       // серии). Принять новые значения — «Привязать» (номер называет человек:
-      // manual). То же значение — повторная передача: не пишется, не спор;
+      // manual; LIS_HELD_ATTACH_V1 — или скан этикетки той же пробирки).
+      // То же значение — повторная передача: не пишется, не спор;
       // пустая строка бланка заполняется. Набранное руками — D6, как прежде.
       // У серии (BS-200, A1000) — её правило «повтор» (match.js planSeries).
+      // LIS_HELD_ATTACH_V1 — «повтор», принятый человеком (accepting выше): значение
+      // пишется, в журнале — что на что заменено. Спор, которого человек не видел (бланк
+      // изменился после той строки лотка, или код другой), держится, как прежде; заказ —
+      // целиком: есть хоть один такой спор — в этот заказ не пишется ничего (два прогона в
+      // одном бланке не смешиваются).
       const held = [];
       const dupes = [];
+      const taken = [];
       if (!seriesOn && !manual) {
         const now = analyzerValuesOf(db, O.id);
         const read = analyzerValuesOf(db, O.id, { reading: true });   // ревью S3, L-2 — полное 3.21 против округлённого чтения
         for (const f of plan.fills) {
           if (!now.has(f.analyte.name)) continue;
           const was = now.get(f.analyte.name);
-          if (sameValue(read.get(f.analyte.name), valueOf(f.obs))) dupes.push(f);
-          else held.push({ obs: f.obs, analyte: f.analyte, was: String(was).trim(), now: valueOf(f.obs) });
+          if (sameValue(read.get(f.analyte.name), valueOf(f.obs))) { dupes.push(f); continue; }
+          const c = { obs: f.obs, analyte: f.analyte, was: String(was).trim(), now: valueOf(f.obs) };
+          const seen = disputeOf({ analyte: c.analyte, was: [c.was], now: c.now });
+          (accepting.some((d) => sameDispute(d, seen)) ? taken : held).push(c);
         }
+        if (held.length) held.push(...taken.splice(0));
       }
       // LIS_REAL_ANALYZERS_V1 (ревью R2, п. 5) — значения прибора в бланке ДО
       // записи: против них судится «повтор» серии — в любом окне.
@@ -2078,7 +2101,8 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
       if (fanned) p = { ...p, unused: [] };
       // Ревью S3, M-2 — общий код пришёл, но «неоднозначно»: это не «не пришли».
       if (sharedObs.size) p = { ...p, missing: p.missing.filter((m) => !dayShared.some((a) => planObservations([a.obs], [m.analyte]).taken.length > 0)) };
-      const core = outcome(p, { lead: held.length ? [heldChangeText(held)] : [], info: dupes.length ? [resentText(dupes)] : [] });
+      const core = outcome(p, { lead: held.length ? [heldChangeText(held)] : [],
+        info: [...(taken.length ? [acceptedChangeText(taken)] : []), ...(dupes.length ? [resentText(dupes)] : [])] });   // taken: LIS_HELD_ATTACH_V1
       let status = held.length ? 'unmapped' : core.status;
       let detail = core.detail;
       let pending = false;

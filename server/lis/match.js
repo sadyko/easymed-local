@@ -229,12 +229,23 @@ const missingText = (missing) => 'не пришли: ' + list(missing.map(({ ana
 /**
  * LIS_VENDOR_EXACT_V1 (N1) — повтор у прибора без серии: новое сообщение меняет
  * значение прибора, уже записанное в черновик заказа. Ничего не пишется — в
- * лоток; «Привязать» принимает новые значения (приём с номером человека пишет).
+ * лоток; «Привязать» принимает новые значения (приём с номером человека пишет;
+ * LIS_HELD_ATTACH_V1 — и скан этикетки той же пробирки: acceptedChangeText ниже).
  * @param {Array<{analyte:object, was:string, now:string}>} changes
  */
 export function heldChangeText(changes) {
   return 'повтор: значения отличаются от уже записанных (' + list(changes.map((c) => c.analyte.name + ' ' + c.was + ' → ' + c.now))
     + ') — проверьте пробу; принять новые значения — «Привязать»';
+}
+
+/**
+ * LIS_HELD_ATTACH_V1 — «повтор» (N1) принят: человек нажал «Привязать» у строки лотка,
+ * которую держал «повтор», и отсканировал этикетку той же пробирки — значения заменены.
+ * В журнале — что на что, как в строке «повтор»: иначе замена была бы молчаливой.
+ * @param {Array<{analyte:object, was:string, now:string}>} changes
+ */
+export function acceptedChangeText(changes) {
+  return 'повтор принят («Привязать»): значения заменены (' + list(changes.map((c) => c.analyte.name + ' ' + c.was + ' → ' + c.now)) + ')';
 }
 
 /**
