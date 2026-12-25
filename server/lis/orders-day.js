@@ -69,6 +69,7 @@ function todayLabels(db, t) {
                              SELECT pv.id FROM visits pv WHERE pv.patient_id IN (SELECT patient_id FROM today_lines WHERE patient_id IS NOT NULL))
                            SELECT vs.id, vs.visit_id, vs.status, vs.service_id, vs.sample_collected_at, vs.sync_origin, v.patient_id,
                                   vs.lab_drawn_at, vs.lab_ready_at, vs.lab_swapped_at,
+                                  vs.lab_card_moved_at, vs.lab_card_moved_from, vs.lab_card_moved_drawn,
                                   ${localDate('vs.created_at')} AS created_at, ${localDate('vs.scheduled_at')} AS scheduled_at,
                                   ${localDate('v.visit_date')} AS visit_day,
                                   vs.created_at AS created_ts,

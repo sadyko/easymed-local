@@ -569,6 +569,7 @@ export async function mountLabDevices(container) {
             case 'empty': return tr('ждущих проб нет');
             case 'stale': return tr('номер старого или закрытого заказа');
             case 'done': return tr('все анализы пробирки уже выполнены — повтор: «Повторить анализ» в лаборатории');   // LAB_RERUN_V1
+            case 'merged': return tr('карты пациента объединены — номер напечатан для прежней карты: пробу привяжите вручную («Привязать»)');   // LAB_MERGE_TRAY_V1
             default: return tr('заказ не в работе лаборатории');
         }
     }

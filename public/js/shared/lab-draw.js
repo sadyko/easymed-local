@@ -143,8 +143,37 @@ export function drawKey(deviceId, profile = null) {
 }
 
 /**
+ * LAB_MERGE_TRAY_V1 (решение владельца 2026-12-25) — строка пришла с другой карты: визит строки перешёл
+ * к этой карте при объединении карт (мигр. 311, lab_card_moved_at — у строк, которые были у визита в тот
+ * момент). Ключ перехода «прежняя карта@момент»; '' — строка этой карты (и заведённая после объединения).
+ * @param {{lab_card_moved_at?:string|null, lab_card_moved_from?:number|null}} line
+ * @returns {string}
+ */
+export function cardMoveKey(line) {
+    const at = line ? filled(line.lab_card_moved_at) : null;
+    return at ? String(line.lab_card_moved_from == null ? '' : line.lab_card_moved_from) + '@' + at : '';
+}
+
+/**
+ * LAB_MERGE_TRAY_V1 — когорта заборов строки: взятая на пробирку прежней карты ДО объединения
+ * (lab_card_moved_drawn = 1) — её переход (cardMoveKey); прочие — '' (строки этой карты и невзятые
+ * строки, пришедшие с другой: они — как новые назначения этой карты, мигр. 309 дала им «отпущена»
+ * моментом объединения). Заборы считаются только внутри когорты (laterDraws): у двух карт — две
+ * истории заборов, и пробирка одной карты другой не событие.
+ */
+export function mergeCohortOf(line) {
+    return line && Number(line.lab_card_moved_drawn) === 1 ? cardMoveKey(line) : '';
+}
+
+/**
  * Поздние заборы строк ОДНОГО дня пациента.
- * @param {Array<{id:number|string, deviceId:any, model?:string|null, createdAt:any, readyAt?:any, swappedAt?:any, drawnAt:any, urine?:boolean, phantom?:boolean}>} lines
+ * LAB_MERGE_TRAY_V1 (решение владельца 2026-12-25) — объединение карт: cohort — когорта заборов строки
+ * (mergeCohortOf: взятые на пробирку прежней карты до объединения — свой переход, прочие — ''): заборы
+ * другой когорты строке не события, и группа — со своей когортой (утренний ОАК оставленной карты остаётся
+ * номером дня, хотя дубль сдал кровь раньше). moved — строка пришла с другой карты (cardMoveKey): номер
+ * группы — строка без него, если такая есть, — номер, напечатанный после объединения, не совпадает с
+ * номером прежней карты на её пробирках. Без них — как прежде.
+ * @param {Array<{id:number|string, deviceId:any, model?:string|null, createdAt:any, readyAt?:any, swappedAt?:any, drawnAt:any, urine?:boolean, phantom?:boolean, cohort?:string, moved?:boolean}>} lines
  *        строки дня пациента: прибор панели услуги (null — без прибора) и его модель (model —
  *        lab_devices.profile, drawKey), когда создана, когда отпущена в лабораторию (readyAt),
  *        когда заменили услугу (swappedAt, мигр. 309), когда взята (drawnAt выше), моча ли;
@@ -165,25 +194,28 @@ export function laterDraws(lines) {
             const ordered = momentOf(orderedAt(l.createdAt, l.readyAt, l.swappedAt));
             // Счёт — до раньшего из «назначена» и «взята сама»: взятая первой пробиркой — номер дня.
             const cut = ordered == null ? drawn : drawn == null ? ordered : Math.min(ordered, drawn);
-            return { id: Number(l.id), dev: drawKey(l.deviceId, l.model), cut, drawn, urine: !!l.urine, phantom: !!l.phantom };
+            return { id: Number(l.id), dev: drawKey(l.deviceId, l.model), cut, drawn, urine: !!l.urine, phantom: !!l.phantom,
+                cohort: l.cohort == null ? '' : String(l.cohort), moved: !!l.moved };   // LAB_MERGE_TRAY_V1
         });
     const out = new Map();
     for (const l of list) {
         const seen = new Set();
         if (l.cut != null) {
             for (const o of list) {
-                if (o === l || o.phantom || o.dev !== l.dev || o.drawn == null) continue;
+                if (o === l || o.phantom || o.dev !== l.dev || o.drawn == null || o.cohort !== l.cohort) continue;   // LAB_MERGE_TRAY_V1 — своя когорта
                 if (o.drawn < l.cut) seen.add(o.drawn);
             }
         }
         const idx = seen.size;
-        out.set(l.id, { idx, group: 'd' + l.dev + '|' + idx + '|' + (l.urine ? 'u' : 'o'), anchorId: l.id });
+        out.set(l.id, { idx, group: 'd' + l.dev + '|' + idx + '|' + (l.urine ? 'u' : 'o') + (l.cohort ? '|c' + l.cohort : ''), anchorId: l.id });
     }
     const phantoms = new Set(list.filter((l) => l.phantom).map((l) => l.id));
-    const anchor = new Map();   // группа → меньший номер строки (phantom — не номер группы)
+    const movedIds = new Set(list.filter((l) => l.moved).map((l) => l.id));   // LAB_MERGE_TRAY_V1
+    const anchor = new Map();   // группа → меньший номер строки (phantom — не номер группы; LAB_MERGE_TRAY_V1 — сначала строки без перехода)
+    const better = (id, cur) => cur == null || (movedIds.has(cur) && !movedIds.has(id)) || (movedIds.has(cur) === movedIds.has(id) && id < cur);
     for (const [id, e] of out) {
         if (phantoms.has(id)) continue;
-        if (!anchor.has(e.group) || id < anchor.get(e.group)) anchor.set(e.group, id);
+        if (better(id, anchor.get(e.group))) anchor.set(e.group, id);
     }
     for (const e of out.values()) if (anchor.has(e.group)) e.anchorId = anchor.get(e.group);
     return out;

@@ -1416,6 +1416,8 @@ export const STRINGS = {
   "номер старого или закрытого заказа": {"en":"number of an old or closed order","ru":"номер старого или закрытого заказа","uz":"eski yoki yopilgan buyurtma raqami"},
   // LAB_RERUN_V1 — «Последний вопрос» прибора: посчитанную пробирку снова не гоним; повтор — «Повторить»
   "все анализы пробирки уже выполнены — повтор: «Повторить анализ» в лаборатории": {"en":"all tests of the tube are already done — to repeat: «Repeat test» in the laboratory","ru":"все анализы пробирки уже выполнены — повтор: «Повторить анализ» в лаборатории","uz":"probirkaning barcha tahlillari bajarilgan — takrorlash: laboratoriyada «Tahlilni takrorlash»"},
+  // LAB_MERGE_TRAY_V1 — «Последний вопрос» прибора: номер напечатан для карты, которую объединили с другой
+  "карты пациента объединены — номер напечатан для прежней карты: пробу привяжите вручную («Привязать»)": {"en":"the patient's cards were merged — the number was printed for the former card: attach the sample by hand («Attach»)","ru":"карты пациента объединены — номер напечатан для прежней карты: пробу привяжите вручную («Привязать»)","uz":"bemor kartalari birlashtirilgan — raqam avvalgi karta uchun chop etilgan: namunani qo‘lda bog‘lang («Bog‘lash»)"},
   "заказ не в работе лаборатории": {"en":"the order is not in lab work","ru":"заказ не в работе лаборатории","uz":"buyurtma laboratoriyada ishda emas"},
   "Включён — слушать этот прибор": {"en":"On — listen to this device","ru":"Включён — слушать этот прибор","uz":"Yoqilgan — bu qurilmani tinglash"},
   "Укажите название прибора": {"en":"Enter the device name","ru":"Укажите название прибора","uz":"Qurilma nomini kiriting"},

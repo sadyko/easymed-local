@@ -335,5 +335,5 @@ test('queryNote: JSON сервера; мусор и пусто — null; спи�
   assert.equal(queryNote(''), null);
   assert.equal(queryNote('{bad'), null);
   assert.equal(queryNote('{"mode":"ALL"}'), null);
-  assert.deepEqual([...QUERY_REASONS].sort(), ['ambiguous', 'cancelled', 'device_unknown', 'done', 'empty', 'no_codes', 'not_lab', 'other', 'refunded', 'released', 'short_number', 'stale', 'switched_off', 'unknown', 'unpaid']);   // done: LAB_RERUN_V1
+  assert.deepEqual([...QUERY_REASONS].sort(), ['ambiguous', 'cancelled', 'device_unknown', 'done', 'empty', 'no_codes', 'not_lab', 'other', 'refunded', 'released', 'short_number', 'stale', 'switched_off', 'unknown', 'unpaid', 'merged'].sort());   // done: LAB_RERUN_V1; merged: LAB_MERGE_TRAY_V1
 });

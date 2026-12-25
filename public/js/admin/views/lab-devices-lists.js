@@ -482,7 +482,7 @@ export function groupProxyTray(rows = [], devices = []) {
 // Коды причин — те же, что у сервера; слова — в lab-devices.js (tr() только с текстом).
 // LAB_RERUN_V1 — 'done': все анализы пробирки уже выполнены, повтор не заказан («Повторить»).
 export const QUERY_REASONS = Object.freeze(['unknown', 'not_lab', 'unpaid', 'cancelled', 'refunded', 'released', 'no_codes',
-    'short_number', 'ambiguous', 'switched_off', 'device_unknown', 'empty', 'stale', 'other', 'done']);
+    'short_number', 'ambiguous', 'switched_off', 'device_unknown', 'empty', 'stale', 'other', 'done', 'merged']);   // merged: LAB_MERGE_TRAY_V1
 const QUERY_MODES = new Set(['ONE', 'DAY', 'NEW']);
 /** @returns {{mode:string, number:string, tests:number, samples:number, reason:string} | null} */
 export function queryNote(raw) {

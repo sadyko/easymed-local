@@ -50,6 +50,8 @@ import { dayLabelLine, dayLabelValue } from '../../public/js/shared/lab-day-labe
 import { roundHalfUp2, labRoundOn, labReadingOf } from '../../public/js/shared/lab-round.js';   // LAB_ROUND_V1 — до 2 знаков, полное — в raw_value; labReadingOf — ревью S3, L-2
 import { noReadSample } from '../../public/js/shared/lab-scan.js';   // LAB_SCAN_BIND_V1 — «Inv.…»: штрихкод не прочитан (общее с лотком)
 import { dayDraws, dayLabels, tubeDeviceMap } from '../../public/js/admin/views/lab-tube.js';   // LAB_LATER_DRAW_V1 — пробирки и поздние заборы дня — те же, что у карточки
+import { lineLabelCode } from '../../public/js/admin/views/lab-tube.js';   // LAB_MERGE_TRAY_V1 — какой номер карточка печатает для строки сейчас
+import { cardMoveKey } from '../../public/js/shared/lab-draw.js';   // LAB_MERGE_TRAY_V1 — строка пришла с другой карты (мигр. 311)
 import { drawnAt } from '../../public/js/shared/lab-draw.js';   // LAB_LATER_DRAW_V1 — момент забора строки
 import { refundedOpenLineIds } from '../services/domain/pay-releases.js';   // LAB_LATER_DRAW_V1 — skipIds карточки (rpc refunded_lines)
 
@@ -178,6 +180,16 @@ const GATE_DETAIL = {
 // всё же делали из пробирки номера дня — человек «Привязать». Текст журнала, как соседние, —
 // по-русски (лоток показывает detail как есть).
 const LATER_DRAW_DETAIL = 'анализ назначен после забора пробирки — у него своя этикетка; если его делали из этой пробирки — «Привязать»';
+// LAB_MERGE_TRAY_V1 (решение владельца 2026-12-25) — карты пациента объединили (rpc/patient-merge.js; след —
+// мигр. 311). Строка набора пробирки взята на пробирку ПРЕЖНЕЙ карты до объединения — из этой пробирки
+// значения не получает (как поздний забор: пометка у строки и лоток).
+const MERGED_LINE_DETAIL = 'карты пациента объединены — этот анализ взят на пробирку прежней карты до объединения: из этой пробирки его значения не пишутся; если его делали из неё — «Привязать»';
+/** LAB_MERGE_TRAY_V1 — номер напечатан для прежней карты: в лоток целиком (mergedNumberRefusal). */
+export const MERGED_NUMBER_TEXT = (label) => 'карты пациента объединены — номер пробы «' + label + '» напечатан для прежней карты (до объединения)'
+  + ' и теперь назвал бы и строки другой карты: значения не записаны; привяжите пробу вручную кнопкой «Привязать» (номером заказа)';
+/** LAB_MERGE_TRAY_V1 — все строки набора пробирки взяты на пробирку прежней карты: в лоток целиком. */
+const MERGED_TUBE_TEXT = (label) => 'карты пациента объединены — номер пробы «' + label + '»: анализы этой пробирки, которые кормит прибор,'
+  + ' взяты на пробирку прежней карты до объединения — значения не записаны; привяжите пробу вручную кнопкой «Привязать» (номером заказа)';
 // REFUND_ANY_V1 (2026-10-29) — и заказ, за который пациенту вернули деньги
 // (касса отпустила строку со счёта с возвратом: pay_refund_releases 'out'), пока
 // результата по нему нет: статус у такой строки прежний ('collected',
@@ -904,7 +916,9 @@ export { specimenKey };
  * заказов нет (вызывающий не спрашивает).
  */
 function siblingSides(db, order, ctx) {
-  return visitLabSides(db, order, ctx, { material: specimenKey(order.service_specimen) });   // LIS_PROXY_V1 (ревью C1)
+  // LAB_MERGE_TRAY_V1 — соседи, пришедшие с другой карты и взятые на её пробирку (или, у номера прежней карты,
+  // — строки не с неё), значений этой пробирки не получают (mergeClose).
+  return mergeClose(order, visitLabSides(db, order, ctx, { material: specimenKey(order.service_specimen) }));   // LIS_PROXY_V1 (ревью C1)
 }
 
 /**
@@ -1067,6 +1081,10 @@ function patientDayDraws(db, line, day, { phantom = null } = {}) {
       sample_collected_at: r.sample_collected_at, first_result_at: m.first_result_at || null,
       lab_drawn_at: r.lab_drawn_at == null ? null : r.lab_drawn_at, lab_ready_at: r.lab_ready_at == null ? null : r.lab_ready_at,   // ревью R6, мигр. 308
       lab_swapped_at: r.lab_swapped_at == null ? null : r.lab_swapped_at,   // ревью R7 (F2), мигр. 309
+      // LAB_MERGE_TRAY_V1 (мигр. 311) — след объединения карт: те же этикетки, что у карточки («*» очереди).
+      lab_card_moved_at: r.lab_card_moved_at == null ? null : r.lab_card_moved_at,
+      lab_card_moved_from: r.lab_card_moved_from == null ? null : r.lab_card_moved_from,
+      lab_card_moved_drawn: r.lab_card_moved_drawn == null ? null : r.lab_card_moved_drawn,
       services: { name: r.service_name, specimen: r.service_specimen, is_lab: r.is_lab, tube_color: m.tube_color } };
   });
   const skip = new Set(refundedOpenLineIds(db, ids));
@@ -1143,7 +1161,7 @@ function ownLabelTube(db, order, ctx) {
     const side = labSideOf(db, o, ctx);
     if (side) sides.push(side);
   }
-  return { sides, why, day };
+  return { sides: mergeClose(order, sides), why, day };   // LAB_MERGE_TRAY_V1
 }
 
 /** LAB_LATER_DRAW_V1 — «неоднозначно» у своей этикетки пробирки (общий код двух открытых строк пробирки). */
@@ -1151,6 +1169,50 @@ const OWN_OF = 'пробирки пациента';
 function ownAmbiguousText(label, why, advice = BIND_ADVICE) {
   return 'неоднозначно: номер пробы «' + label + '» — своя этикетка пробирки пациента (отдельный забор), а ' + why
     + ': чья это пробирка, не понять; ' + advice;
+}
+
+// ═══ LAB_MERGE_TRAY_V1 (решение владельца 2026-12-25: «yes send merged») — ОБЪЕДИНЕНИЕ КАРТ ═══════════
+// Регистратура завела человеку вторую карту, анализы шли по обеим; администратор объединил карты
+// (rpc/patient-merge.js mergeRows, applyMergeHere): визиты дубля перешли к оставленной, и номер дня
+// пациента стал называть строки обеих карт. Пробирка, подписанная до объединения номером дубля,
+// заполняла утренний ОАК оставленной карты кровью другой пробирки, номер оставленной — строки дубля,
+// уже взятые на его пробирку. Строки перешедшего визита помнят переход (мигр. 311: lab_card_moved_at,
+// прежняя карта, взята ли уже). Правила — одни для приёма и ответа прибору (worklistLines):
+//   1. mergedNumberRefusal — строка номера пришла с дубля, а карточка теперь печатает для неё ДРУГОЙ
+//      номер (lineLabelCode; строка не в пробирке — номер самой строки): номер напечатан для прежней
+//      карты, и его смысл изменился — в «Привязать», ничего не пишется. Номер, который карточка печатает
+//      и сейчас (у дня — только строки дубля), называет те же строки, что до объединения, — работает.
+//      Карточка (lab-tube.js dayLabels, lab-draw.js laterDraws) номером дня и группы берёт строку
+//      оставленной карты: номер, напечатанный после объединения, с номером дубля не совпадает.
+//   2. mergeClose — в наборе пробирки чужие строки закрыты ('merged'): у номера оставленной карты —
+//      строки, взятые на пробирку дубля до объединения (невзятые — как новые назначения: пишутся); у
+//      номера дубля (п. 1 пропустил) — все строки не с того же перехода.
+// Номер, названный человеком («Привязать» номером заказа), п. 1 не судит — решение человека.
+
+/**
+ * LAB_MERGE_TRAY_V1 — закрыть в наборе пробирки строки другой карты (п. 2 выше): ref — строка номера.
+ * @returns {object[]}  те же стороны; чужие — closed 'merged'
+ */
+function mergeClose(ref, sides) {
+  const mine = cardMoveKey(ref);
+  return (sides || []).map((x) => {
+    const k = cardMoveKey(x.order);
+    const foreign = mine ? k !== mine : k !== '' && Number(x.order.lab_card_moved_drawn) === 1;
+    return foreign && x.closed !== 'merged' ? { ...x, closed: 'merged' } : x;
+  });
+}
+
+/**
+ * LAB_MERGE_TRAY_V1 — номер напечатан для прежней карты (п. 1 выше): текст отказа или null.
+ * order — строка номера (у номера дня — строка-ключ), number — номер числом, shown — как прислан.
+ */
+function mergedNumberRefusal(db, order, number, shown = '') {
+  if (!order || cardMoveKey(order) === '' || order.visit_id == null || !Number(order.is_lab)) return null;
+  const { day } = orderAge(db, order.id);
+  const card = day ? patientDayDraws(db, order, day) : null;
+  const printed = (card && lineLabelCode(order.id, card.days)) || String(order.id).padStart(8, '0');
+  if (parseSampleId(printed) === Number(number)) return null;
+  return MERGED_NUMBER_TEXT(String(shown || number));
 }
 
 // ═══ LAB_TUBE_ANCHOR_V1 (решение владельца 2026-10-20) — ПРОБИРКА ВИЗИТА ═══════
@@ -1232,7 +1294,8 @@ const confirmedCodes = (s) => new Set(s.analytes.filter(confirmedCode).map((a) =
  */
 function tubeAnchor(db, order, ctx, observations = null) {
   const groups = new Map();   // ключ материала → заказы визита, новейшие первыми
-  for (const s of visitLabSides(db, order, ctx, { repick: true })) {
+  // LAB_MERGE_TRAY_V1 — строки другой карты (mergeClose) пробиркой этого номера не бывают.
+  for (const s of mergeClose(order, visitLabSides(db, order, ctx, { repick: true })).filter((x) => x.closed !== 'merged')) {
     const k = specimenKey(s.order.service_specimen);
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(s);
@@ -1403,13 +1466,14 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
   const card = patientDayDraws(db, line, day);
   const isLate = (o) => ((card.draws.get(Number(o.id)) || {}).idx > 0);
   const first = card ? card.lines.filter((o) => !isLate(o)) : [];
-  let pool = patientDayLabSides(db, line, ctx, day, first);   // LAB_PATIENT_BARCODE_V1 — строки дня пациента (все его визиты, это здание)
+  // LAB_MERGE_TRAY_V1 — строки другой карты в наборе закрыты (mergeClose: 'merged'), как поздний забор.
+  let pool = mergeClose(line, patientDayLabSides(db, line, ctx, day, first));   // LAB_PATIENT_BARCODE_V1 — строки дня пациента (все его визиты, это здание)
   // Ревью R6 (находка 5, D-R6-4) — строки позднего забора идут вслед за строками номера дня, но
   // ЗАКРЫТЫМИ ('later'): значения не получают, а код, доставшийся только им, — не «не использованы»
   // молча, а пометка у их строки и лоток (LATER_DRAW_DETAIL). В выбор строки, общие коды и «моча и
   // другой материал» они не входят; рабочий список по номеру дня (dayWorklist) их не просит.
-  let late = card ? patientDayLabSides(db, line, ctx, day, card.lines.filter((o) => isLate(o) && !card.skip.has(Number(o.id))))
-    .map((s) => ({ ...s, closed: s.closed || 'later' })) : [];
+  let late = card ? mergeClose(line, patientDayLabSides(db, line, ctx, day, card.lines.filter((o) => isLate(o) && !card.skip.has(Number(o.id))))
+    .map((s) => ({ ...s, closed: s.closed || 'later' }))) : [];   // LAB_MERGE_TRAY_V1 — пришедшая с другой карты — её пометка
   // Ревью S3, L-5 — проба мочи: есть строка мочи — только строки мочи (строка без
   // «Материала» — обычно биохимия, у которой его не заполнили: креатинин мочи лёг бы
   // в сывороточный бланк); строки мочи нет — и строки без материала, как прежде.
@@ -1421,6 +1485,8 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
   if (hint === 'urine') late = late.filter(urineSide);
   else if (hint === 'other') late = late.filter((s) => !urineSide(s));
   if (!pool.length) return null;
+  // LAB_MERGE_TRAY_V1 — все строки набора — другой карты: в «Привязать» целиком.
+  if (pool.every((s) => s.closed === 'merged')) return { merged: MERGED_TUBE_TEXT(label || dayLabelValue(line.id)) };
   // Ревью P4, F5 — «моча и другой материал» решают только строки в работе: открытые
   // оплаченные и НЕ оплаченные (стаканчик мочи бывает на приборе до оплаты — как прежде
   // внутри визита). Выданная и возвращённая строка пробирки не ждёт: «Белок мочи»,
@@ -1431,8 +1497,8 @@ function dayAnchor(db, line, ctx, observations = null, hint = '', label = '') {
   // счёте, если строки сообщения подходят к её анализам: стаканчик выданного «Креатинина
   // мочи», прогнанный снова без материала, иначе переписывал креатинин сыворотки. Без
   // сообщения (рабочий список) — только строки в работе, как в F5.
-  const split = pool.filter((s) => s.closed === '' || s.closed === 'unpaid'
-    || (!!observations && planObservations(observations, s.analytes).taken.length > 0));
+  const split = pool.filter((s) => s.closed !== 'merged' && (s.closed === '' || s.closed === 'unpaid'
+    || (!!observations && planObservations(observations, s.analytes).taken.length > 0)));   // LAB_MERGE_TRAY_V1 — строки другой карты материал не решают
   if (split.some(urineSide) && split.some(otherMaterialSide)) {
     const groups = new Map();
     for (const s of split) {
@@ -1475,7 +1541,7 @@ function tubeFill(pool, observations, twinsText, prefer = null) {
     }
   }
   const hitBy = (s) => !!rest && planObservations(rest, s.analytes).taken.length > 0;
-  const rank = (s) => (s.closed === '' ? 0 : s.closed === 'unpaid' ? 1 : 2);
+  const rank = (s) => (s.closed === '' ? 0 : s.closed === 'unpaid' ? 1 : s.closed === 'merged' ? 3 : 2);   // LAB_MERGE_TRAY_V1 — 'merged' последней
   const mine = prefer != null ? open.find((s) => Number(s.order.id) === Number(prefer) && hitBy(s)) : null;
   const pick = mine || open.find(hitBy) || [...pool].sort((a, b) => rank(a) - rank(b))[0];
   const { order, closed, ...side } = pick;
@@ -1805,6 +1871,16 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
     record({ ...base, status: 'unmatched', detail: 'заказ по номеру пробы не найден' });
     return 'AA';
   }
+  // LAB_MERGE_TRAY_V1 (решение владельца 2026-12-25) — карты пациента объединили, а номер напечатан для
+  // ПРЕЖНЕЙ карты (mergedNumberRefusal): в лоток, ничего не пишется, заказ не привязывается. Номер,
+  // названный человеком («Привязать» номером заказа), — его решение; скан этикетки — как прибор.
+  if (!manual) {
+    const merged = mergedNumberRefusal(db, order, vsId, pick.value);
+    if (merged) {
+      record({ ...base, status: 'unmatched', detail: merged });
+      return 'AA';
+    }
+  }
   // Панель, прибор, модель, подтверждения заказа пробирки — orderSide (выше).
   // LAB_TUBE_ANCHOR_V1 — читается ДО правила голых цифр и ворот (только
   // чтение): ворота заказа номера не должны держать пробирку визита —
@@ -1832,6 +1908,7 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
       a = dayAnchor(db, order, ctx, observations, materialHint(obrs), label);
       if (!a) refusal = dayNothingText(label, day);
       else if (a.ambiguous) refusal = a.ambiguous;
+      else if (a.merged) refusal = a.merged;   // LAB_MERGE_TRAY_V1
     }
     if (refusal) {
       record({ ...base, status: 'unmatched', detail: refusal });
@@ -1851,6 +1928,11 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
     const own = ownLabelTube(db, order, ctx);
     if (own && own.sides.length) {
       const label = pick.value || String(vsId);
+      // LAB_MERGE_TRAY_V1 — все строки пробирки — другой карты: в «Привязать» целиком.
+      if (own.sides.every((s) => s.closed === 'merged')) {
+        record({ ...base, status: 'unmatched', detail: MERGED_TUBE_TEXT(label) });
+        return 'AA';
+      }
       const a = tubeFill(own.sides, observations, (twins) => ownAmbiguousText(label, twinsWhy(twins, OWN_OF), TWINS_ADVICE), order.id);
       if (a.ambiguous) {
         record({ ...base, status: 'unmatched', detail: a.ambiguous });
@@ -2034,7 +2116,8 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
         // LIS_VENDOR_EXACT_V1 (D3) — заказ визита принять не может: значения не
         // пишутся, сказано почему (выдан — D7; не оплачен — ворота лаборатории).
         Object.assign(report, s.closed === 'released' ? { status: 'superseded', detail: SUPERSEDED_DETAIL }
-          : { detail: s.closed === 'later' ? LATER_DRAW_DETAIL : s.closed === 'refunded' ? GATE_DETAIL.refunded : GATE_DETAIL.added });   // REFUND_ANY_V1; 'later' — ревью R6, D-R6-4
+          : { detail: s.closed === 'later' ? LATER_DRAW_DETAIL : s.closed === 'merged' ? MERGED_LINE_DETAIL   // LAB_MERGE_TRAY_V1
+            : s.closed === 'refunded' ? GATE_DETAIL.refunded : GATE_DETAIL.added });   // REFUND_ANY_V1; 'later' — ревью R6, D-R6-4
         return;
       }
       const plan = tube.plans[k];
@@ -2284,6 +2367,9 @@ export function worklistLines(db, { deviceId, orderId, bare = false, shown = '' 
                                       JOIN services s ON s.id = vs.service_id WHERE vs.id = ?`).get(dayLine != null ? dayLine : orderId) : null;
   if (!order && dayLine != null) order = goneDayKey(db, dayLine);   // ревью S3, L-4 — строку номера дня удалили
   if (!order) return { ok: false, why: 'заказ по номеру пробы не найден', reason: 'unknown' };
+  // LAB_MERGE_TRAY_V1 — номер прежней карты: «заказов нет» (merged) — приём положил бы пробу в «Привязать».
+  const mergedWhy = mergedNumberRefusal(db, order, orderId, shown);
+  if (mergedWhy) return { ok: false, why: mergedWhy, reason: 'merged' };
   // LAB_TUBE_ANCHOR_V1 — прибор, orderSide и пробирка визита — до правила голых
   // цифр и ворот (только чтение), как у приёма.
   const sender = deviceId ? db.prepare('SELECT profile, name FROM lab_devices WHERE id = ?').get(deviceId) : null;
@@ -2295,7 +2381,10 @@ export function worklistLines(db, { deviceId, orderId, bare = false, shown = '' 
   const tube = ctx && order.is_lab ? ownLabelTube(db, order, ctx) : null;
   const mates = tube && tube.sides.length ? tube.sides : null;
   if (mates) {
-    const first = mates.find((s) => Number(s.order.id) === Number(order.id) && s.closed === '') || mates.find((s) => s.closed === '') || mates[0];
+    // LAB_MERGE_TRAY_V1 — все строки пробирки — другой карты: «заказов нет», как у приёма; первой — не она.
+    if (mates.every((s) => s.closed === 'merged')) return { ok: false, why: MERGED_TUBE_TEXT(shown || String(orderId)), reason: 'merged' };
+    const first = mates.find((s) => Number(s.order.id) === Number(order.id) && s.closed === '') || mates.find((s) => s.closed === '')
+      || mates.find((s) => s.closed !== 'merged') || mates[0];
     const { order: o, closed, ...side } = first;
     order = o;
     own = side;
@@ -2478,6 +2567,7 @@ function dayWorklist(db, line, ctx, { bare, label }) {
   const a = dayAnchor(db, line, ctx, null, '', label);
   if (!a) return { ok: false, why: dayNothingText(label, day), reason: 'no_codes' };
   if (a.ambiguous) return { ok: false, why: a.ambiguous, reason: 'ambiguous' };
+  if (a.merged) return { ok: false, why: a.merged, reason: 'merged' };   // LAB_MERGE_TRAY_V1
   const open = [{ order: a.order, ...a.side, closed: a.closed }, ...a.rest].filter((s) => !s.closed);
   if (!open.length) {
     const gate = gateRefusal(db, a.order);

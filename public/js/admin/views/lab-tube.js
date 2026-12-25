@@ -40,6 +40,7 @@ import { dateNumeric } from '../../shared/date-words.js';
 import { BARE_ID_MAX_AGE_DAYS } from '../../shared/lab-label-age.js';   // LAB_TUBE_LABEL_V1 (ревью U11, L6) — срок голого номера, общий с приёмом
 import { dayLabelValue } from '../../shared/lab-day-label.js';   // LAB_ONE_BARCODE_V1 — номер этикетки дня визита
 import { laterDraws } from '../../shared/lab-draw.js';   // LAB_LATER_DRAW_V1 — поздний забор: одно правило с приёмом и списком дня
+import { cardMoveKey, mergeCohortOf } from '../../shared/lab-draw.js';   // LAB_MERGE_TRAY_V1 — строки, пришедшие с другой карты
 import { tubeColorKey } from '../../shared/tube-color-key.js';   // LAB_LABEL_COPIES_V1 — копии номера дня — по цветам пробирок
 
 export { BARE_ID_MAX_AGE_DAYS };
@@ -296,7 +297,7 @@ export function dayLabels(rows, opts = {}) {
         for (const t of d.tubes) {
             const ids = repeats.get(t);
             if (ids) {
-                d.own.push({ code: labBarcodeValue(Math.min(...ids)), why: 'repeat', tests: t.tests.slice(), rowIds: t.rowIds.slice(), collectedAt: t.collectedAt });
+                d.own.push({ code: labBarcodeValue(hereFirst(ids, rowById)), why: 'repeat', tests: t.tests.slice(), rowIds: t.rowIds.slice(), collectedAt: t.collectedAt });   // LAB_MERGE_TRAY_V1
             } else if (t.deviceId != null && split.has(String(t.deviceId))) {
                 d.own.push({ code: t.code, why: 'material', tests: t.tests.slice(), rowIds: t.rowIds.slice(), collectedAt: t.collectedAt });
             }
@@ -329,8 +330,24 @@ export function dayLabels(rows, opts = {}) {
         // пробирок строк группы, хоть одна (было: всегда одна, и вторая пробирка группы — без этикетки).
         d.own.push({ code: labBarcodeValue(g.anchorId), why: 'later', tests, rowIds: ids, collectedAt, copies: Math.max(1, copiesOf(ids, rowById)) });
     }
-    for (const d of out) d.code = dayLabelValue(d.lineId);
+    // LAB_MERGE_TRAY_V1 (решение владельца 2026-12-25) — объединили карты: номер дня — самая старая строка
+    // ЭТОЙ карты (без следа перехода, мигр. 311), а не пришедшая с другой. Иначе карточка после объединения
+    // печатала бы номер дубля, уже наклеенный на его пробирки, и приём их не различил бы; номер дубля
+    // приём отправляет в «Привязать» (ingest.js mergedNumberRefusal). Строк этой карты нет — как прежде.
+    for (const d of out) {
+        d.lineId = hereFirst(d.rowIds, rowById);
+        d.code = dayLabelValue(d.lineId);
+    }
     return out.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.lineId - b.lineId));
+}
+
+/**
+ * LAB_MERGE_TRAY_V1 — номер для набора строк: меньший номер строки без следа перехода карты (cardMoveKey),
+ * нет таких — меньший из всех (как прежде).
+ */
+function hereFirst(ids, rowById) {
+    const here = ids.filter((id) => cardMoveKey(rowById.get(Number(id))) === '');
+    return Math.min(...(here.length ? here : ids));
 }
 
 /**
@@ -406,6 +423,9 @@ export function dayDraws(rows, opts = {}) {
             drawnAt: opts.drawnAtOf(r),
             urine: specimenKey(svc.specimen) === 'urine',
             phantom: ghost,
+            // LAB_MERGE_TRAY_V1 — объединение карт (мигр. 311): заборы — внутри когорты, номер группы — строка этой карты.
+            cohort: mergeCohortOf(r),
+            moved: cardMoveKey(r) !== '',
         });
     }
     const out = new Map();
@@ -424,11 +444,17 @@ function repeatTubes(d, rowById) {
     for (const t of d.tubes) for (const id of t.rowIds) tubeOf.set(id, t);
     const first = new Map();   // услуга → пробирка её первой строки дня
     const out = new Map();
-    for (const id of d.rowIds) {
+    // LAB_MERGE_TRAY_V1 (решение владельца 2026-12-25) — объединили карты: повтор — внутри когорты заборов
+    // (mergeCohortOf, как laterDraws). ОАК, уже взятый на пробирку прежней карты, — не «первая пробирка»
+    // ОАК этой карты: иначе её ОАК после объединения получал свою этикетку повтора, а номер дня —
+    // пробирку дубля, уже подписанную его номером. Строки этой карты — первыми (номер дня — их, а
+    // повтором становится пришедшая строка). Без объединения порядок и ключи — прежние.
+    const moved = (id) => (cardMoveKey(rowById.get(id)) !== '' ? 1 : 0);
+    for (const id of d.rowIds.slice().sort((a, b) => moved(a) - moved(b) || a - b)) {
         const t = tubeOf.get(id);
         const r = rowById.get(id);
         if (!t || t.deviceId == null || !r || r.service_id == null) continue;
-        const k = String(r.service_id);
+        const k = String(r.service_id) + '|' + mergeCohortOf(r);
         if (!first.has(k)) { first.set(k, t); continue; }
         if (first.get(k) === t) continue;   // та же пробирка — одна пробирка, своей этикетки нет
         if (!out.has(t)) out.set(t, []);
