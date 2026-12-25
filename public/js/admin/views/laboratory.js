@@ -1489,6 +1489,17 @@ function actionButtons(r, patient, results, days = []) {   // days: LAB_PATIENT_
     } else if (r.status === 'completed') {
         btns.push(step('Отчёт', 'Print', () => printReport(r, patient, results)));
     }
+    // LAB_RERUN_V1 (решение владельца 2026-12-25) — посчитанную пробирку прибор снова не получает
+    // (ingest.js worklistLines: «заказов нет»), реагент зря не тратится. Повторить нарочно — здесь:
+    // у анализа со значениями прибора, пока результат не выдан. Отмечен — «Повтор заказан» и
+    // «Отменить»; отметку снимает приём, когда прибор прислал значения (rpc/lab-rerun.js).
+    const rerun = rerunStateOf(r, results);
+    if (rerun === 'marked') {
+        btns.push(Tag('Повтор заказан', { kind: 'warn' }));
+        btns.push(step('Отменить', 'X', (e) => rerunCall(e && e.currentTarget, r, 'lab_rerun_cancel')));
+    } else if (rerun === 'can') {
+        btns.push(step('Повторить анализ', 'Repeat', (e) => rerunCall(e && e.currentTarget, r, 'lab_rerun_request')));
+    }
     // label reprint once a sample exists (or is about to be taken)
     // LAB_PATIENT_BARCODE_V1 (D2) — тот же номер, что «Штрих-код» карточки (printLabel).
     if (r.status !== 'added' && r.status !== 'queued') {
@@ -1496,6 +1507,31 @@ function actionButtons(r, patient, results, days = []) {   // days: LAB_PATIENT_
     }
     if (back) btns.push(back);   // LAB_STATUS_TICKS_V1 — последней: ошибка — не главное
     return btns;
+}
+
+/**
+ * LAB_RERUN_V1 — что показать у строки: 'marked' — повтор заказан (visit_services.lab_rerun_at — часы
+ * сервера, мигр. 310; приходит со «*» очереди); 'can' — можно заказать: есть значение прибора, результат
+ * не выдан, строка в работе лаборатории; '' — ничего. Те же условия проверяет сервер.
+ */
+function rerunStateOf(r, results) {
+    if (!r || r.status === 'completed' || r.status === 'cancelled' || r.status === 'added') return '';
+    if (r.lab_rerun_at) return 'marked';
+    const analyzer = (results || []).some((x) => x && x.source === 'analyzer' && String(x.value == null ? '' : x.value).trim() !== '');
+    return analyzer ? 'can' : '';
+}
+
+/** LAB_RERUN_V1 — «Повторить анализ» / «Отменить» повтор: RPC и перечитать очередь (отметка — с сервера). */
+async function rerunCall(btnEl, r, fn) {
+    if (btnEl) btnEl.disabled = true;
+    const { error } = await supabase.rpc(fn, { visit_service_id: r.id });
+    if (error) {
+        toast(error.message || tr('Не удалось сохранить.'), 'fail');
+        if (btnEl) btnEl.disabled = false;
+        return;
+    }
+    toast(fn === 'lab_rerun_request' ? 'Повтор заказан: прибор получит тесты этого анализа при следующем вопросе о пробирке' : 'Повтор отменён', 'ok');
+    await fetchAndPaint();
 }
 
 async function advance(r, values, okMsg) {

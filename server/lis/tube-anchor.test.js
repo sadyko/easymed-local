@@ -135,11 +135,13 @@ const BARE_57 = (why) => new RegExp('^номер пробы «(000052|00000052)�
 test('номер голыми цифрами: «Время свертываемости» выдана, ОАК открыт — 000052 и 00000052 в ОАК', () => {
   for (const sample of ['000052', '00000052']) {
     const db = ownerClinic({ status: { 52: 'completed' } });
+    assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52, bare: true, shown: sample }).codes, ['WBC'], sample);
     ingestMessage(db, BC20(sample), '10.0.0.12', 1);
     const m = lastRow(db);
     assert.deepEqual([m.status, m.visit_service_id, m.sample_id], ['applied', 57, sample], m.detail);
     assert.deepEqual(blank(db, 57), { 'Лейкоциты': '6.20' });
-    assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 52, bare: true, shown: sample }).codes, ['WBC'], sample);
+    // LAB_RERUN_V1 — ОАК посчитан: тот же заказ, «заказов нет» (прежде — все тесты снова).
+    assert.equal(worklistLines(db, { deviceId: 1, orderId: 52, bare: true, shown: sample }).reason, 'done', sample);
     db.close();
   }
 });
@@ -506,9 +508,9 @@ test('M1: разные услуги одной пробирки одним со�
     ingestMessage(cl, CL3(sample), '10.0.0.43', 1);
     assert.equal(lastRow(cl).status, 'applied', 'CL-900i ' + sample + ': ' + lastRow(cl).detail);
     assert.deepEqual([blank(cl, 60), blank(cl, 61), blank(cl, 62)], [{ 'ТТГ': '1.2' }, { 'Т4 св.': '15.1' }, { 'Т3 св.': '4.4' }], 'CL-900i ' + sample);
-    // LAB_PATIENT_BARCODE_V1 (ревью P4b, P1e) — после записи значения у всех тестов набора:
-    // повторный прогон по решению человека — снова все три, как у номера дня.
-    assert.deepEqual([...worklistLines(cl, { deviceId: 1, orderId: 52 }).codes].sort(), ['FT3', 'FT4', 'TSH'], 'рабочий список после записи — все три (повторный прогон)');
+    // LAB_PATIENT_BARCODE_V1 (ревью P4b, P1e) — после записи значения у всех тестов набора.
+    // LAB_RERUN_V1 — было: снова все три (повторный прогон); теперь «заказов нет», повтор — «Повторить анализ».
+    assert.equal(worklistLines(cl, { deviceId: 1, orderId: 52 }).reason, 'done', 'рабочий список после записи — заказов нет');
     cl.close();
 
     const hem = oneTubeClinic('mindray-bc-5300', [['Общий анализ крови', 'WBC', 'Кровь'], ['Лейкоформула', 'NEU%', 'Кровь']]);

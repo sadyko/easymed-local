@@ -249,6 +249,18 @@ export function acceptedChangeText(changes) {
 }
 
 /**
+ * LAB_RERUN_V1 (решение владельца 2026-12-25) — результат повтора, который лаборатория заказала
+ * «Повторить»: прежние значения заменены без «повтора» (N1). В журнале — что на что, как у
+ * acceptedChangeText; совпало всё — так и сказано (значения записаны заново: отметка повтора
+ * снимается по значениям прибора после неё).
+ * @param {Array<{analyte:{name:string}, was:string|string[], now:string}>} changes  изменившиеся
+ */
+export function requestedChangeText(changes) {
+  if (!changes.length) return 'повтор по запросу: значения те же';
+  return 'повтор по запросу: ' + list(changes.map((c) => c.analyte.name + ' ' + [].concat(c.was).join(', ') + ' → ' + c.now));
+}
+
+/**
  * LIS_VENDOR_EXACT_V1 (D3) — «неоднозначно»: код подтверждён у нескольких
  * заказов визита; значение не записано никуда.
  * @param {Array<{obs:object, orders:number[]}>} items  orders — номера заказов

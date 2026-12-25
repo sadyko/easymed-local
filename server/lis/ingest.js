@@ -37,7 +37,7 @@ import { readEnvelope } from './wire.js';
 import { BARCODE_DIGITS, labelBarcodeNumber } from './wire.js';   // LAB_BARCODE_DIGITS_V1 — штрихкод этикетки: 8 цифр
 import { forwarderLike } from './wire.js';   // LIS_PROXY_V1 (ревью I2/I3)   // LIS_VENDOR_EXACT_V1 (п. 6) — служебное сообщение к пациенту не идёт и при прямом вызове
 import { planTube, tubeOutcome, heldChangeText, resentText } from './match.js';   // LIS_VENDOR_EXACT_V1 — D3 (пробирка — услуги визита) и N1 (повтор)
-import { acceptedChangeText } from './match.js';   // LIS_HELD_ATTACH_V1 — «повтор» принят «Привязать»
+import { acceptedChangeText, requestedChangeText } from './match.js';   // LIS_HELD_ATTACH_V1 — «повтор» принят «Привязать»
 import { getProfile } from './profiles/index.js';
 import { PROXY_NOT_TUBE, PROXY_QUIET_PREFIX } from './lisproxy-form.js';   // LIS_PROXY_V1
 import { unusedText } from './match.js';   // LIS_PROXY_V1 — справка гематологии
@@ -259,6 +259,9 @@ const MANUAL = 'привязано вручную';
 // LAB_SCAN_BIND_V1 (решение владельца 2026-11-07) — строка журнала пробы, привязанной
 // этикеткой, которую отсканировали в «Привязать»: номер — как будто его прислал прибор.
 const SCANNED = 'привязано по этикетке пробирки';
+// LAB_RERUN_V1 (решение владельца 2026-12-25) — вопрос прибора о пробирке, у которой все тесты посчитаны и
+// повтор не заказан: «заказов нет». Повтор нарочно — «Повторить анализ» у анализа в лаборатории.
+export const RERUN_DONE_TEXT = 'все анализы этой пробирки уже выполнены — повтор: «Повторить анализ» в Easy-Med';
 
 /**
  * LAB_SCAN_BIND_V1 — этикетка, отсканированная (или набранная) в «Привязать», —
@@ -1637,6 +1640,9 @@ function closeStaleRows(db, { sides, k, deviceId, msgId, profile }) {
  *        держал «повтор» (N1), сканом этикетки: { orderId, disputes } — заказ,
  *        к которому строка привязана, и её споры (lab_device_messages.disputes).
  *        Только при scanLabel: смотрите блок N1 ниже.
+ *        receivedAt (LAB_RERUN_V1) — received_at строки лотка, которую прогоняет
+ *        «Привязать»: заказанный «Повторить анализ» повтор — только сообщение, пришедшее не
+ *        раньше отметки. Вживую — сейчас.
  */
 export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
   const manual = opts.sampleIdOverride != null;
@@ -2058,21 +2064,43 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
       // изменился после той строки лотка, или код другой), держится, как прежде; заказ —
       // целиком: есть хоть один такой спор — в этот заказ не пишется ничего (два прогона в
       // одном бланке не смешиваются).
+      // LAB_RERUN_V1 (решение владельца 2026-12-25) — строка отмечена «Повторить анализ», а сообщение
+      // пришло после отметки (вживую — всегда; «Привязать» строки лотка — по её received_at:
+      // прогон, пришедший ДО отметки, не заказанный повтор): тест, значение которого прибор не
+      // писал после отметки (stale), — заказанный повтор: значение заменяется без «повтора» N1,
+      // в журнале — что на что; то же значение тоже пишется заново (тест больше не ждёт). Тест,
+      // уже пришедший после отметки, — правило N1, как у любой строки; серия — ниже, тем же
+      // набором. Набранное руками — D6, как прежде. Есть спор, который держится, — заказ
+      // держится целиком (два прогона в одном бланке не смешиваются), повтор по запросу тоже.
+      const mark = rerunAskedMark(db, O.id, opts.receivedAt);
+      const stale = mark ? notRerunSince(db, O.id, mark) : null;
       const held = [];
       const dupes = [];
       const taken = [];
+      const redo = [];        // LAB_RERUN_V1 — заказанный повтор, значение изменилось
+      let redoSame = 0;       // LAB_RERUN_V1 — заказанный повтор, то же значение
       if (!seriesOn && !manual) {
         const now = analyzerValuesOf(db, O.id);
         const read = analyzerValuesOf(db, O.id, { reading: true });   // ревью S3, L-2 — полное 3.21 против округлённого чтения
         for (const f of plan.fills) {
           if (!now.has(f.analyte.name)) continue;
           const was = now.get(f.analyte.name);
-          if (sameValue(read.get(f.analyte.name), valueOf(f.obs))) { dupes.push(f); continue; }
+          const same = sameValue(read.get(f.analyte.name), valueOf(f.obs));
           const c = { obs: f.obs, analyte: f.analyte, was: String(was).trim(), now: valueOf(f.obs) };
+          if (stale && stale.has(f.analyte.name)) { if (same) redoSame += 1; else redo.push(c); continue; }   // LAB_RERUN_V1
+          if (same) { dupes.push(f); continue; }
           const seen = disputeOf({ analyte: c.analyte, was: [c.was], now: c.now });
           (accepting.some((d) => sameDispute(d, seen)) ? taken : held).push(c);
         }
-        if (held.length) held.push(...taken.splice(0));
+        // LAB_RERUN_V1 (п. 9 поручения) — скан «Привязать» строки, которую держал «повтор», и та
+        // же пробирка (accepting), а спор — новый: бланк изменился после той строки лотка (набрали
+        // руками, пришёл другой прогон). Приём держит, как прежде; «Привязать» скажет простыми
+        // словами, что делать (rpc/lis.js) — а не «принять новые значения — «Привязать»» по кругу.
+        const after = accepting.length ? held.filter((c) => !accepting.some((d) => sameDispute(d, disputeOf({ analyte: c.analyte, was: [c.was], now: c.now })))) : [];
+        if (after.length && opts.report) {
+          (opts.report.blankChanged = opts.report.blankChanged || []).push({ orderId: O.id, changes: after.map((c) => c.analyte.name + ' ' + c.was + ' → ' + c.now) });
+        }
+        if (held.length) held.push(...taken.splice(0), ...redo.splice(0));   // redo: LAB_RERUN_V1
       }
       // LIS_REAL_ANALYZERS_V1 (ревью R2, п. 5) — значения прибора в бланке ДО
       // записи: против них судится «повтор» серии — в любом окне.
@@ -2085,6 +2113,12 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
       writtenIds.push(...ids);
       applied += ids.length;
       if (ids.length) markResulted(db, O);
+      // LAB_RERUN_V1 — отметка снимается, когда значения пришли: у каждого подтверждённого теста
+      // строки — значение прибора после отметки (тест больше не ждёт). Не при отдаче заказа:
+      // не набравший пробу прибор и повторный скан получают заказ снова. Пришла часть — отметка
+      // стоит, следующий вопрос прибора получает только недошедшие тесты.
+      const unmarked = ids.length > 0 && clearRerunIfDone(db, O.id, s.analytes);
+      const markNote = unmarked && !mark ? ['отметка «Повторить анализ» снята: у всех тестов строки — значения прибора'] : [];
       if (held.length) disputes.push(...held.map((c) => disputeOf({ analyte: c.analyte, was: [c.was], now: c.now })));
 
       // Лоток (решение владельца 2026-09-28): проба принята, когда заполнена
@@ -2101,8 +2135,9 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
       if (fanned) p = { ...p, unused: [] };
       // Ревью S3, M-2 — общий код пришёл, но «неоднозначно»: это не «не пришли».
       if (sharedObs.size) p = { ...p, missing: p.missing.filter((m) => !dayShared.some((a) => planObservations([a.obs], [m.analyte]).taken.length > 0)) };
+      const requested = !held.length && (redo.length || redoSame) ? [requestedChangeText(redo)] : [];   // LAB_RERUN_V1
       const core = outcome(p, { lead: held.length ? [heldChangeText(held)] : [],
-        info: [...(taken.length ? [acceptedChangeText(taken)] : []), ...(dupes.length ? [resentText(dupes)] : [])] });   // taken: LIS_HELD_ATTACH_V1
+        info: [...requested, ...(taken.length ? [acceptedChangeText(taken)] : []), ...(dupes.length ? [resentText(dupes)] : []), ...markNote] });   // taken: LIS_HELD_ATTACH_V1
       let status = held.length ? 'unmapped' : core.status;
       let detail = core.detail;
       let pending = false;
@@ -2133,14 +2168,19 @@ export function ingestMessage(db, raw, peer = '', deviceId = null, opts = {}) {
           const written = new Set(analyzerValuesOf(db, O.id, { fresh: true }).keys());   // ревью R3, п. 6
           const series = planSeries([...members.map((m) => m.observations), tube.routed[k]], s.analytes, { written, before });
           const seen = dismissedChange(db, O.id);
-          series.changed = series.changed.filter((c) => !seen(c));
+          // LAB_RERUN_V1 — заказанный повтор серии: новое значение теста, которого прибор не писал
+          // после отметки «Повторить анализ», — не спор «повтор», а замена по запросу (значение серия уже
+          // записала), в журнале — что на что.
+          const asked = stale ? series.changed.filter((c) => stale.has(c.analyte.name)) : [];
+          const askedSame = stale ? plan.fills.some((f) => stale.has(f.analyte.name) && before.has(f.analyte.name)) : false;   // пустой тест — не повтор
+          series.changed = series.changed.filter((c) => !asked.includes(c) && !seen(c));
           // Ревью R4, п. D — спор этой строки структурой: по ней его узнают,
           // когда человек его разберёт.
           if (series.changed.length) disputes.push(...series.changed.map(disputeOf));
           if (fanned) series.unused = [];
           const r = seriesOutcome(series);
           status = r.status;
-          detail = r.detail;
+          detail = [r.detail, ...(asked.length || askedSame ? [requestedChangeText(asked)] : []), ...markNote].filter(Boolean).join('; ');   // LAB_RERUN_V1
           pending = r.pending;
           // Бланк полон — ожидание строк «ждём» этого заказа кончилось: они
           // становятся applied в этой же транзакции, в любом окне и даже если у
@@ -2281,29 +2321,27 @@ export function worklistLines(db, { deviceId, orderId, bare = false, shown = '' 
   // Ревью 3.17.1, L2 — «неоднозначно» — после ворот заказа номера, на месте его отказа orderSide.
   if (anchor && anchor.ambiguous) return { ok: false, why: anchor.ambiguous, reason: 'ambiguous' };
   if (!own.ok) return { ok: false, why: own.detail, reason: 'no_codes' };
-  // LAB_PATIENT_BARCODE_V1 (ревью P4b, G2) — строка номера отдаёт все свои тесты (повторный
-  // прогон её пробирки — как прежде); соседи по визиту (D3) — только тесты без значения
-  // (analyteValued, G3). Утренние «Биохимия» и «Липидограмма» посчитаны, вечерняя
-  // «Биохимия» повторного забора — со своей этикеткой: по ней прибор получал и CHOL, и
-  // вечерний холестерин переписывал утренний. Путь РЕЗУЛЬТАТОВ этикетки строки — прежний.
-  // Ревью P4b, P1e — значения у ВСЕХ тестов набора (строка номера и соседи) — все тесты всех
-  // строк: повторный прогон по решению человека, как у номера дня (dayWorklist).
-  const valued = analyteValued(db);
+  // LAB_PATIENT_BARCODE_V1 (ревью P4b, G2) — соседи по визиту (D3) — только тесты без значения
+  // (G3). Утренние «Биохимия» и «Липидограмма» посчитаны, вечерняя «Биохимия» повторного забора —
+  // со своей этикеткой: по ней прибор получал и CHOL, и вечерний холестерин переписывал утренний.
+  // Путь РЕЗУЛЬТАТОВ этикетки строки — прежний.
+  // LAB_RERUN_V1 (решение владельца 2026-12-25) — и строка номера тоже: тесты без значения и тесты
+  // строк, отмеченных «Повторить анализ» (analyteDue). Прежде строка номера отдавала все свои тесты, а
+  // значения у всех тестов набора — все тесты всех строк («повторный прогон — решение человека»):
+  // посчитанная пробирка, поставленная снова, гналась целиком, и реагент уходил зря. Теперь
+  // повтор — только по «Повторить анализ»; ждать нечего — «заказов нет» ('done').
+  const due = analyteDue(db);
   // LAB_LATER_DRAW_V1 — соседи своей этикетки — строки её пробирки (mates), а не визита.
   const neighbours = mates ? mates.filter((s) => Number(s.order.id) !== Number(order.id)) : siblingSides(db, order, ctx);
   const lines = [{ s: own, lineId: order.id, specimen: order.service_specimen || '' },
     ...neighbours.filter((x) => !x.closed).map((s) => ({ s, lineId: s.order.id, specimen: s.order.service_specimen || '' }))]
-    .map((l) => ({ ...l, all: lineCodesOf(l.s), waiting: waitingCodesOf(l.s, l.lineId, valued) }));
-  const rerun = !lines.some((l) => l.waiting.length);
-  const lineCodes = [];
-  lines.forEach((l, i) => {
-    const give = rerun || i === 0 ? l.all : l.waiting;
-    if (i === 0 || give.length) lineCodes.push({ lineId: l.lineId, codes: give, waiting: l.waiting, specimen: l.specimen });
-  });
+    .map((l) => ({ ...l, all: lineCodesOf(l.s), waiting: waitingCodesOf(l.s, l.lineId, due) }));
+  const lineCodes = lines.filter((l) => l.waiting.length).map((l) => ({ lineId: l.lineId, codes: l.waiting, waiting: l.waiting, specimen: l.specimen }));
   const codes = mergeLineCodes(lineCodes);   // по порядку строк и бланка, без повторов — как прежде
-  if (!codes.length) return { ok: false, why: 'у панели нет подтверждённых кодов этого прибора', reason: 'no_codes' };
+  if (!codes.length) return lines.some((l) => l.all.length) ? { ok: false, why: RERUN_DONE_TEXT, reason: 'done' }
+    : { ok: false, why: 'у панели нет подтверждённых кодов этого прибора', reason: 'no_codes' };
   const patient = db.prepare(PATIENT_OF_VISIT).get(order.visit_id) || { ...NO_PATIENT };
-  // LIS_TWO_WAY_V1 — строки заказа, тесты которых ушли (ревью P4b, G2: строка номера и соседи, давшие хоть один тест).
+  // LIS_TWO_WAY_V1 — строки заказа, тесты которых ушли (ревью P4b, G2; LAB_RERUN_V1 — и строка номера — только давшая тест).
   const lineIds = lineCodes.map((l) => l.lineId);
   return { ok: true, codes, patient, specimen: order.service_specimen || '', lineIds, lineCodes };
 }
@@ -2339,27 +2377,83 @@ export function mergeLineCodes(lines) {
 }
 
 /**
- * LAB_PATIENT_BARCODE_V1 (ревью P4, F1; ревью P4b, G3 — по ТЕСТУ, а не по строке) — у
- * показателя строки уже есть значение: строка бланка с его именем (lab_panel_analytes.name
- * = lab_results.parameter — так пишет writeFills), самая новая (её показывают лист ввода и
- * бланк), не пустая и не из одних пробелов. По строке целиком «Биохимия» с глюкозой, но без
- * креатинина считалась посчитанной, и креатинин прибору больше не отдавался.
+ * LAB_RERUN_V1 (решение владельца 2026-12-25) — момент «Повторить анализ» строки (visit_services.lab_rerun_at,
+ * часы сервера — мигр. 310) или null.
+ */
+export function rerunMarkOf(db, lineId) {
+  const r = db.prepare('SELECT lab_rerun_at FROM visit_services WHERE id = ?').get(lineId);
+  return r && r.lab_rerun_at ? String(r.lab_rerun_at) : null;
+}
+
+/**
+ * LAB_RERUN_V1 — отметка «Повторить анализ» строки, если сообщение пришло не раньше неё (receivedAt —
+ * received_at строки лотка при «Привязать»; вживую — сейчас по часам базы), иначе null: прогон,
+ * пришедший до нажатия, — не заказанный повтор.
+ */
+function rerunAskedMark(db, lineId, receivedAt) {
+  const mark = rerunMarkOf(db, lineId);
+  if (!mark) return null;
+  const at = receivedAt ? String(receivedAt) : db.prepare("SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now') AS t").get().t;
+  return at >= mark ? mark : null;
+}
+
+/**
+ * LAB_RERUN_V1 — показатели строки, значение которых прибор не писал после отметки (самая новая
+ * строка бланка с именем — не source 'analyzer' с entered_at не раньше отметки), — до записи
+ * этого сообщения.
+ * @returns {Set<string>}
+ */
+function notRerunSince(db, lineId, mark) {
+  const latest = new Map();
+  for (const r of db.prepare('SELECT parameter, source, entered_at FROM lab_results WHERE visit_service_id = ? ORDER BY id').all(lineId)) latest.set(r.parameter, r);
+  return new Set([...latest].filter(([, r]) => !(r.source === 'analyzer' && String(r.entered_at) >= mark)).map(([name]) => name));
+}
+
+/**
+ * LAB_RERUN_V1 — снять отметку «Повторить анализ», когда ждать нечего: ни один подтверждённый тест строки
+ * не ждёт прибора (analyteDue). Условие на ту же отметку — гонки с новым нажатием нет.
+ * @returns {boolean} отметка снята
+ */
+function clearRerunIfDone(db, lineId, analytes) {
+  const mark = rerunMarkOf(db, lineId);
+  if (!mark) return false;
+  const due = analyteDue(db);
+  if (analytes.some((a) => confirmedCode(a) && due(lineId, a))) return false;
+  return db.prepare('UPDATE visit_services SET lab_rerun_at = NULL WHERE id = ? AND lab_rerun_at = ?').run(lineId, mark).changes > 0;
+}
+
+/**
+ * LAB_PATIENT_BARCODE_V1 (ревью P4, F1; ревью P4b, G3 — по ТЕСТУ, а не по строке) — значения нет:
+ * строки бланка с именем показателя (lab_panel_analytes.name = lab_results.parameter — так пишет
+ * writeFills) нет, или самая новая (её показывают лист ввода и бланк) пуста / из одних пробелов. По
+ * строке целиком «Биохимия» с глюкозой, но без креатинина считалась посчитанной, и креатинин прибору
+ * больше не отдавался.
+ * LAB_RERUN_V1 — тест ЖДЁТ прибора: значения нет, или строка отмечена «Повторить анализ»,
+ * а значение по тесту — не прибора после отметки (самая новая строка бланка: source 'analyzer' и
+ * entered_at не раньше lab_rerun_at — тот же формат времени, часы сервера). Повтор — по ТЕСТУ: прибор
+ * прислал часть, а другой тест не дошёл — следующий вопрос получает только недошедший, а не всю
+ * пробирку снова. Набранное руками после отметки — не ответ прибора: тест ждёт, D6 как прежде.
  * @returns {(lineId:number, analyte:object) => boolean}
  */
-function analyteValued(db) {
-  const st = db.prepare('SELECT value FROM lab_results WHERE visit_service_id = ? AND parameter = ? ORDER BY id DESC LIMIT 1');
+function analyteDue(db) {
+  const st = db.prepare('SELECT value, source, entered_at FROM lab_results WHERE visit_service_id = ? AND parameter = ? ORDER BY id DESC LIMIT 1');
+  const marks = new Map();
+  const markOf = (id) => { if (!marks.has(id)) marks.set(id, rerunMarkOf(db, id)); return marks.get(id); };
   return (lineId, a) => {
     const r = st.get(lineId, a.name);
-    return !!r && String(r.value == null ? '' : r.value).trim() !== '';
+    if (!r || String(r.value == null ? '' : r.value).trim() === '') return true;
+    const mark = markOf(lineId);
+    return !!mark && !(r.source === 'analyzer' && String(r.entered_at) >= mark);
   };
 }
 
 /**
  * LAB_PATIENT_BARCODE_V1 (ревью P4b, G3) — подтверждённые коды строки, у показателя
- * которых ещё нет значения (analyteValued), без повторов — как lineCodesOf.
+ * которых ещё нет значения, без повторов — как lineCodesOf. LAB_RERUN_V1 — «ждёт прибора»
+ * (analyteDue): и тесты строки, отмеченной «Повторить анализ», ещё не пришедшие после отметки.
  */
-function waitingCodesOf(s, lineId, valued) {
-  return mergeLineCodes([{ codes: s.analytes.filter((a) => confirmedCode(a) && !valued(lineId, a)).map((a) => String(a.device_code).trim()) }]);
+function waitingCodesOf(s, lineId, due) {
+  return mergeLineCodes([{ codes: s.analytes.filter((a) => confirmedCode(a) && due(lineId, a)).map((a) => String(a.device_code).trim()) }]);
 }
 
 /**
@@ -2371,9 +2465,10 @@ function waitingCodesOf(s, lineId, valued) {
  * «Биохимия» на BS-200 посчитана (значения в черновике), днём под тем же номером —
  * «Липидограмма» того же прибора. Ответ прибору был «GLU, CREA, CHOL»: прибор гнал
  * глюкозу на дневной пробирке, и она переписывала утреннюю. Теперь — только тесты БЕЗ
- * значения (ревью P4b, G3: по тесту — analyteValued, строка наполовину отдаёт свой
- * недостающий тест); значения у всех тестов — все (повторный прогон — решение человека,
- * как прежде). codes — эти тесты; lineIds — строки, которые дают хоть один; lineCodes —
+ * значения (ревью P4b, G3: по тесту — analyteDue, строка наполовину отдаёт свой
+ * недостающий тест). LAB_RERUN_V1 — и тесты строк, отмеченных «Повторить анализ» (analyteDue); значения
+ * у всех тестов, отметок нет — «заказов нет» ('done'): прежнее «значения у всех — все тесты»
+ * гнало посчитанную пробирку снова. codes — эти тесты; lineIds — строки, которые дают хоть один; lineCodes —
  * по строкам: codes — что строка дала, waiting — её тесты без значения (список дня).
  */
 function dayWorklist(db, line, ctx, { bare, label }) {
@@ -2388,14 +2483,15 @@ function dayWorklist(db, line, ctx, { bare, label }) {
     const gate = gateRefusal(db, a.order);
     return { ok: false, why: gate || 'результат заказа уже выдан', reason: gate ? gateReason(gate) : 'released' };
   }
-  // Ревью P4, F1; ревью P4b, G3 — тесты без значения; значения у всех — все.
-  const valued = analyteValued(db);
-  const lines = open.map((s) => ({ s, all: lineCodesOf(s), waiting: waitingCodesOf(s, s.order.id, valued) }));
-  const rerun = !lines.some((l) => l.waiting.length);
-  const give = rerun ? lines : lines.filter((l) => l.waiting.length);
-  const lineCodes = give.map((l) => ({ lineId: l.s.order.id, codes: rerun ? l.all : l.waiting, waiting: l.waiting, specimen: l.s.order.service_specimen || '' }));   // LAB_PATIENT_BARCODE_V1
+  // Ревью P4, F1; ревью P4b, G3 — тесты без значения; LAB_RERUN_V1 — и отмеченные «Повторить анализ»;
+  // ждать нечего — «заказов нет» ('done'), а не все тесты снова.
+  const due = analyteDue(db);
+  const lines = open.map((s) => ({ s, all: lineCodesOf(s), waiting: waitingCodesOf(s, s.order.id, due) }));
+  const give = lines.filter((l) => l.waiting.length);
+  const lineCodes = give.map((l) => ({ lineId: l.s.order.id, codes: l.waiting, waiting: l.waiting, specimen: l.s.order.service_specimen || '' }));   // LAB_PATIENT_BARCODE_V1
   const codes = mergeLineCodes(lineCodes);   // по порядку строк и бланка, без повторов — как прежде
-  if (!codes.length) return { ok: false, why: 'у панели нет подтверждённых кодов этого прибора', reason: 'no_codes' };
+  if (!codes.length) return lines.some((l) => l.all.length) ? { ok: false, why: RERUN_DONE_TEXT, reason: 'done' }
+    : { ok: false, why: 'у панели нет подтверждённых кодов этого прибора', reason: 'no_codes' };
   const patient = db.prepare(PATIENT_OF_VISIT).get(a.order.visit_id) || { ...NO_PATIENT };
   return { ok: true, codes, patient, specimen: give[0].s.order.service_specimen || '', lineIds: give.map((l) => l.s.order.id), lineCodes };
 }

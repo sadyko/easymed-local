@@ -480,8 +480,9 @@ export function groupProxyTray(rows = [], devices = []) {
 // LIS_TWO_WAY_V1 — «Последний вопрос» прибора. Сервер (server/lis/orders.js) пишет
 // JSON без имени пациента: вид (ONE / DAY / NEW), номер, сколько тестов и проб, причину.
 // Коды причин — те же, что у сервера; слова — в lab-devices.js (tr() только с текстом).
+// LAB_RERUN_V1 — 'done': все анализы пробирки уже выполнены, повтор не заказан («Повторить»).
 export const QUERY_REASONS = Object.freeze(['unknown', 'not_lab', 'unpaid', 'cancelled', 'refunded', 'released', 'no_codes',
-    'short_number', 'ambiguous', 'switched_off', 'device_unknown', 'empty', 'stale', 'other']);
+    'short_number', 'ambiguous', 'switched_off', 'device_unknown', 'empty', 'stale', 'other', 'done']);
 const QUERY_MODES = new Set(['ONE', 'DAY', 'NEW']);
 /** @returns {{mode:string, number:string, tests:number, samples:number, reason:string} | null} */
 export function queryNote(raw) {

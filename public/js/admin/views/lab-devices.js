@@ -568,6 +568,7 @@ export async function mountLabDevices(container) {
             case 'device_unknown': return tr('прибор не добавлен или выключен');
             case 'empty': return tr('ждущих проб нет');
             case 'stale': return tr('номер старого или закрытого заказа');
+            case 'done': return tr('все анализы пробирки уже выполнены — повтор: «Повторить анализ» в лаборатории');   // LAB_RERUN_V1
             default: return tr('заказ не в работе лаборатории');
         }
     }

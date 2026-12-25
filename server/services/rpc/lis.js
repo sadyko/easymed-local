@@ -270,8 +270,10 @@ export function lisMessageAttach(db, args, user) {
     // тогда, а нажал человек сейчас; прибор, выключенный неделю назад, после
     // разбора лотка иначе выглядел бы «на связи».
     const report = {};
+    // LAB_RERUN_V1 — receivedAt: когда строка пришла; заказанный «Повторить анализ» повтор — только прогон
+    // не раньше отметки (ingest.js), а не старое сообщение лотка, привязанное после нажатия.
     const code = ingestMessage(db, msg.raw, msg.peer, msg.device_id,
-      { touch: false, ...(scan ? { scanLabel: args.label, scanFrom: msg.sample_id || '', ...acceptHeld } : { sampleIdOverride: vsId }), report });   // LAB_SCAN_BIND_V1
+      { touch: false, receivedAt: msg.received_at || null, ...(scan ? { scanLabel: args.label, scanFrom: msg.sample_id || '', ...acceptHeld } : { sampleIdOverride: vsId }), report });   // LAB_SCAN_BIND_V1
     const accepted = report.status === 'applied' || (report.status === 'unmapped' && report.written > 0);
     // LAB_TUBE_ANCHOR_V1 (ревью выпуска 3.17.1, L1) — человек набрал номер «Проба»
     // карточки (номер первой услуги визита), а приём положил пробу в заказ
@@ -285,6 +287,14 @@ export function lisMessageAttach(db, args, user) {
       // LIS_HELD_ATTACH_V1 — скан: номер заказа никто не набирал, и «Проверьте номер
       // заказа» отсылало не туда. Отказ говорит, ЧТО сказал приём по этой этикетке
       // (причина его строки — она откатывается вместе с привязкой).
+      // LAB_RERUN_V1 (п. 9 поручения) — та же пробирка, но бланк изменился после этой строки лотка:
+      // скан снова упрётся в «повтор», и совет журнала «принять — «Привязать»» вёл по кругу. Что
+      // делать — прямо: привязать номером заказа (номер назвал человек — «повтор» не держит).
+      const changed = scan && Array.isArray(report.blankChanged) && report.blankChanged.length ? report.blankChanged[0] : null;
+      if (changed) {
+        throw rpcT(LisError, 'Привязка не сделана: значения в бланке заказа № {order} изменились после этой строки лотка ({changes}) — чтобы принять значения этой строки, привяжите её по номеру заказа {order}. Значения в бланке не тронуты, строка осталась в лотке.',
+          { order: changed.orderId, changes: changed.changes.join(', ') }, 409);
+      }
       if (scan) {
         throw rpcT(LisError, 'Привязка не сделана: по этикетке {label} приём пробу не принял — {reason}. Значения в прежнем заказе не тронуты, строка осталась в лотке.',
           { label: scannedLabel(args.label).value, reason: report.detail || 'в бланк не записано ни одного значения' }, 409);

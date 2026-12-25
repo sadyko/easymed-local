@@ -95,6 +95,7 @@ import { holdingsList, dispenseFromHolding, voidHoldingDispense, outpatientsToda
 import { saveLabResults } from './lab.js';   // LAB_SAVE_BATCH_V1
 import { labPanelSave, labPanelDelete } from './lab-panels.js';   // LAB_PANEL_DEDUP_V1
 import { labUsageStats } from './lab-stats.js';   // LAB_STATS_V1
+import { labRerunRequest, labRerunCancel } from './lab-rerun.js';   // LAB_RERUN_V1
 import { roomAssignDoctors } from './rooms.js';   // ROOMS_SETUP_V1
 import { updateMyDoctorProfile } from './doctor-profile.js';   // RPC_PORT_V1
 import { roomsSetupDelete } from './rooms-delete.js';   // ROOMS_DELETE_V1
@@ -725,6 +726,10 @@ export const RPC = {
   // удаление вместе с показателями. Записи — в READ_ONLY_RPCS их нет.
   lab_panel_save:                 (db, args, user) => labPanelSave(db, args, user),
   lab_panel_delete:               (db, args, user) => labPanelDelete(db, args, user),
+  // LAB_RERUN_V1 — «Повторить анализ» / «Отменить» у анализа: отметка по часам сервера (мигр. 310);
+  // посчитанную пробирку прибор получает снова только с ней (ingest.js worklistLines).
+  lab_rerun_request:              (db, args, user) => labRerunRequest(db, args, user),
+  lab_rerun_cancel:               (db, args, user) => labRerunCancel(db, args, user),
 
   // LAB_STATS_V1 — «Лаборатория → Статистика»: сколько раз заказаны панели и
   // безпанельные лабораторные услуги за период и сколько выдано. Только

@@ -392,8 +392,9 @@ test('ревью M-3: карточка — у пробирок BS-200 (сыво�
   ingestMessage(db, buildOru({ code: 'UPRO', res: '0.1', barcode: own[103] }), '10.0.0.40', 1);
   assert.deepEqual(blank(db, 101), { 'Глюкоза': '5.1' });
   assert.deepEqual(blank(db, 103), { 'Белок мочи': '0.1' });
-  assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 101, bare: true, shown: own[101] }).codes, ['GLU', 'CREA']);
-  assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 103, bare: true, shown: own[103] }).codes, ['UPRO']);
+  // LAB_RERUN_V1 — посчитанное прибору снова не отдаётся: у сыворотки — только CREA (GLU есть), у мочи — «заказов нет».
+  assert.deepEqual(worklistLines(db, { deviceId: 1, orderId: 101, bare: true, shown: own[101] }).codes, ['CREA']);
+  assert.equal(worklistLines(db, { deviceId: 1, orderId: 103, bare: true, shown: own[103] }).reason, 'done');
   // Номер дня на таком приборе по-прежнему «неоднозначно» — поэтому карточка его этим пробиркам и не печатает.
   ingestMessage(db, buildOru({ code: 'CREA', res: '80', barcode: d.code }), '10.0.0.40', 1);
   assert.match(lastRow(db).detail, /^неоднозначно/);
@@ -437,12 +438,14 @@ test('ревью L-5: проба мочи по номеру дня — не в �
 test('ревью L-4: строку номера дня удалили — проба по наклеенному номеру ложится в строки того же дня; рабочий список тоже', () => {
   const db = clinic([[100, 42], [101, 41], [102, 44]]);
   db.exec('DELETE FROM visit_services WHERE id = 100');
+  assert.deepEqual(worklistLines(db, { deviceId: 3, orderId: DAY_LABEL_BASE + 100, bare: true, shown: '90000100' }).codes, ['WBC', 'RET']);
   bc(db, dayLabelValue(100), [['6690-2^WBC^LN', '7.1'], ['RET', '1.2']]);
   const m = lastRow(db);
   assert.equal(m.status, 'applied', m.detail);
   assert.deepEqual([blank(db, 101), blank(db, 102)], [{ 'Лейкоциты': '7.1' }, { 'Ретикулоциты': '1.2' }]);
   assert.equal(m.sample_id, '90000100', 'в журнале — номер, как прислан');
-  assert.deepEqual(worklistLines(db, { deviceId: 3, orderId: DAY_LABEL_BASE + 100, bare: true, shown: '90000100' }).codes, ['WBC', 'RET']);
+  // LAB_RERUN_V1 — посчитано всё: «заказов нет» (прежде — все тесты снова).
+  assert.equal(worklistLines(db, { deviceId: 3, orderId: DAY_LABEL_BASE + 100, bare: true, shown: '90000100' }).reason, 'done');
   db.close();
 });
 

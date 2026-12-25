@@ -356,6 +356,7 @@ export const REGISTRY = {
   visit_services: {
     read:  { roles: ALL_STAFF, columns: ['id','visit_id','service_id','clinic_item_id','doctor_id','quantity','unit_price','total','status','invoice_item_id','created_by','created_at','consultation_type_id','scheduled_at','queue_key','queue_no','notes',
              'sample_collected_at','verified_by','verified_at','sync_origin',
+             'lab_rerun_at',   // LAB_RERUN_V1 (мигр. 310) — «Повторить анализ» по часам СЕРВЕРА (ставят RPC lab_rerun_request / lab_rerun_cancel; в списках записи нет); кнопка лаборатории читает его «*» очереди
              'lab_swapped_at',   // LAB_LATER_DRAW_V1 (ревью R7, мигр. 309) — «услугу заменили» по часам СЕРВЕРА (ставит триггер; в списках записи нет); карточка лаборатории читает его «*» очереди
              'lab_drawn_at','lab_ready_at',   // LAB_LATER_DRAW_V1 (ревью R6, мигр. 308) — «Проба взята» и «отпущена в лабораторию» по часам СЕРВЕРА (ставят триггеры; в списках записи их нет — браузер их не пишет); карточка лаборатории читает их «*» очереди
              'price_tier','package_id',
