@@ -284,3 +284,48 @@ test('R6 (находка 6, D-R6-5): копий своей этикетки по
     const [blank] = dayLabels([row(102, { ...RET, tube_color: '' }, 'queued', T('09:00')), row(101, CBC, 'collected', T('03:00'), { sample_collected_at: T('04:00') })], opts());
     assert.deepEqual(blank.own.map((o) => o.copies), [1], 'без цвета — одна');
 });
+
+// ═══ Ревью R7 (2026-12-25) — при сомнении своя этикетка ════════════════════════
+
+test('R7 drawnAt (F2): услугу заменили — «Проба взята» и результат РАНЬШЕ замены — забор прежнего анализа, не в счёт; после — в счёт', () => {
+    const swapped = { lab_swapped_at: T('09:00') };
+    assert.equal(drawnAt({ ...swapped, lab_drawn_at: T('04:00'), sample_collected_at: T('04:00') }, null), null, 'утренний забор прежнего анализа');
+    assert.equal(drawnAt({ ...swapped, lab_drawn_at: T('04:00'), sample_collected_at: T('09:30') }, null), T('09:30'), 'отметка поверх прежней после замены — забор новой');
+    assert.equal(drawnAt({ ...swapped, lab_drawn_at: T('09:20'), sample_collected_at: T('09:18') }, T('09:40')), T('09:20'), 'после замены — как всегда: штамп сервера');
+    assert.equal(drawnAt({ ...swapped, lab_drawn_at: T('04:00') }, T('09:40')), T('09:40'), 'первый результат после замены');
+    assert.equal(drawnAt({ ...swapped, lab_drawn_at: T('04:00') }, T('05:00')), null, 'и результат прежнего анализа — не в счёт');
+    assert.equal(drawnAt({ lab_swapped_at: null, lab_drawn_at: T('04:00') }, null), T('04:00'), 'без замены — как прежде');
+});
+
+test('R7 orderedAt (F2): назначена — позднее из «создана», «отпущена» и «услугу заменили»', () => {
+    assert.equal(orderedAt(T('03:00'), T('03:10'), T('09:00')), T('09:00'));
+    assert.equal(orderedAt(T('03:00'), T('12:00'), T('09:00')), T('12:00'), 'заменили неоплаченную, оплатили позже — оплата');
+    assert.equal(orderedAt(T('03:00'), null, T('09:00')), T('09:00'));
+    assert.equal(orderedAt(null, null, T('09:00')), T('09:00'));
+    assert.equal(orderedAt(T('03:00'), T('03:10')), T('03:10'), 'без замены — как прежде');
+});
+
+test('R7 laterDraws (F2): заменили после утреннего забора — поздний, даже если строка «создана» и оплачена утром; её собственный утренний забор (прежний анализ) — не ограничение', () => {
+    const m = laterDraws([
+        { id: 101, deviceId: 3, createdAt: T('03:00'), readyAt: T('03:10'), drawnAt: T('04:00') },                       // утренний ОАК, взят
+        { id: 102, deviceId: 3, createdAt: T('03:00'), readyAt: T('09:00'), swappedAt: T('09:00'), drawnAt: null },       // Биохимия → Ретикулоциты в 09:00
+        { id: 103, deviceId: 3, createdAt: T('03:00'), readyAt: T('03:10'), swappedAt: T('09:00'), drawnAt: T('04:00') }, // взята утром прежним анализом, потом заменили
+    ]);
+    assert.deepEqual([m.get(102).idx, m.get(103).idx], [1, 1]);
+    assert.deepEqual([m.get(102).group, m.get(103).group, m.get(102).anchorId], ['d3|1|o', 'd3|1|o', 102], 'дневная пробирка — одна, номер — старшей строки');
+    // Замена до любого забора прибора — номер дня (лишней этикетки нет).
+    const early = laterDraws([
+        { id: 101, deviceId: 3, createdAt: T('03:00'), drawnAt: T('04:00') },
+        { id: 102, deviceId: 3, createdAt: T('02:00'), swappedAt: T('03:30'), drawnAt: null },
+    ]);
+    assert.equal(early.get(102).idx, 0);
+});
+
+test('R7 dayDraws (F2): lab_swapped_at строки — по умолчанию из строки; swappedAtOf — своё', () => {
+    const rows = [
+        row(101, CBC, 'collected', T('03:00'), { sample_collected_at: T('04:00'), lab_drawn_at: T('04:00') }),
+        { ...row(102, RET, 'queued', T('03:00')), lab_swapped_at: T('09:00') },
+    ];
+    assert.equal(dayDraws(rows, opts()).get(102).idx, 1, 'заменена в 09:00 — после утреннего забора');
+    assert.equal(dayDraws(rows, opts({ swappedAtOf: () => null })).get(102).idx, 0, 'без замены — «назначена» утром');
+});

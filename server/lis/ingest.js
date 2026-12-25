@@ -1037,6 +1037,7 @@ function patientDayLines(db, line, day) {
  * sample_collected_at), отпущена в лабораторию — lab_ready_at; строки «услуга возвращена» —
  * события забора и номера групп (dayDraws), в пробирки не идут (skip). phantom — номер строки не
  * в работе (отменена), напечатанный на пробирке: ей нужна лишь её группа (dayDraws phantomIds).
+ * Ревью R7 (F2) — «услугу заменили» — lab_swapped_at (мигр. 309).
  * @returns {{lines:object[], draws:Map<number,object>, days:object[], skip:Set<number>}|null}
  */
 function patientDayDraws(db, line, day, { phantom = null } = {}) {
@@ -1060,6 +1061,7 @@ function patientDayDraws(db, line, day, { phantom = null } = {}) {
       created_at: m.c || null, scheduled_at: m.s || null, visit_day: m.v || null, created_ts: r.created_at,
       sample_collected_at: r.sample_collected_at, first_result_at: m.first_result_at || null,
       lab_drawn_at: r.lab_drawn_at == null ? null : r.lab_drawn_at, lab_ready_at: r.lab_ready_at == null ? null : r.lab_ready_at,   // ревью R6, мигр. 308
+      lab_swapped_at: r.lab_swapped_at == null ? null : r.lab_swapped_at,   // ревью R7 (F2), мигр. 309
       services: { name: r.service_name, specimen: r.service_specimen, is_lab: r.is_lab, tube_color: m.tube_color } };
   });
   const skip = new Set(refundedOpenLineIds(db, ids));

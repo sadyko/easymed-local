@@ -45,6 +45,15 @@
 //     свой забор не теряет (event), и номер её группы считается и по ней (anchor) — повторная
 //     печать даёт тот же номер. Отменённую строку карточка не читает вовсе — её забора нет ни
 //     у карточки, ни у приёма; приём лишь находит её группу по напечатанному номеру (phantom).
+//
+// Ревью R7 (2026-12-25) — правило при сомнении даёт строке СВОЮ этикетку: лишняя этикетка
+// безвредна, общий номер может положить дневную кровь в утренний заказ.
+//   • ЗАМЕНА УСЛУГИ (F2). «Заменить услугу» переписывает service_id строки на месте; база
+//     ставит lab_swapped_at (мигр. 309). Назначена — не раньше замены (orderedAt берёт и его);
+//     момент забора строки — только не раньше замены (drawnAt): «Проба взята» и результат до
+//     неё — забор прежнего анализа, и ограничением счёта новому анализу он не служит.
+//   • ВИЗИТ ПЕРЕНЕСЛИ, КАРТЫ ОБЪЕДИНИЛИ (F2c). База ставит lab_ready_at невзятым строкам
+//     визита, чей местный день или пациент сменился (мигр. 309) — правило здесь то же.
 
 /** Момент (мс) из ISO-времени базы ('YYYY-MM-DDTHH:MM:SSZ') или Date; null — не момент (пусто, один день без времени, мусор). */
 export function momentOf(value) {
@@ -74,13 +83,23 @@ function pickMoment(a, b, later) {
  * «Проба взята» — lab_drawn_at (часы сервера, триггер мигр. 308); его нет (строка до миграции,
  * карточка ещё не перечитала очередь) — sample_collected_at, как прежде. «Собрать образец»
  * после результата момент не сдвигает: первый результат раньше (ревью R6, находка 4).
- * @param {{lab_drawn_at?:string|null, sample_collected_at?:string|null}} line
+ * Ревью R7 (F2) — строке заменили услугу (lab_swapped_at, мигр. 309): моменты РАНЬШЕ замены —
+ * забор прежнего анализа, не этой строки; в счёт идут только те, что не раньше замены
+ * (отметка «Проба взята» поверх прежней — sample_collected_at, первый результат после замены).
+ * @param {{lab_drawn_at?:string|null, sample_collected_at?:string|null, lab_swapped_at?:string|null}} line
  * @param {string|null} [firstResultAt]  время первой строки результата (lab_results.created_at)
  * @returns {string|null}
  */
 export function drawnAt(line, firstResultAt = null) {
-    const stamp = filled(line && line.lab_drawn_at) || filled(line && line.sample_collected_at);
-    const first = filled(firstResultAt);
+    const swapped = momentOf(line && line.lab_swapped_at);
+    const since = (v) => {
+        const f = filled(v);
+        if (!f || swapped == null) return f;
+        const m = momentOf(f);
+        return m != null && m >= swapped ? f : null;
+    };
+    const stamp = since(line && line.lab_drawn_at) || since(line && line.sample_collected_at);
+    const first = since(firstResultAt);
     if (!stamp) return first;
     if (!first) return stamp;
     return pickMoment(stamp, first, false);
@@ -90,23 +109,28 @@ export function drawnAt(line, firstResultAt = null) {
  * Когда строку назначили (ревью R6, D-R6-2): позднее из «создана» (created_at) и «отпущена
  * в лабораторию» (lab_ready_at — статус вошёл в статусы забора, мигр. 308). Нет lab_ready_at
  * (строка до миграции, заведена сразу оплаченной) — created_at.
+ * Ревью R7 (F2) — и «услугу заменили» (lab_swapped_at, мигр. 309): строка стала другим
+ * заказом в момент замены — позднее из трёх.
  * @returns {string|null}
  */
-export function orderedAt(createdAt, readyAt = null) {
-    const c = filled(createdAt);
-    const r = filled(readyAt);
-    if (!c) return r;
-    if (!r) return c;
-    return pickMoment(c, r, true);
+export function orderedAt(createdAt, readyAt = null, swappedAt = null) {
+    let out = filled(createdAt);
+    for (const v of [readyAt, swappedAt]) {
+        const f = filled(v);
+        if (!f) continue;
+        out = out ? pickMoment(out, f, true) : f;
+    }
+    return out;
 }
 
 /**
  * Поздние заборы строк ОДНОГО дня пациента.
- * @param {Array<{id:number|string, deviceId:any, createdAt:any, readyAt?:any, drawnAt:any, urine?:boolean, phantom?:boolean}>} lines
+ * @param {Array<{id:number|string, deviceId:any, createdAt:any, readyAt?:any, swappedAt?:any, drawnAt:any, urine?:boolean, phantom?:boolean}>} lines
  *        строки дня пациента: прибор панели услуги (null — без прибора), когда создана, когда
- *        отпущена в лабораторию (readyAt), когда взята (drawnAt выше), моча ли; phantom —
- *        строка не в работе (отменена), которой нужна лишь её группа (приём по напечатанному
- *        номеру): её забор — не событие, номером группы она не бывает
+ *        отпущена в лабораторию (readyAt), когда заменили услугу (swappedAt, мигр. 309), когда
+ *        взята (drawnAt выше), моча ли; phantom — строка не в работе (отменена), которой нужна
+ *        лишь её группа (приём по напечатанному номеру): её забор — не событие, номером группы
+ *        она не бывает
  * @returns {Map<number, {idx:number, group:string, anchorId:number}>}  у каждой строки с прибором;
  *          idx 0 — номер дня; group — прибор + idx + моча/не моча; anchorId — меньший номер строки
  *          группы (кроме phantom; у группы только из phantom — её номер)
@@ -114,8 +138,12 @@ export function orderedAt(createdAt, readyAt = null) {
 export function laterDraws(lines) {
     const list = (lines || []).filter((l) => l && l.id != null && l.deviceId != null && l.deviceId !== '')
         .map((l) => {
-            const drawn = momentOf(l.drawnAt);
-            const ordered = momentOf(orderedAt(l.createdAt, l.readyAt));
+            let drawn = momentOf(l.drawnAt);
+            // Ревью R7 (F2) — забор раньше замены услуги — прежнего анализа (drawnAt его уже не
+            // даёт; здесь — для вызова, который передал свой момент).
+            const swapped = momentOf(l.swappedAt);
+            if (drawn != null && swapped != null && drawn < swapped) drawn = null;
+            const ordered = momentOf(orderedAt(l.createdAt, l.readyAt, l.swappedAt));
             // Счёт — до раньшего из «назначена» и «взята сама»: взятая первой пробиркой — номер дня.
             const cut = ordered == null ? drawn : drawn == null ? ordered : Math.min(ordered, drawn);
             return { id: Number(l.id), dev: String(l.deviceId), cut, drawn, urine: !!l.urine, phantom: !!l.phantom };

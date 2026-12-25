@@ -31,6 +31,12 @@ const { dayLabels, tubeDeviceMap, patientDayKey, lineLabelCode } = await import(
 const { drawnAt } = await import('../../public/js/shared/lab-draw.js');
 const { today, localDate } = await import('../services/domain/day.js');
 const { refundedOpenLineIds } = await import('../services/domain/pay-releases.js');
+// Ревью R7 — «Заменить услугу» кассой (F2), объединение карт (F2c, тот же класс).
+const { RPC } = await import('../services/rpc/index.js');
+const { createInvoiceForVisit, recordPayment } = await import('../services/rpc/billing.js');
+const { openCashShift } = await import('../services/rpc/cashier.js');
+const { mergeRows } = await import('../services/rpc/patient-merge.js');
+const { hashPassword } = await import('../services/auth.js');
 
 const NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')";
 /** Местное «сегодня, sec секунд после полуночи» в UTC — дни по часам SQLite (ревью P4b, G4). */
@@ -111,12 +117,14 @@ const resultsAt = (db, id, sec) => db.exec(`UPDATE lab_results SET created_at = 
 
 /** Строки экрана лаборатории; дни — местные дни SQLite; полный момент создания и первый результат — поздний забор. */
 const screenRows = (db) => db.prepare(`SELECT vs.id, vs.visit_id, vs.status, vs.service_id, vs.sample_collected_at, vs.sync_origin,
-    vs.lab_drawn_at, vs.lab_ready_at,
+    vs.lab_drawn_at, vs.lab_ready_at, vs.lab_swapped_at,
     ${localDate('vs.created_at')} AS created_at, ${localDate('vs.scheduled_at')} AS scheduled_at, s.name, s.specimen, s.is_lab, s.tube_color,
     vs.created_at AS created_ts, (SELECT MIN(lr.created_at) FROM lab_results lr WHERE lr.visit_service_id = vs.id) AS first_result_at
   FROM visit_services vs JOIN services s ON s.id = vs.service_id ORDER BY vs.id DESC`).all()
   .map((r) => ({ ...r, services: { name: r.name, specimen: r.specimen, is_lab: r.is_lab, tube_color: r.tube_color } }));
-/** Этикетки дня — как их печатает карточка (laboratory.js cardLabels): все строки ключа пациента и здания. */
+/**
+ * Этикетки дня — как их печатает карточка (laboratory.js cardLabels): все строки ключа пациента и здания.
+ */
 function card(db, lineId) {
   const t = today(db);
   const patientMap = Object.fromEntries(db.prepare(`SELECT id, ${localDate('visit_date')} AS visit_date, patient_id FROM visits`).all()
@@ -615,4 +623,135 @@ test('R6 (находка 6, D-R6-5): своя этикетка позднего 
   const plain = lateTube();
   assert.deepEqual(card(plain, 103).day.own.map((o) => o.copies), [1], 'без цвета — одна копия');
   plain.close();
+});
+
+// ═══ Ревью R7 (2026-12-25) — строка стала другим заказом / пришла в день позже ═══
+// Пробы ревьюера R7 (F2, F2b, F2c) — с ожиданием по правилу «при сомнении своя этикетка»:
+// лишняя этикетка безвредна, общий номер кладёт дневную кровь в утренний заказ.
+const CASHIER = { id: 9, role: 'cashier', full_name: 'Кассир' };
+const REGISTRAR = { id: 7, role: 'registrar', full_name: 'Регистратор' };
+const ADMIN = { id: 1, role: 'admin', full_name: 'Админ' };
+/** Касса: пользователи, право «строки счёта», открытая смена; строки ids оплачены одним счётом визита 20. */
+function cashDesk(db) {
+  const us = db.prepare('INSERT INTO users (id, username, password_hash, role, full_name, is_doctor, is_active, extra_roles) VALUES (?,?,?,?,?,0,1,?)');
+  us.run(1, 'adm', hashPassword('password1'), 'admin', 'Админ', '[]');
+  us.run(7, 'reg', hashPassword('password1'), 'registrar', 'Регистратор', '[]');
+  us.run(9, 'cash', hashPassword('password1'), 'cashier', 'Кассир', '[]');
+  const row = db.prepare('SELECT permissions FROM role_permissions WHERE role = ?').get('cashier');
+  const perms = row && row.permissions ? JSON.parse(row.permissions) : { sections: [], levels: {} };
+  perms.grants = { ...(perms.grants || {}), 'cashier.lines': 'edit' };
+  if (row) db.prepare('UPDATE role_permissions SET permissions = ? WHERE role = ?').run(JSON.stringify(perms), 'cashier');
+  else db.prepare('INSERT INTO role_permissions (role, permissions) VALUES (?, ?)').run('cashier', JSON.stringify(perms));
+  openCashShift(db, { opening_float: 0 }, CASHIER);
+  db.exec('UPDATE services SET price = 40000, active = 1');   // счёт берёт цену услуги
+}
+function payTogether(db, ids, readyAt) {
+  const inv = createInvoiceForVisit(db, { visit_id: 20, visit_service_ids: ids }, REGISTRAR).invoice;
+  recordPayment(db, { invoice_id: inv.id, amount: inv.total_amount, method: 'cash' }, CASHIER);
+  db.exec(`UPDATE visit_services SET lab_ready_at = ${AT(readyAt)} WHERE id IN (${ids.join(',')})`);   // оплачено утром
+}
+const dayOf = (db, deviceId) => dayList(db, db.prepare('SELECT * FROM lab_devices WHERE id = ?').get(deviceId)).samples.map((s) => [s.number, s.codes]);
+
+test('R7 F2: «Заменить услугу» в оплаченном счёте (Биохимия → Ретикулоциты) после утреннего забора ОАК — RET свой номер; список дня и приём согласны', () => {
+  const db = clinic();
+  cashDesk(db);
+  line(db, 101, 20, 'cbc', { status: 'added', at: 60 });
+  line(db, 102, 20, 'bio', { status: 'added', at: 60 });
+  payTogether(db, [101, 102], 70);
+  collect(db, [101], { server: 120, browser: 120 });
+  assert.equal(card(db, 101).day.code, '90000101');
+  bc(db, '90000101', CBC);
+  resultsAt(db, 101, 130);
+  assert.deepEqual(blank(db, 101), { 'Лейкоциты': '7.25', 'Гемоглобин': '140' }, said(db));
+  const r = RPC.cashier_line_swap_paid(db, { visit_service_id: 102, new_service_id: SVC.ret }, CASHIER);
+  assert.ok(r && !r.error, JSON.stringify(r));
+  const after = db.prepare('SELECT service_id, status, lab_swapped_at, lab_ready_at FROM visit_services WHERE id = 102').get();
+  assert.equal(after.service_id, SVC.ret);
+  const { day } = card(db, 102);
+  assert.deepEqual([day.code, ownOf(day)], ['90000101', [['00000102', 'later', [102]]]], 'заменённая RET делит утренний номер: ' + JSON.stringify(after));
+  assert.deepEqual([wl(db, '00000102', 3).codes, wl(db, '00000102', 3).lineIds], [['RET'], [102]]);
+  assert.deepEqual(dayOf(db, 3), [['00000102', ['RET']]], 'список дня BC-780 (прогнанный ОАК — не в нём)');
+});
+
+test('R7 F2b: через настоящую замену — дневная пробирка RET (своя этикетка) прогнана раньше утренней: утренний ОАК — утренняя кровь, RET — дневная', () => {
+  const db = clinic();
+  cashDesk(db);
+  line(db, 101, 20, 'cbc', { status: 'added', at: 60 });
+  line(db, 102, 20, 'bio', { status: 'added', at: 60 });
+  payTogether(db, [101, 102], 70);
+  collect(db, [101], { server: 120, browser: 120 });   // утренняя пробирка ОАК взята, ещё не прогнана
+  RPC.cashier_line_swap_paid(db, { visit_service_id: 102, new_service_id: SVC.ret }, CASHIER);
+  const { day } = card(db, 102);
+  assert.deepEqual([day.code, ownOf(day)], ['90000101', [['00000102', 'later', [102]]]]);
+  bc(db, '00000102', [['6690-2^WBC^LN', '9.90'], ['718-7^HGB^LN', '99'], ['RET', '1.5']]);   // дневная — первой (режим ОАК + RET)
+  assert.equal(lastRow(db).status, 'applied', said(db));
+  bc(db, day.code, CBC);                                                                        // утренняя
+  assert.equal(lastRow(db).status, 'applied', said(db));
+  assert.deepEqual([blank(db, 101), blank(db, 102)], [{ 'Лейкоциты': '7.25', 'Гемоглобин': '140' }, { 'Ретикулоциты': '1.5' }], 'утренний ОАК получил дневную кровь');
+});
+
+test('R7 F2: замена неоплаченной отпущенной строки (change_unpaid_service) — тот же новый заказ; замена ДО забора прибора — номер дня, лишней этикетки нет', () => {
+  const db = clinic();
+  cashDesk(db);
+  line(db, 101, 20, 'cbc', { status: 'collected', at: 60, drawn: 120 });
+  line(db, 102, 21, 'bio', { status: 'queued', at: 60 });   // отпущена в лабораторию без оплаты
+  RPC.change_unpaid_service(db, { visit_service_id: 102, new_service_id: SVC.ret }, ADMIN);
+  assert.equal(db.prepare('SELECT service_id FROM visit_services WHERE id = 102').get().service_id, SVC.ret);
+  assert.deepEqual(ownOf(card(db, 102).day), [['00000102', 'later', [102]]]);
+  // Заменили до того, как пробирку BC-780 взяли: строка — в утренней пробирке, номер дня.
+  const early = clinic();
+  cashDesk(early);
+  line(early, 101, 20, 'cbc', { status: 'queued', at: 60 });
+  line(early, 102, 21, 'bio', { status: 'queued', at: 60 });
+  RPC.change_unpaid_service(early, { visit_service_id: 102, new_service_id: SVC.ret }, ADMIN);
+  collect(early, [101, 102]);   // взяты вместе, «сейчас» (после замены)
+  const d = card(early, 102).day;
+  assert.deepEqual([d.code, ownOf(d)], ['90000101', []]);
+  db.close(); early.close();
+});
+
+test('R7 F2: строку взяли утром ПРЕЖНИМ анализом, потом заменили — её утренний забор не ограничение: своя этикетка', () => {
+  const db = clinic();
+  cashDesk(db);
+  line(db, 101, 20, 'cbc', { status: 'collected', at: 60, drawn: 120 });
+  line(db, 102, 21, 'bio', { status: 'queued', at: 60, drawn: 120 });   // отметка «Проба взята» есть, статус — ещё в очереди
+  RPC.change_unpaid_service(db, { visit_service_id: 102, new_service_id: SVC.ret }, ADMIN);
+  const { day } = card(db, 102);
+  assert.deepEqual(ownOf(day), [['00000102', 'later', [102]]], 'утренняя пробирка биохимии — не пробирка RET: ' + JSON.stringify(day));
+  assert.deepEqual(wl(db, '00000102', 3).lineIds, [102]);
+});
+
+test('R7 F2c: запись на завтра (RET оплачена заранее) перенесли на сегодня после утреннего забора ОАК — RET свой номер; время внутри дня — без штампа', () => {
+  const db = clinic();
+  db.exec(`INSERT INTO visits (id, patient_id, visit_date, status, sync_origin) VALUES
+    (23, 7, strftime('%Y-%m-%dT%H:%M:%SZ', date('now', 'localtime', '+1 day') || ' 10:00:00', 'utc'), 'scheduled', NULL)`);
+  line(db, 102, 23, 'ret', { created: DAYS_AGO(2) });
+  line(db, 101, 20, 'cbc', { status: 'collected', at: 60, drawn: 120 });
+  assert.deepEqual([card(db, 101).day.code, card(db, 101).day.rowIds], ['90000101', [101]], 'утром: только ОАК (запись — завтра)');
+  db.exec(`UPDATE visits SET visit_date = ${NOW} WHERE id = 23`);   // calendar.js: пациент пришёл сегодня
+  const { day } = card(db, 102);
+  assert.deepEqual([day.code, ownOf(day)], ['90000101', [['00000102', 'later', [102]]]], 'перенесённая RET делит утренний номер');
+  bc(db, '90000101', [['6690-2^WBC^LN', '9.90'], ['718-7^HGB^LN', '99'], ['RET', '1.5']]);   // дневная пробирка с номером дня — не пишет в RET
+  assert.deepEqual(blank(db, 102), {}, said(db));
+  // Время внутри того же дня (сегодня 16:00 → 17:00): день пациента прежний — назначена, как была.
+  const same = clinic();
+  same.exec(`INSERT INTO visits (id, patient_id, visit_date, status, sync_origin) VALUES (23, 7, ${AT(57600)}, 'scheduled', NULL)`);
+  line(same, 102, 23, 'ret', { at: 60 });
+  line(same, 101, 20, 'cbc', { status: 'collected', at: 60, drawn: 120 });
+  same.exec(`UPDATE visits SET visit_date = ${AT(61200)} WHERE id = 23`);
+  const d = card(same, 102).day;
+  assert.deepEqual([d.code, ownOf(d), d.rowIds], ['90000101', [], [101, 102]], 'перенос времени внутри дня дал своя этикетку');
+  db.close(); same.close();
+});
+
+test('R7 (класс F2c): объединение карт — визит второй карты вошёл в день пациента после его утреннего забора: свой номер', () => {
+  const db = clinic();
+  db.exec(`INSERT INTO patients (id, full_name, last_name, first_name, date_of_birth, gender) VALUES (8, 'Пробный Пётр', 'Пробный', 'Пётр', '1980-01-01', 'male');
+           INSERT INTO visits (id, patient_id, visit_date, status, sync_origin) VALUES (30, 8, ${NOW}, 'arrived', NULL);`);
+  line(db, 101, 20, 'cbc', { status: 'collected', at: 60, drawn: 120 });
+  line(db, 102, 30, 'ret', { at: 60 });   // вторая карта того же человека, утром
+  assert.deepEqual(card(db, 102).day.code, '90000102', 'до объединения — день второй карты');
+  db.transaction(() => mergeRows(db, 7, 8))();
+  assert.equal(db.prepare('SELECT patient_id FROM visits WHERE id = 30').get().patient_id, 7);
+  assert.deepEqual(ownOf(card(db, 102).day), [['00000102', 'later', [102]]]);
 });

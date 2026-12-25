@@ -374,6 +374,7 @@ function optsOf(opts) {
  * tubeGroups — skipIds). Отменённых строк карточка не читает — их забора нет и здесь;
  * opts.phantomIds — строки не в работе, которым нужна лишь их группа (приём по напечатанному
  * номеру отменённой строки): забор — не событие, номером группы не бывают.
+ * Ревью R7 (F2) — услугу заменили — opts.swappedAtOf(row) (по умолчанию lab_swapped_at, мигр. 309).
  * @returns {Map<number, {idx:number, group:string, anchorId:number, day:string}>}
  */
 export function dayDraws(rows, opts = {}) {
@@ -381,6 +382,7 @@ export function dayDraws(rows, opts = {}) {
     const o = optsOf(opts);
     const createdAtOf = typeof opts.createdAtOf === 'function' ? opts.createdAtOf : (r) => r.created_at;
     const readyAtOf = typeof opts.readyAtOf === 'function' ? opts.readyAtOf : (r) => r.lab_ready_at;
+    const swappedAtOf = typeof opts.swappedAtOf === 'function' ? opts.swappedAtOf : (r) => r.lab_swapped_at;
     const phantom = opts.phantomIds instanceof Set ? opts.phantomIds : new Set();
     const byDay = new Map();
     for (const r of rows || []) {
@@ -390,11 +392,13 @@ export function dayDraws(rows, opts = {}) {
         const svc = r.services || {};
         const day = tubeDay(r, { visitDate: o.visitDateOf(r) || null, today: o.today });
         if (!byDay.has(day)) byDay.set(day, []);
+        const deviceId = isOn(svc.is_lab) ? o.deviceOf(r.service_id) : null;
         byDay.get(day).push({
             id: Number(r.id),
-            deviceId: isOn(svc.is_lab) ? o.deviceOf(r.service_id) : null,
+            deviceId,
             createdAt: createdAtOf(r),
             readyAt: readyAtOf(r),
+            swappedAt: swappedAtOf(r),
             drawnAt: opts.drawnAtOf(r),
             urine: specimenKey(svc.specimen) === 'urine',
             phantom: ghost,
