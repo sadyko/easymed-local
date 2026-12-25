@@ -266,6 +266,85 @@ test('своя этикетка дубля, группа которой — то
   db.close();
 });
 
+// ═══ Набор пробирки: чужие строки закрыты ══════════════════════════════════════════
+test('номер оставленной карты, а прибор кормит только строки дубля, взятые на его пробирку: «заказов нет» и в лоток целиком', () => {
+  const db = clinic();
+  line(db, 101, 30, 'cbc', { status: 'collected', at: 60, drawn: 120 });   // дубль: ОАК взят — 90000101
+  line(db, 105, 20, 'bio', { at: 200 });                                    // оставленная: «Биохимия» (BS-200)
+  merge(db);
+  assert.equal(card(db, 105).day.code, '90000105');
+  assert.deepEqual([asked(db, '90000105', 3), asked(db, '90000105', 1)], [['merged'], [['GLU', 'CREA'], [105]]]);
+  assert.deepEqual(listOf(db, 3), [], 'BC-780 номер не получает');
+  bc(db, '90000105');
+  assert.equal(lastRow(db).status, 'unmatched', said(db));
+  assert.match(lastRow(db).detail, /^карты пациента объединены — номер пробы «90000105»: анализы этой пробирки/);
+  assert.deepEqual(blank(db, 101), {});
+  db.close();
+});
+
+test('две карты-дубля влиты в одну (строк оставленной в этот день нет): номер первой работает, строки второй, взятые на её пробирку, им не пишутся; номер второй — в лоток', () => {
+  const db = clinic();
+  db.exec(`INSERT INTO patients (id, full_name, last_name, first_name, middle_name, date_of_birth, gender) VALUES (9, 'Пробный П.', 'Пробный', 'П.', '', '1980-01-01', 'male');
+           INSERT INTO visits (id, patient_id, visit_date, status, sync_origin) VALUES (40, 9, ${NOW}, 'arrived', NULL);`);
+  line(db, 101, 30, 'cbc', { status: 'collected', at: 60, drawn: 120 });   // дубль 8: ОАК взят — 90000101
+  line(db, 102, 40, 'ret', { status: 'collected', at: 70, drawn: 130 });   // дубль 9: RET взят — 90000102
+  mergePatientsRpc(db, { keep_id: 7, drop_ids: [8, 9] }, ADMIN);
+  assert.deepEqual([moved(db, 101).from_card, moved(db, 102).from_card], [8, 9]);
+  const c = card(db, 101);
+  assert.deepEqual([c.day.code, c.code(102)], ['90000101', '90000101']);
+  assert.deepEqual([asked(db, '90000101'), asked(db, '90000102')], [[['WBC', 'HGB'], [101]], ['merged']]);
+  bc(db, '90000101', [WBC, HGB, RET]);
+  assert.match(lastRow(db).detail, /«Ретикулоциты»: карты пациента объединены/);
+  assert.deepEqual([blank(db, 101), blank(db, 102)], [{ 'Лейкоциты': '7.25', 'Гемоглобин': '140' }, {}]);
+  db.close();
+});
+
+test('визит дубля после объединения: новые строки — оставленной карты; номер новой строки не пишет в строку визита, взятую на пробирку дубля (пробирка визита, соседи по визиту)', () => {
+  const db = clinic();
+  line(db, 101, 30, 'cbc', { status: 'collected', at: 60, drawn: 120 });   // дубль: ОАК взят
+  merge(db);
+  // «Биохимию» добавили в тот же визит; её номер (номер строки — старая этикетка или набран на приборе)
+  // пришёл с BC-780, который её не кормит: пробирка визита — ОАК дубля ею не бывает.
+  db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status) VALUES (111, 30, ?, 'queued')`).run(SVC.bio);
+  bc(db, '00000111', [WBC, HGB]);
+  assert.notEqual(lastRow(db).status, 'applied', said(db));
+  assert.deepEqual(blank(db, 101), {});
+  // Добавили и «Ретикулоциты»: номер строки RET — соседи по визиту, ОАК дубля закрыт.
+  db.prepare(`INSERT INTO visit_services (id, visit_id, service_id, status) VALUES (110, 30, ?, 'queued')`).run(SVC.ret);
+  assert.deepEqual(asked(db, '00000110'), [['RET'], [110]]);
+  bc(db, '00000110', [WBC, HGB, RET]);
+  assert.deepEqual([blank(db, 110), blank(db, 101)], [{ 'Ретикулоциты': '1.5' }, {}]);
+  db.close();
+});
+
+test('своя этикетка повтора (M-2) у пробирки, в которой и строка дубля, взятая на его пробирку: пишет только строку оставленной', () => {
+  const db = clinic();
+  line(db, 101, 30, 'ret', { status: 'collected', at: 60, drawn: 120 });   // дубль: RET взят
+  line(db, 104, 20, 'cbc', { at: 200 });                                    // оставленная: ОАК ждёт
+  line(db, 106, 20, 'cbc', { status: 'collected', at: 210, drawn: 250 });  // оставленная: второй ОАК взят — повтор
+  merge(db);
+  const c = card(db, 106);
+  assert.deepEqual([c.day.code, c.code(106), c.day.own.map((o) => [o.code, o.why, o.rowIds])], ['90000104', '00000106', [['00000106', 'repeat', [101, 106]]]]);
+  assert.deepEqual(asked(db, '00000106'), [['WBC', 'HGB'], [106]]);
+  bc(db, '00000106', [WBC, HGB, RET]);
+  assert.match(lastRow(db).detail, /«Ретикулоциты»: карты пациента объединены/);
+  assert.deepEqual([blank(db, 106), blank(db, 101)], [{ 'Лейкоциты': '7.25', 'Гемоглобин': '140' }, {}]);
+  db.close();
+});
+
+test('номер оставленной карты, её ОАК ещё не оплачен, а ОАК дубля взят на его пробирку: «не оплачен» — в лоток; строка дубля первой не становится и не заполняется', () => {
+  const db = clinic();
+  line(db, 101, 30, 'cbc', { status: 'collected', at: 60, drawn: 120 });   // дубль: ОАК взят
+  line(db, 105, 20, 'cbc', { status: 'added', at: 200 });                   // оставленная: ОАК назначен, не оплачен
+  merge(db);
+  assert.deepEqual(asked(db, '90000105'), ['unpaid']);
+  bc(db, '90000105');
+  assert.equal(lastRow(db).status, 'unmatched', said(db));
+  assert.match(lastRow(db).detail, /не оплачен/);
+  assert.deepEqual([blank(db, 101), blank(db, 105)], [{}, {}], 'строка дубля (закрыта) первой шла бы раньше неоплаченной и получила бы кровь пробирки оставленной');
+  db.close();
+});
+
 // ═══ LIS Proxy, событие соседнего здания, повторное объединение ═══════════════════
 test('LIS Proxy: вопрос о пробирке дубля — тестов нет, в журнале словами; номер оставленной — её тесты', () => {
   const db = clinic();
